@@ -29,7 +29,7 @@ from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
 # ============================== ማዋቀሪያ ==============================
 # ⚠️ ቶክኑን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
 BOT_TOKEN    = os.environ.get("BOT_TOKEN", "8820039234:AAFxThRcPhjtT8Dyv5P8WE7ZvuLjFmVm9TY")
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://neondb_owner:npg_lu2KWxM6zvkT@ep-purple-violet-bnhm2msm-pooler.c-10.us-east-2.aws.neon.tech/neo")
+DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://neondb_owner:npg_lu2KWxM6zvkT@ep-purple-violet-bnhm2msm-pooler.c-10.us")
 SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
 PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
@@ -981,7 +981,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
     upsert_user(u)
     stores = my_stores(u.id)
-    if not stores:
+    if not stores and not is_admin(u.id):
         await update.message.reply_text(
             f"👋 ሰላም {u.first_name}!\nወደ {BRAND} እንኳን በደህና መጡ።\n\n"
             f"እስካሁን ምንም ስቶር አልተመደበልዎትም። የቴሌግራም ቁጥርዎን ለአስተዳዳሪው ይላኩ:\n"

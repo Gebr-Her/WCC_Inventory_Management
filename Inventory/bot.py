@@ -1,32 +1,43 @@
 # -*- coding: utf-8 -*-
 """
-ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ
-በአቢይ ዱባሌ የኤክሴል ሞዴል ላይ የተመሰረተ
+ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2)
 ባለ ብዙ ስቶር፣ ባለ ሚና፣ ማዕከላዊ ቋት + ብራንች ዝውውር
 
+አዲስ በስሪት 2:
+  1. ዝቅተኛ ክምችት ማስጠንቀቂያ (ደረጃ ሲያቋርጥ ወዲያው + በሪፖርት ውስጥ)
+  2. የተጠቃሚ ፈቃድ አስተዳደር (ቡድን፣ ሚና መቀየር፣ ምዝገባ መሰረዝ)
+  3. የእንቅስቃሴ ታሪክ እና የለውጥ ምዝግብ (audit log)
+  4. ምድብ፣ መለኪያ እና አቅራቢዎች
+  5. ዕለታዊ / ሳምንታዊ የኤክሴል ሪፖርት ወደ ቴሌግራም
+
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
-          py bot.py
+Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
 """
 import os, io, json, hmac, hashlib, logging, asyncio, urllib.parse
-from datetime import datetime, date
+from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 
 import psycopg2
 import psycopg2.extras
 from aiohttp import web
 from telegram import (Update, InlineKeyboardButton, InlineKeyboardMarkup,
-                      WebAppInfo, ReplyKeyboardMarkup, KeyboardButton)
+                      WebAppInfo)
 from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           MessageHandler, ContextTypes, filters,
                           ConversationHandler)
 
 # ============================== ማዋቀሪያ ==============================
-BOT_TOKEN    = os.environ.get("BOT_TOKEN", "8820039234:AAFxThRcPhjtT8Dyv5P8WE7ZvuLjFmVm9TY")
+# ⚠️ ቶክኑን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
+BOT_TOKEN    = os.environ.get("BOT_TOKEN", "")
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://user:pass@host/db")
-SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "0"))   # 583744917
+SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "0"))
 PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
 BRAND        = "ስቶር ማኔጀር"
+
+ADDIS_OFFSET = timedelta(hours=3)     # የኢትዮጵያ ሰዓት = UTC+3
+REPORT_HOUR  = 8                      # ሪፖርት የሚላክበት ሰዓት (ጠዋት 8:00)
+UNITS = ["ቁጥር", "ኪ.ግ", "ሊትር", "ሜትር", "ሣጥን", "ፓኮ", "ጥቅል", "ከረጢት"]
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(message)s")
@@ -39,6 +50,29 @@ ROLE_MANAGER = "manager"    # የስቶር አስተዳዳሪ
 ROLE_RANK = {ROLE_VIEWER: 1, ROLE_KEEPER: 2, ROLE_MANAGER: 3}
 ROLE_LABEL = {ROLE_VIEWER: "ተመልካች", ROLE_KEEPER: "ስቶር ጠባቂ",
               ROLE_MANAGER: "የስቶር አስተዳዳሪ"}
+
+KIND_LABEL = {"in": "ገቢ", "out": "ወጪ", "opening": "መነሻ ቀሪ",
+              "transfer_in": "ዝውውር ገቢ", "transfer_out": "ዝውውር ወጪ"}
+ACTION_LABEL = {
+    "in": "ገቢ መዘገበ", "out": "ወጪ መዘገበ", "opening": "መነሻ ቀሪ መዘገበ",
+    "product_add": "ዕቃ ጨመረ", "product_edit": "ዕቃ አስተካከለ",
+    "store_create": "ስቶር ፈጠረ", "role_grant": "ሚና ሰጠ",
+    "role_revoke": "ሚና ሰረዘ", "reorder_set": "ሪ-ኦርደር ደረጃ ቀየረ",
+    "transfer_request": "ዝውውር ጠየቀ", "transfer_approve": "ዝውውር አጸደቀ",
+    "transfer_reject": "ዝውውር ከለከለ", "movement_undo": "ምዝገባ ሰረዘ",
+    "import": "ከኤክሴል አስገባ", "category_add": "ምድብ ጨመረ",
+    "supplier_add": "አቅራቢ ጨመረ", "report_sub": "የሪፖርት ምዝገባ ቀየረ",
+}
+FREQ_LABEL = {"daily": "በየቀኑ", "weekly": "በየሳምንቱ (በየ7 ቀኑ)", "off": "አልፈልግም"}
+
+def utc_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+def local_now():
+    return utc_now() + ADDIS_OFFSET
+
+def local_ts(ts):
+    return (ts + ADDIS_OFFSET).strftime("%d/%m %H:%M") if ts else ""
 
 # ============================== ዳታቤዝ ==============================
 @contextmanager
@@ -86,6 +120,18 @@ CREATE TABLE IF NOT EXISTS products (
     category   TEXT,
     active     BOOLEAN DEFAULT TRUE
 );
+CREATE TABLE IF NOT EXISTS categories (
+    id   SERIAL PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS suppliers (
+    id     SERIAL PRIMARY KEY,
+    name   TEXT UNIQUE NOT NULL,
+    phone  TEXT,
+    note   TEXT,
+    active BOOLEAN DEFAULT TRUE
+);
+ALTER TABLE products ADD COLUMN IF NOT EXISTS supplier_id INT REFERENCES suppliers(id);
 CREATE TABLE IF NOT EXISTS store_products (
     store_id   INT REFERENCES stores(id) ON DELETE CASCADE,
     product_id INT REFERENCES products(id) ON DELETE CASCADE,
@@ -118,6 +164,22 @@ CREATE TABLE IF NOT EXISTS transfers (
     created_at TIMESTAMP DEFAULT NOW(),
     decided_at TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS audit_log (
+    id       SERIAL PRIMARY KEY,
+    ts       TIMESTAMP DEFAULT NOW(),
+    user_id  BIGINT,
+    store_id INT,
+    action   TEXT NOT NULL,
+    detail   TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_audit_store ON audit_log(store_id, id DESC);
+CREATE TABLE IF NOT EXISTS report_subs (
+    user_id   BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
+    store_id  INT REFERENCES stores(id) ON DELETE CASCADE,
+    freq      TEXT NOT NULL,               -- daily | weekly
+    last_sent DATE,
+    PRIMARY KEY (user_id, store_id)
+);
 """
 
 def init_db():
@@ -126,18 +188,23 @@ def init_db():
         cur.execute(SCHEMA)
     log.info("ዳታቤዝ ተዘጋጅቷል")
 
+def audit(cur, uid, action, store_id=None, detail=None):
+    """ማንኛውንም ለውጥ በምዝግብ ውስጥ መመዝገብ (ከሌላው ለውጥ ጋር በአንድ transaction)"""
+    cur.execute("""INSERT INTO audit_log (user_id, store_id, action, detail)
+                   VALUES (%s,%s,%s,%s)""", (uid, store_id, action, detail))
+
 # ============================== ረዳት ተግባራት ==============================
 def upsert_user(tg_user):
     with db() as c:
         cur = c.cursor()
-        is_admin = (tg_user.id == SUPER_ADMIN)
+        is_adm = (tg_user.id == SUPER_ADMIN)
         cur.execute("""
             INSERT INTO users (tg_id, name, username, is_admin)
             VALUES (%s,%s,%s,%s)
             ON CONFLICT (tg_id) DO UPDATE
             SET name=EXCLUDED.name, username=EXCLUDED.username,
                 is_admin = users.is_admin OR EXCLUDED.is_admin
-        """, (tg_user.id, tg_user.full_name, tg_user.username, is_admin))
+        """, (tg_user.id, tg_user.full_name, tg_user.username, is_adm))
 
 def is_admin(uid):
     if uid == SUPER_ADMIN:
@@ -163,6 +230,15 @@ def can(uid, store_id, need):
     r = role_in(uid, store_id)
     return bool(r and ROLE_RANK[r] >= ROLE_RANK[need])
 
+def is_manager_anywhere(uid):
+    if is_admin(uid):
+        return True
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT 1 FROM memberships WHERE user_id=%s AND role=%s LIMIT 1",
+                    (uid, ROLE_MANAGER))
+        return cur.fetchone() is not None
+
 def my_stores(uid):
     with db() as c:
         cur = c.cursor()
@@ -182,6 +258,33 @@ def get_hub():
         cur.execute("SELECT * FROM stores WHERE is_hub AND active LIMIT 1")
         return cur.fetchone()
 
+def store_name(sid):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM stores WHERE id=%s", (sid,))
+        r = cur.fetchone()
+        return r["name"] if r else "?"
+
+def user_name(tid):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM users WHERE tg_id=%s", (tid,))
+        r = cur.fetchone()
+        return r["name"] if r else str(tid)
+
+def alert_recipients(store_id):
+    """ማስጠንቀቂያ የሚደርሳቸው: የስቶሩ አስተዳዳሪዎች + የድርጅት አስተዳዳሪዎች"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT user_id FROM memberships WHERE store_id=%s AND role=%s",
+                    (store_id, ROLE_MANAGER))
+        ids = {r["user_id"] for r in cur.fetchall()}
+        cur.execute("SELECT tg_id FROM users WHERE is_admin")
+        ids |= {r["tg_id"] for r in cur.fetchall()}
+    if SUPER_ADMIN:
+        ids.add(SUPER_ADMIN)
+    return ids
+
 def stock_balance(store_id, product_id, cur=None):
     """ቀሪ = opening + in + transfer_in - out - transfer_out"""
     sql = """SELECT COALESCE(SUM(CASE WHEN kind IN ('opening','in','transfer_in')
@@ -196,20 +299,22 @@ def stock_balance(store_id, product_id, cur=None):
         return cc.fetchone()["bal"]
 
 def store_report(store_id):
-    """የኤክሴሉ INVENTORY ሉህ ተመሳሳይ: ገቢ፣ ወጪ፣ ቀሪ፣ ዋጋ፣ ኮስት፣ ሪኦርደር"""
+    """ገቢ፣ ወጪ፣ ቀሪ፣ ዋጋ፣ ኮስት፣ ሪ-ኦርደር፣ ምድብ፣ አቅራቢ"""
     with db() as c:
         cur = c.cursor()
         cur.execute("""
-            SELECT p.id, p.name, p.unit, p.cost, p.price, p.item_no,
+            SELECT p.id, p.name, p.unit, p.cost, p.price, p.item_no, p.category,
+                   su.name AS supplier, su.phone AS supplier_phone,
                    COALESCE(sp.reorder_level,0) AS reorder_level,
                    COALESCE(SUM(CASE WHEN m.kind='opening' THEN m.qty END),0) AS opening,
                    COALESCE(SUM(CASE WHEN m.kind IN ('in','transfer_in') THEN m.qty END),0) AS qin,
                    COALESCE(SUM(CASE WHEN m.kind IN ('out','transfer_out') THEN m.qty END),0) AS qout
             FROM products p
             JOIN store_products sp ON sp.product_id=p.id AND sp.store_id=%s
+            LEFT JOIN suppliers su ON su.id=p.supplier_id
             LEFT JOIN movements m ON m.product_id=p.id AND m.store_id=%s
             WHERE p.active
-            GROUP BY p.id, sp.reorder_level
+            GROUP BY p.id, sp.reorder_level, su.name, su.phone
             ORDER BY p.name
         """, (store_id, store_id))
         rows = cur.fetchall()
@@ -225,7 +330,6 @@ def store_report(store_id):
     return out
 
 def store_summary(store_id):
-    """የኤክሴሉ Support ሉህ: Current Stock, Stock Value, Stock cost, Re-order, Out of stock"""
     rows = store_report(store_id)
     return {
         "items": len(rows),
@@ -235,16 +339,75 @@ def store_summary(store_id):
         "reorder": sum(1 for r in rows if r["reorder"]),
         "out_of_stock": sum(1 for r in rows if r["balance"] == 0),
     }
+
+def period_activity(store_id, since):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT kind, COUNT(*) AS n, COALESCE(SUM(qty),0) AS q
+                       FROM movements
+                       WHERE store_id=%s AND created_at>=%s AND kind IN ('in','out')
+                       GROUP BY kind""", (store_id, since))
+        return {r["kind"]: (r["n"], float(r["q"])) for r in cur.fetchall()}
+
+def recent_movements(store_id, limit=50):
+    """የእንቅስቃሴ ታሪክ: ማን፣ መቼ፣ ምን"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT m.id, m.kind, m.qty, m.mv_date, m.created_at, m.note,
+                              m.transfer_id, p.name AS product, u.name AS by_name
+                       FROM movements m
+                       JOIN products p ON p.id=m.product_id
+                       LEFT JOIN users u ON u.tg_id=m.by_user
+                       WHERE m.store_id=%s ORDER BY m.id DESC LIMIT %s""",
+                    (store_id, limit))
+        rows = cur.fetchall()
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["when"] = local_ts(r["created_at"])
+        r["kind_label"] = KIND_LABEL.get(r["kind"], r["kind"])
+        r.pop("created_at", None)
+        out.append(r)
+    return out
+
+def audit_rows(uid, store_id, limit=40):
+    """የለውጥ ምዝግብ - ለስቶር አስተዳዳሪ ብቻ"""
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ምዝግቡን ማየት የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+    adm = is_admin(uid)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT a.id, a.ts, a.action, a.detail, u.name AS by_name
+                       FROM audit_log a LEFT JOIN users u ON u.tg_id=a.user_id
+                       WHERE a.store_id=%s OR (a.store_id IS NULL AND %s)
+                       ORDER BY a.id DESC LIMIT %s""", (store_id, adm, limit))
+        rows = cur.fetchall()
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["when"] = local_ts(r["ts"])
+        r["label"] = ACTION_LABEL.get(r["action"], r["action"])
+        r.pop("ts", None)
+        out.append(r)
+    return out
+
 # ============================== እንቅስቃሴ መመዝገብ ==============================
 class BizError(Exception):
     pass
 
+def crossed_low(level, old, new):
+    """ቀሪው አሁን ከሪ-ኦርደር ደረጃ በታች ወርዷል? (ከዚህ በፊት ከላይ ነበር)"""
+    level = float(level or 0)
+    if new <= 0 < old:
+        return True
+    return level > 0 and old > level >= new
+
 def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=None):
-    """ገቢ ወይም ወጪ መመዝገብ። ወጪ ከቀሪው ሲበልጥ ይከለክላል።"""
+    """ገቢ ወይም ወጪ መመዝገብ። ወጪ ከቀሪው ሲበልጥ ይከለክላል።
+    ይመልሳል: (ምዝገባ ቁጥር, አዲስ ቀሪ, የድሮ ቀሪ)"""
     if kind not in ("in", "out", "opening"):
         raise BizError("ልክ ያልሆነ የእንቅስቃሴ አይነት")
-    need = ROLE_KEEPER
-    if not can(uid, store_id, need):
+    if not can(uid, store_id, ROLE_KEEPER):
         raise BizError("በዚህ ስቶር ላይ መመዝገብ አይፈቀድልዎትም")
     try:
         qty = float(qty)
@@ -254,28 +417,32 @@ def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=Non
         raise BizError("ብዛቱ ከዜሮ መብለጥ አለበት")
     with db() as c:
         cur = c.cursor()
-        # ዕቃው በዚህ ስቶር ውስጥ መኖሩን ማረጋገጥ (ከሌለ በራሱ ይጨምራል)
+        cur.execute("SELECT name FROM products WHERE id=%s AND active", (product_id,))
+        p = cur.fetchone()
+        if not p:
+            raise BizError("ዕቃው አልተገኘም")
         cur.execute("""INSERT INTO store_products (store_id, product_id)
                        VALUES (%s,%s) ON CONFLICT DO NOTHING""",
                     (store_id, product_id))
-        if kind == "out":
-            bal = stock_balance(store_id, product_id, cur)
-            if float(bal) < qty:
-                raise BizError(f"ቀሪው {float(bal):g} ብቻ ነው፣ ከዚህ በላይ ማውጣት አይቻልም")
+        oldbal = float(stock_balance(store_id, product_id, cur))
+        if kind == "out" and oldbal < qty:
+            raise BizError(f"ቀሪው {oldbal:g} ብቻ ነው፣ ከዚህ በላይ ማውጣት አይቻልም")
         cur.execute("""INSERT INTO movements
                        (store_id, product_id, kind, qty, mv_date, note, by_user)
                        VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                     (store_id, product_id, kind, qty,
-                     mv_date or date.today(), note, uid))
+                     mv_date or local_now().date(), note, uid))
         mid = cur.fetchone()["id"]
-        newbal = stock_balance(store_id, product_id, cur)
-    return mid, float(newbal)
+        newbal = float(stock_balance(store_id, product_id, cur))
+        audit(cur, uid, kind, store_id,
+              f"{p['name']} × {qty:g}" + (f" — {note}" if note else ""))
+    return mid, newbal, oldbal
 
 def undo_movement(uid, movement_id):
-    """የተሳሳተ ምዝገባን መሰረዝ - ለስቶር አስተዳዳሪ ብቻ።"""
+    """የተሳሳተ ምዝገባን መሰረዝ - ለስቶር አስተዳዳሪ ብቻ። ሁሉም በምዝግብ ይቀራል።"""
     with db() as c:
         cur = c.cursor()
-        cur.execute("SELECT * FROM movements WHERE id=%s", (movement_id,))
+        cur.execute("SELECT * FROM movements WHERE id=%s FOR UPDATE", (movement_id,))
         m = cur.fetchone()
         if not m:
             raise BizError("ምዝገባው አልተገኘም")
@@ -283,10 +450,81 @@ def undo_movement(uid, movement_id):
             raise BizError("የዝውውር ምዝገባ በቀጥታ አይሰረዝም")
         if not can(uid, m["store_id"], ROLE_MANAGER):
             raise BizError("መሰረዝ የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+        cur.execute("SELECT name FROM products WHERE id=%s", (m["product_id"],))
+        pname = cur.fetchone()["name"]
         cur.execute("DELETE FROM movements WHERE id=%s", (movement_id,))
+        bal = stock_balance(m["store_id"], m["product_id"], cur)
+        if float(bal) < 0:
+            raise BizError("መሰረዝ አይቻልም፤ ቀሪው ከዜሮ በታች ይወርዳል")
+        audit(cur, uid, "movement_undo", m["store_id"],
+              f"#{movement_id} {pname} {KIND_LABEL.get(m['kind'], m['kind'])} {float(m['qty']):g}")
+        return m
 
-# ============================== ዕቃ ማስተዳደር ==============================
-def add_product(uid, name, unit, cost, price, category=None):
+def set_reorder_level(uid, store_id, product_id, level):
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ደረጃ መቀየር የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+    level = float(level)
+    if level < 0:
+        raise BizError("ደረጃው አሉታዊ ሊሆን አይችልም")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM products WHERE id=%s", (product_id,))
+        p = cur.fetchone()
+        if not p:
+            raise BizError("ዕቃው አልተገኘም")
+        cur.execute("""INSERT INTO store_products (store_id, product_id, reorder_level)
+                       VALUES (%s,%s,%s)
+                       ON CONFLICT (store_id, product_id)
+                       DO UPDATE SET reorder_level=EXCLUDED.reorder_level""",
+                    (store_id, product_id, level))
+        audit(cur, uid, "reorder_set", store_id, f"{p['name']}: ደረጃ {level:g}")
+
+# ============================== ዕቃ፣ ምድብ፣ አቅራቢ ==============================
+def list_categories():
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT id, name FROM categories ORDER BY name")
+        return cur.fetchall()
+
+def list_suppliers():
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT id, name, phone FROM suppliers WHERE active ORDER BY name")
+        return cur.fetchall()
+
+def add_category(uid, name):
+    if not is_admin(uid):
+        raise BizError("ምድብ መጨመር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    name = name.strip()
+    if not name:
+        raise BizError("ስሙ ባዶ ነው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO categories (name) VALUES (%s)
+                       ON CONFLICT (name) DO NOTHING RETURNING id""", (name,))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ይህ ምድብ አስቀድሞ አለ")
+        audit(cur, uid, "category_add", None, name)
+        return r["id"]
+
+def add_supplier(uid, name, phone=None):
+    if not is_admin(uid):
+        raise BizError("አቅራቢ መጨመር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    name = name.strip()
+    if not name:
+        raise BizError("ስሙ ባዶ ነው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO suppliers (name, phone) VALUES (%s,%s)
+                       ON CONFLICT (name) DO NOTHING RETURNING id""", (name, phone))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ይህ አቅራቢ አስቀድሞ አለ")
+        audit(cur, uid, "supplier_add", None, name + (f" ({phone})" if phone else ""))
+        return r["id"]
+
+def add_product(uid, name, unit, cost, price, category=None, supplier_id=None):
     if not is_admin(uid):
         raise BizError("አዲስ ዕቃ መጨመር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
     name = name.strip()
@@ -294,27 +532,42 @@ def add_product(uid, name, unit, cost, price, category=None):
         raise BizError("የዕቃ ስም ባዶ ነው")
     with db() as c:
         cur = c.cursor()
-        cur.execute("""INSERT INTO products (name, unit, cost, price, category, item_no)
-                       VALUES (%s,%s,%s,%s,%s,
+        cur.execute("""INSERT INTO products (name, unit, cost, price, category, supplier_id, item_no)
+                       VALUES (%s,%s,%s,%s,%s,%s,
                        (SELECT COALESCE(MAX(item_no),0)+1 FROM products))
                        ON CONFLICT (name) DO NOTHING RETURNING id""",
-                    (name, unit, cost, price, category))
+                    (name, unit, cost, price, category, supplier_id))
         r = cur.fetchone()
         if not r:
             raise BizError("ይህ ስም አስቀድሞ አለ (ድርብ ስም አይፈቀድም)")
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""",
+                    (r["id"],))
+        audit(cur, uid, "product_add", None,
+              f"{name} ({unit}) ኮስት {cost:g} ዋጋ {price:g}")
         return r["id"]
 
-def assign_product(store_id, product_id, reorder_level=0):
+def update_product(uid, product_id, unit, category, supplier_id, cost, price):
+    """የድርጅት አስተዳዳሪ የዕቃ መለኪያ፣ ምድብ፣ አቅራቢ፣ ዋጋ ይቀይራል"""
+    if not is_admin(uid):
+        raise BizError("ዕቃ ማስተካከል የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    cost, price = float(cost), float(price)
+    if cost < 0 or price < 0:
+        raise BizError("ዋጋ አሉታዊ ሊሆን አይችልም")
+    category = (category or "").strip() or None
+    supplier_id = int(supplier_id) if supplier_id else None
     with db() as c:
         cur = c.cursor()
-        cur.execute("""INSERT INTO store_products (store_id, product_id, reorder_level)
-                       VALUES (%s,%s,%s)
-                       ON CONFLICT (store_id, product_id)
-                       DO UPDATE SET reorder_level=EXCLUDED.reorder_level""",
-                    (store_id, product_id, reorder_level))
+        cur.execute("""UPDATE products SET unit=%s, category=%s, supplier_id=%s,
+                       cost=%s, price=%s WHERE id=%s RETURNING name""",
+                    (unit or "ቁጥር", category, supplier_id, cost, price, product_id))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ዕቃው አልተገኘም")
+        audit(cur, uid, "product_edit", None,
+              f"{r['name']}: {unit}, {category or '—'}, ኮስት {cost:g}, ዋጋ {price:g}")
 
 def search_products(store_id, text="", limit=30):
-    """ከኤክሴሉ Search_Product ፎርም ጋር ተመሳሳይ፣ ግን ትልቅ-ትንሽ ሆሄ ሳይለይ"""
     with db() as c:
         cur = c.cursor()
         cur.execute("""SELECT p.id, p.name, p.unit,
@@ -347,7 +600,11 @@ def request_transfer(uid, to_store, product_id, qty, note=None):
                        (from_store, to_store, product_id, qty, requested_by, note)
                        VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
                     (hub["id"], to_store, product_id, qty, uid, note))
-        return cur.fetchone()["id"], hub["id"]
+        tid = cur.fetchone()["id"]
+        cur.execute("SELECT name FROM products WHERE id=%s", (product_id,))
+        pn = cur.fetchone()["name"]
+        audit(cur, uid, "transfer_request", to_store, f"#{tid} {pn} × {qty:g}")
+        return tid, hub["id"]
 
 def decide_transfer(uid, transfer_id, approve):
     """ቋቱ ላይ ባለ አስተዳዳሪ ማጽደቅ/መከልከል። ሲጸድቅ ሁለቱም ስቶር በአንድ ጊዜ ይመዘገባል።"""
@@ -361,9 +618,12 @@ def decide_transfer(uid, transfer_id, approve):
             raise BizError("ይህ ጥያቄ አስቀድሞ ተወስኗል")
         if not can(uid, t["from_store"], ROLE_MANAGER):
             raise BizError("የቋቱ አስተዳዳሪ ብቻ ነው ማጽደቅ የሚችለው")
+        cur.execute("SELECT name FROM products WHERE id=%s", (t["product_id"],))
+        pn = cur.fetchone()["name"]
         if not approve:
             cur.execute("""UPDATE transfers SET status='rejected', decided_by=%s,
                            decided_at=NOW() WHERE id=%s""", (uid, transfer_id))
+            audit(cur, uid, "transfer_reject", t["to_store"], f"#{transfer_id} {pn}")
             return t, False
         bal = stock_balance(t["from_store"], t["product_id"], cur)
         if float(bal) < float(t["qty"]):
@@ -381,10 +641,11 @@ def decide_transfer(uid, transfer_id, approve):
                      f"ዝውውር #{transfer_id}", uid, transfer_id))
         cur.execute("""UPDATE transfers SET status='approved', decided_by=%s,
                        decided_at=NOW() WHERE id=%s""", (uid, transfer_id))
+        audit(cur, uid, "transfer_approve", t["to_store"],
+              f"#{transfer_id} {pn} × {float(t['qty']):g}")
         return t, True
 
 def pending_transfers(uid):
-    """ለዚህ ሰው ለማጽደቅ የሚጠብቁ ጥያቄዎች"""
     hub = get_hub()
     if not hub or not can(uid, hub["id"], ROLE_MANAGER):
         return []
@@ -397,7 +658,7 @@ def pending_transfers(uid):
                        WHERE t.status='pending' ORDER BY t.id""")
         return cur.fetchall()
 
-# ============================== ተጠቃሚና ስቶር አስተዳደር ==============================
+# ============================== ስቶር እና ተጠቃሚ አስተዳደር ==============================
 def create_store(uid, name, is_hub=False):
     if not is_admin(uid):
         raise BizError("ስቶር መፍጠር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
@@ -412,7 +673,25 @@ def create_store(uid, name, is_hub=False):
         r = cur.fetchone()
         if not r:
             raise BizError("ይህ የስቶር ስም አስቀድሞ አለ")
+        audit(cur, uid, "store_create", r["id"],
+              name.strip() + (" (ቋት)" if is_hub else ""))
         return r["id"]
+
+def list_members(uid, store_id):
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ቡድኑን ማየት የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT u.tg_id, u.name, u.username, m.role
+                       FROM memberships m JOIN users u ON u.tg_id=m.user_id
+                       WHERE m.store_id=%s ORDER BY m.role, u.name""", (store_id,))
+        return cur.fetchall()
+
+def _guard_target(uid, target_id):
+    if target_id == uid:
+        raise BizError("የራስዎን ሚና መቀየር አይችሉም")
+    if is_admin(target_id):
+        raise BizError("ይህ የድርጅት አስተዳዳሪ ነው፣ ሚናው አይቀየርም")
 
 def grant_role(uid, target_id, store_id, role):
     """የድርጅት አስተዳዳሪ ወይም የዚያ ስቶር አስተዳዳሪ ሚና መስጠት ይችላል።"""
@@ -420,34 +699,246 @@ def grant_role(uid, target_id, store_id, role):
         raise BizError("ልክ ያልሆነ ሚና")
     if not can(uid, store_id, ROLE_MANAGER):
         raise BizError("ሚና መስጠት የሚችለው የስቶር አስተዳዳሪ ወይም የድርጅት አስተዳዳሪ ነው")
+    _guard_target(uid, target_id)
     with db() as c:
         cur = c.cursor()
-        cur.execute("SELECT 1 FROM users WHERE tg_id=%s", (target_id,))
-        if not cur.fetchone():
+        cur.execute("SELECT name FROM users WHERE tg_id=%s", (target_id,))
+        u = cur.fetchone()
+        if not u:
             raise BizError("ይህ ሰው ቦቱን ገና አልከፈተም፣ መጀመሪያ /start እንዲል ይንገሩት")
         cur.execute("""INSERT INTO memberships (user_id, store_id, role)
                        VALUES (%s,%s,%s)
                        ON CONFLICT (user_id, store_id) DO UPDATE SET role=EXCLUDED.role""",
                     (target_id, store_id, role))
+        audit(cur, uid, "role_grant", store_id, f"{u['name']} ({target_id}) → {ROLE_LABEL[role]}")
 
 def revoke_role(uid, target_id, store_id):
     if not can(uid, store_id, ROLE_MANAGER):
         raise BizError("ይህን ማድረግ አይፈቀድልዎትም")
+    _guard_target(uid, target_id)
     with db() as c:
         cur = c.cursor()
         cur.execute("DELETE FROM memberships WHERE user_id=%s AND store_id=%s",
                     (target_id, store_id))
-# ============================== የቦት ትዕዛዞች ==============================
-# ConversationHandler ደረጃዎች
-(ST_PICK_STORE, ST_SEARCH, ST_PICK_PRODUCT, ST_QTY, ST_NOTE,
- ST_NEWPROD_NAME, ST_NEWPROD_COST, ST_NEWPROD_PRICE,
- ST_NEWSTORE_NAME, ST_GRANT_ID) = range(10)
+        audit(cur, uid, "role_revoke", store_id, f"{user_name(target_id)} ({target_id})")
 
+# ============================== የሪፖርት ምዝገባና ኤክሴል ==============================
+def get_report_sub(uid, store_id):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT freq FROM report_subs WHERE user_id=%s AND store_id=%s",
+                    (uid, store_id))
+        r = cur.fetchone()
+        return r["freq"] if r else "off"
+
+def set_report_sub(uid, store_id, freq):
+    if freq not in FREQ_LABEL:
+        raise BizError("ልክ ያልሆነ ምርጫ")
+    if not can(uid, store_id, ROLE_VIEWER):
+        raise BizError("ይህን ስቶር ለማየት አይፈቀድልዎትም")
+    with db() as c:
+        cur = c.cursor()
+        if freq == "off":
+            cur.execute("DELETE FROM report_subs WHERE user_id=%s AND store_id=%s",
+                        (uid, store_id))
+        else:
+            cur.execute("""INSERT INTO report_subs (user_id, store_id, freq, last_sent)
+                           VALUES (%s,%s,%s,%s)
+                           ON CONFLICT (user_id, store_id)
+                           DO UPDATE SET freq=EXCLUDED.freq, last_sent=EXCLUDED.last_sent""",
+                        (uid, store_id, freq, local_now().date()))
+        audit(cur, uid, "report_sub", store_id, FREQ_LABEL[freq])
+
+def build_xlsx(store_id, sname, move_days=30):
+    """ሶስት ሉህ: Inventory፣ Re-order (ከአቅራቢ ስልክ ጋር)፣ Movements"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = Workbook()
+    rows = store_report(store_id)
+
+    def fill(ws, header, data, widths):
+        ws.append(header)
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="2A7DE1")
+        for d in data:
+            ws.append(d)
+        ws.freeze_panes = "A2"
+        for i, w in enumerate(widths, 1):
+            ws.column_dimensions[chr(64 + i)].width = w
+
+    ws = wb.active
+    ws.title = "Inventory"
+    fill(ws, ["Item No", "Product name", "Category", "Supplier", "Unit",
+              "Opening Stock", "In", "Out", "Stock Balance", "Cost", "Price",
+              "Stock value", "Stock cost", "Re-Order Level", "Re-Order Require"],
+         [[r["item_no"], r["name"], r["category"] or "", r["supplier"] or "", r["unit"],
+           float(r["opening"]), float(r["qin"]), float(r["qout"]), float(r["balance"]),
+           float(r["cost"]), float(r["price"]), float(r["stock_value"]),
+           float(r["stock_cost"]), float(r["reorder_level"]),
+           "YES" if r["reorder"] else "NO"] for r in rows],
+         [9, 30, 16, 20, 9, 13, 10, 10, 14, 10, 10, 13, 13, 14, 16])
+
+    ws2 = wb.create_sheet("Re-order")
+    fill(ws2, ["Product name", "Category", "Balance", "Re-Order Level", "Unit",
+               "Supplier", "Supplier phone"],
+         [[r["name"], r["category"] or "", float(r["balance"]), float(r["reorder_level"]),
+           r["unit"], r["supplier"] or "", r["supplier_phone"] or ""]
+          for r in rows if r["reorder"] or (r["balance"] == 0 and r["reorder_level"] > 0)],
+         [30, 16, 12, 14, 9, 20, 16])
+
+    since = utc_now() - timedelta(days=move_days)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT m.created_at, m.kind, m.qty, m.note, p.name AS product,
+                              u.name AS by_name
+                       FROM movements m JOIN products p ON p.id=m.product_id
+                       LEFT JOIN users u ON u.tg_id=m.by_user
+                       WHERE m.store_id=%s AND m.created_at>=%s
+                       ORDER BY m.id DESC""", (store_id, since))
+        mv = cur.fetchall()
+    ws3 = wb.create_sheet("Movements")
+    fill(ws3, ["Date/Time", "Product", "Type", "Qty", "By", "Note"],
+         [[local_ts(m["created_at"]), m["product"], KIND_LABEL.get(m["kind"], m["kind"]),
+           float(m["qty"]), m["by_name"] or "", m["note"] or ""] for m in mv],
+         [16, 30, 14, 10, 20, 30])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf, f"inventory_{sname}_{local_now().date()}.xlsx"
+
+def summary_text(store_id, sname, days):
+    s = store_summary(store_id)
+    act = period_activity(store_id, utc_now() - timedelta(days=days))
+    n_in, q_in = act.get("in", (0, 0))
+    n_out, q_out = act.get("out", (0, 0))
+    title = "ዕለታዊ" if days == 1 else "ሳምንታዊ"
+    lines = [f"📈 {title} ማጠቃለያ — 🏪 {sname}",
+             f"📅 {local_now().strftime('%d/%m/%Y')}", "",
+             f"📥 ገቢ: {n_in} ምዝገባ ({fmt(q_in)})",
+             f"📤 ወጪ: {n_out} ምዝገባ ({fmt(q_out)})", "",
+             f"📦 የዕቃ ዋጋ: {fmt(s['stock_value'])} ብር",
+             f"💰 ኮስት: {fmt(s['stock_cost'])} ብር",
+             f"⚠️ ሪ-ኦርደር: {s['reorder']}    ❌ ያለቀ: {s['out_of_stock']}"]
+    low = [r for r in store_report(store_id) if r["reorder"]]
+    if low:
+        lines += ["", "ለማዘዝ የሚያስፈልጉ:"]
+        for r in low[:15]:
+            sup = f" — 🚚 {r['supplier']}" if r["supplier"] else ""
+            lines.append(f"• {r['name']}: {fmt(r['balance'])} {r['unit']}{sup}")
+        if len(low) > 15:
+            lines.append(f"... እና ሌሎች {len(low) - 15} (ሙሉውን በኤክሴል ይመልከቱ)")
+    return "\n".join(lines)
+
+# ============================== ማሳወቂያዎች ==============================
 def fmt(n):
     try:
         return f"{float(n):,.2f}".rstrip("0").rstrip(".")
     except Exception:
         return str(n)
+
+async def safe_send(bot, chat_id, text, **kw):
+    try:
+        await bot.send_message(chat_id, text, **kw)
+    except Exception as e:
+        log.warning("መልእክት ወደ %s አልተላከም: %s", chat_id, e)
+
+async def notify_if_low(bot, store_id, product_id, old, new):
+    """ቀሪው የሪ-ኦርደር ደረጃን ሲያቋርጥ (ወይም ሲያልቅ) አንድ ጊዜ ማሳወቅ"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT sp.reorder_level, p.name, p.unit, s.name AS sname,
+                              su.name AS supplier, su.phone
+                       FROM store_products sp
+                       JOIN products p ON p.id=sp.product_id
+                       JOIN stores s ON s.id=sp.store_id
+                       LEFT JOIN suppliers su ON su.id=p.supplier_id
+                       WHERE sp.store_id=%s AND sp.product_id=%s""",
+                    (store_id, product_id))
+        r = cur.fetchone()
+    if not r or not crossed_low(r["reorder_level"], old, new):
+        return
+    head = "❌ አልቋል" if new <= 0 else "⚠️ ሪ-ኦርደር ያስፈልጋል"
+    text = (f"{head}\n🏪 {r['sname']}\n📦 {r['name']}\n"
+            f"ቀሪ: {fmt(new)} {r['unit']}  (ደረጃ: {fmt(r['reorder_level'])})")
+    if r["supplier"]:
+        text += f"\n🚚 {r['supplier']}" + (f"  📞 {r['phone']}" if r["phone"] else "")
+    for m in alert_recipients(store_id):
+        await safe_send(bot, m, text)
+
+async def notify_transfer_request(bot, tid, hub_id, to_store, product_id, qty):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT p.name pn, s.name sn FROM products p, stores s
+                       WHERE p.id=%s AND s.id=%s""", (product_id, to_store))
+        info = cur.fetchone()
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ አጽድቅ", callback_data=f"trd:ok:{tid}"),
+        InlineKeyboardButton("❌ ከልክል", callback_data=f"trd:no:{tid}")]])
+    for m in alert_recipients(hub_id):
+        await safe_send(bot, m,
+                        f"🔔 አዲስ የዕቃ ጥያቄ #{tid}\n🏪 {info['sn']}\n📦 {info['pn']}\n"
+                        f"ብዛት: {fmt(qty)}", reply_markup=markup)
+
+async def notify_transfer_decision(bot, t, ok):
+    tid = t["id"]
+    msg = (f"✅ ጥያቄዎ #{tid} ጸድቋል፣ ዕቃው ወደ ስቶርዎ ገብቷል።" if ok
+           else f"❌ ጥያቄዎ #{tid} ተከልክሏል።")
+    await safe_send(bot, t["requested_by"], msg)
+
+async def send_report(bot, chat_id, store_id, days):
+    sname = store_name(store_id)
+    await bot.send_message(chat_id, summary_text(store_id, sname, days)[:4000])
+    buf, fname = build_xlsx(store_id, sname)
+    await bot.send_document(chat_id, document=buf, filename=fname,
+                            caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+
+async def run_due_reports(bot):
+    now = local_now()
+    today = now.date()
+    if now.hour < REPORT_HOUR:
+        return
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT user_id, store_id, freq, last_sent FROM report_subs")
+        subs = cur.fetchall()
+    for s in subs:
+        last = s["last_sent"]
+        if s["freq"] == "daily":
+            due, days = (last is None or last < today), 1
+        else:
+            due, days = (last is None or (today - last).days >= 7), 7
+        if not due:
+            continue
+        try:
+            if can(s["user_id"], s["store_id"], ROLE_VIEWER):
+                await send_report(bot, s["user_id"], s["store_id"], days)
+        except Exception as e:
+            log.warning("ሪፖርት አልተላከም (%s): %s", s["user_id"], e)
+        with db() as c:      # አልተሳካም ቢሆንም ደጋግሞ እንዳይሞክር ምልክት ይደረጋል
+            cur = c.cursor()
+            cur.execute("""UPDATE report_subs SET last_sent=%s
+                           WHERE user_id=%s AND store_id=%s""",
+                        (today, s["user_id"], s["store_id"]))
+
+async def scheduler(bot):
+    """በየ10 ደቂቃው ጊዜው የደረሰ ሪፖርት ካለ ይልካል (ሰርቨሩ ከተኛ በኋላ ሲነቃም ይልካል)"""
+    while True:
+        try:
+            await run_due_reports(bot)
+        except Exception:
+            log.exception("የሪፖርት ሰዓት ቆጣሪ ስህተት")
+        await asyncio.sleep(600)
+
+# ============================== የቦት ትዕዛዞች ==============================
+(ST_PICK_STORE, ST_SEARCH, ST_PICK_PRODUCT, ST_QTY, ST_NOTE,
+ ST_NEWPROD_NAME, ST_NEWPROD_COST, ST_NEWPROD_PRICE,
+ ST_NEWSTORE_NAME, ST_GRANT_ID,
+ ST_NEWPROD_UNIT, ST_NEWPROD_CAT, ST_NEWPROD_SUP,
+ ST_NEWCAT_NAME, ST_NEWSUP_NAME, ST_NEWSUP_PHONE) = range(16)
+
+BACK = [InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]
 
 def main_menu(uid):
     rows = [
@@ -459,10 +950,16 @@ def main_menu(uid):
          InlineKeyboardButton("❌ ያለቀ ዕቃ", callback_data="rep:out")],
         [InlineKeyboardButton("🔄 ከቋት ዕቃ መጠየቅ", callback_data="tr:new"),
          InlineKeyboardButton("📋 የዝውውር ጥያቄዎች", callback_data="tr:list")],
+        [InlineKeyboardButton("📈 ዕለታዊ ማጠቃለያ", callback_data="rep:daily"),
+         InlineKeyboardButton("🧾 ታሪክ", callback_data="hist:menu")],
+        [InlineKeyboardButton("📑 ኤክሴል አውርድ", callback_data="rep:xlsx"),
+         InlineKeyboardButton("🗓️ ሪፖርት ምዝገባ", callback_data="sub:menu")],
         [InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
                               web_app=WebAppInfo(url=PUBLIC_URL + "/app"))],
-        [InlineKeyboardButton("📑 ኤክሴል አውርድ", callback_data="rep:xlsx")],
     ]
+    if is_manager_anywhere(uid):
+        rows.append([InlineKeyboardButton("👥 ቡድን", callback_data="team:menu"),
+                     InlineKeyboardButton("🎚️ ሪ-ኦርደር ደረጃ", callback_data="rl:start")])
     if is_admin(uid):
         rows.append([InlineKeyboardButton("⚙️ አስተዳደር", callback_data="adm:menu")])
     return InlineKeyboardMarkup(rows)
@@ -487,7 +984,6 @@ async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def cmd_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"🆔 የእርስዎ ቴሌግራም ቁጥር: {update.effective_user.id}")
 
-# ---------- ስቶር መምረጫ (ለሁሉም ሥራዎች የጋራ) ----------
 def store_keyboard(uid, prefix, min_role=ROLE_VIEWER):
     btns = []
     for s in my_stores(uid):
@@ -495,7 +991,7 @@ def store_keyboard(uid, prefix, min_role=ROLE_VIEWER):
             tag = "🏭 " if s["is_hub"] else "🏪 "
             btns.append([InlineKeyboardButton(tag + s["name"],
                                               callback_data=f"{prefix}:{s['id']}")])
-    btns.append([InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")])
+    btns.append(BACK)
     return InlineKeyboardMarkup(btns)
 
 async def cb_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -505,20 +1001,33 @@ async def cb_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await q.edit_message_text("ዋና ምናሌ:", reply_markup=main_menu(q.from_user.id))
     return ConversationHandler.END
 
-# ---------- ገቢ / ወጪ መመዝገብ ----------
+# ---------- ገቢ / ወጪ / ፍለጋ / ሪ-ኦርደር ደረጃ: የጋራ ፍሰት ----------
+async def _ask_store(q, ctx, kind, min_role, title):
+    ctx.user_data["kind"] = kind
+    kb = store_keyboard(q.from_user.id, "mvs", min_role)
+    if len(kb.inline_keyboard) <= 1:
+        await q.edit_message_text("ለዚህ ሥራ የሚያስችል ስቶር የለዎትም።", reply_markup=kb)
+        return ConversationHandler.END
+    await q.edit_message_text(title, reply_markup=kb)
+    return ST_PICK_STORE
+
 async def mv_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     kind = q.data.split(":")[1]
-    ctx.user_data["kind"] = kind
-    kb = store_keyboard(q.from_user.id, "mvs", ROLE_KEEPER)
-    if len(kb.inline_keyboard) <= 1:
-        await q.edit_message_text("ለመመዝገብ የሚያስችል ስቶር የለዎትም (ተመልካች ብቻ ነዎት)።",
-                                  reply_markup=kb)
-        return ConversationHandler.END
     label = "ገቢ" if kind == "in" else "ወጪ"
-    await q.edit_message_text(f"{label} የሚመዘገብበትን ስቶር ይምረጡ:", reply_markup=kb)
-    return ST_PICK_STORE
+    return await _ask_store(q, ctx, kind, ROLE_KEEPER, f"{label} የሚመዘገብበትን ስቶር ይምረጡ:")
+
+async def lk_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    return await _ask_store(q, ctx, "lookup", ROLE_VIEWER, "ዕቃው የሚፈለግበትን ስቶር ይምረጡ:")
+
+async def rl_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    return await _ask_store(q, ctx, "reorder", ROLE_MANAGER,
+                            "የሪ-ኦርደር ደረጃ የሚቀየርበትን ስቶር ይምረጡ:")
 
 async def mv_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -536,16 +1045,46 @@ async def mv_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return ST_SEARCH
     btns = [[InlineKeyboardButton(f"{p['name']}  (ቀሪ {fmt(p['bal'])})",
                                   callback_data=f"mvp:{p['id']}")] for p in found]
-    btns.append([InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")])
+    btns.append(BACK)
     await update.message.reply_text("ዕቃውን ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
     return ST_PICK_PRODUCT
 
 async def mv_product(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    ctx.user_data["product_id"] = int(q.data.split(":")[1])
-    await q.edit_message_text("ብዛቱን ይጻፉ (ቁጥር ብቻ):")
+    pid = int(q.data.split(":")[1])
+    ctx.user_data["product_id"] = pid
+    kind = ctx.user_data.get("kind")
+    if kind == "lookup":
+        r = next((x for x in store_report(ctx.user_data["store_id"]) if x["id"] == pid), None)
+        if not r:
+            text = "ዕቃው አልተገኘም።"
+        else:
+            text = (f"📦 {r['name']}\n"
+                    f"ምድብ: {r['category'] or '—'}\n"
+                    f"አቅራቢ: {r['supplier'] or '—'}"
+                    + (f"  📞 {r['supplier_phone']}" if r["supplier_phone"] else "") + "\n\n"
+                    f"ቀሪ: {fmt(r['balance'])} {r['unit']}\n"
+                    f"ገቢ: {fmt(r['qin'])}   ወጪ: {fmt(r['qout'])}\n"
+                    f"ሪ-ኦርደር ደረጃ: {fmt(r['reorder_level'])}"
+                    f"{'  ⚠️' if r['reorder'] else ''}\n"
+                    f"ኮስት: {fmt(r['cost'])}   ዋጋ: {fmt(r['price'])} ብር")
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([BACK]))
+        ctx.user_data.clear()
+        return ConversationHandler.END
+    if kind == "reorder":
+        await q.edit_message_text("አዲሱን የሪ-ኦርደር ደረጃ ይጻፉ (0 ከጻፉ ማስጠንቀቂያው ይዘጋል):")
+    else:
+        await q.edit_message_text("ብዛቱን ይጻፉ (ቁጥር ብቻ):")
     return ST_QTY
+
+async def mv_qty_router(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    k = ctx.user_data.get("kind")
+    if k == "transfer":
+        return await tr_qty(update, ctx)
+    if k == "reorder":
+        return await rl_set(update, ctx)
+    return await mv_qty(update, ctx)
 
 async def mv_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     try:
@@ -565,40 +1104,36 @@ async def mv_note(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     d = ctx.user_data
     uid = update.effective_user.id
     try:
-        mid, newbal = record_movement(uid, d["store_id"], d["product_id"],
-                                      d["kind"], d["qty"], note)
+        mid, newbal, oldbal = record_movement(uid, d["store_id"], d["product_id"],
+                                              d["kind"], d["qty"], note)
         label = "ገቢ" if d["kind"] == "in" else "ወጪ"
         await update.message.reply_text(
             f"✅ {label} ተመዝግቧል (#{mid})\nአዲስ ቀሪ: {fmt(newbal)}",
             reply_markup=main_menu(uid))
-        # ቀሪው ከሪ-ኦርደር ደረጃ ካነሰ ለስቶር አስተዳዳሪዎች ማሳወቅ
-        await notify_if_low(ctx, d["store_id"], d["product_id"], newbal)
+        await notify_if_low(ctx.bot, d["store_id"], d["product_id"], oldbal, newbal)
     except BizError as e:
         await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
     ctx.user_data.clear()
     return ConversationHandler.END
 
-async def notify_if_low(ctx, store_id, product_id, bal):
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("""SELECT sp.reorder_level, p.name, s.name AS sname
-                       FROM store_products sp
-                       JOIN products p ON p.id=sp.product_id
-                       JOIN stores s ON s.id=sp.store_id
-                       WHERE sp.store_id=%s AND sp.product_id=%s""", (store_id, product_id))
-        r = cur.fetchone()
-        if not r or float(r["reorder_level"]) <= 0 or bal > float(r["reorder_level"]):
-            return
-        cur.execute("""SELECT user_id FROM memberships
-                       WHERE store_id=%s AND role=%s""", (store_id, ROLE_MANAGER))
-        mgrs = [x["user_id"] for x in cur.fetchall()]
-    for m in set(mgrs + ([SUPER_ADMIN] if SUPER_ADMIN else [])):
-        try:
-            await ctx.bot.send_message(
-                m, f"⚠️ ሪ-ኦርደር ያስፈልጋል\n🏪 {r['sname']}\n📦 {r['name']}\n"
-                   f"ቀሪ: {fmt(bal)}  (ደረጃ: {fmt(r['reorder_level'])})")
-        except Exception:
-            pass
+async def rl_set(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        lvl = float(update.message.text.replace(",", "").strip())
+        if lvl < 0:
+            raise ValueError
+    except Exception:
+        await update.message.reply_text("❗ ልክ ያልሆነ ቁጥር። 0 ወይም ከዚያ በላይ ይጻፉ:")
+        return ST_QTY
+    d = ctx.user_data
+    uid = update.effective_user.id
+    try:
+        set_reorder_level(uid, d["store_id"], d["product_id"], lvl)
+        await update.message.reply_text(f"✅ የሪ-ኦርደር ደረጃ ወደ {fmt(lvl)} ተቀይሯል።",
+                                        reply_markup=main_menu(uid))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
 
 # ---------- ሪፖርቶች ----------
 async def rep_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -618,12 +1153,15 @@ async def rep_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not can(uid, sid, ROLE_VIEWER):
         await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም")
         return
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("SELECT name FROM stores WHERE id=%s", (sid,))
-        sname = cur.fetchone()["name"]
+    sname = store_name(sid)
+    back = InlineKeyboardMarkup([BACK])
     if kind == "xlsx":
-        await send_xlsx(q, ctx, sid, sname)
+        buf, fname = build_xlsx(sid, sname)
+        await ctx.bot.send_document(q.message.chat_id, document=buf, filename=fname,
+                                    caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+        return
+    if kind == "daily":
+        await q.edit_message_text(summary_text(sid, sname, 1)[:4000], reply_markup=back)
         return
     rows = store_report(sid)
     s = store_summary(sid)
@@ -647,28 +1185,155 @@ async def rep_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
               f"የዕቃ ዋጋ: {fmt(s['stock_value'])} ብር",
               f"ኮስት: {fmt(s['stock_cost'])} ብር",
               f"ሪ-ኦርደር: {s['reorder']}   ያለቀ: {s['out_of_stock']}"]
-    await q.edit_message_text("\n".join(lines)[:4000],
-                              reply_markup=InlineKeyboardMarkup(
-                                  [[InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]]))
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=back)
 
-async def send_xlsx(q, ctx, sid, sname):
-    from openpyxl import Workbook
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Inventory"
-    ws.append(["Item No", "Product name", "Unit", "Opening Stock", "In", "Out",
-               "Stock Balance", "Stock value", "Stock cost", "Re-Order Level",
-               "Re-Order Require"])
-    for r in store_report(sid):
-        ws.append([r["item_no"], r["name"], r["unit"], float(r["opening"]),
-                   float(r["qin"]), float(r["qout"]), float(r["balance"]),
-                   float(r["stock_value"]), float(r["stock_cost"]),
-                   float(r["reorder_level"]), "YES" if r["reorder"] else "NO"])
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    buf.name = f"inventory_{sname}_{date.today()}.xlsx"
-    await ctx.bot.send_document(q.message.chat_id, buf, caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+# ---------- ታሪክ እና የለውጥ ምዝግብ ----------
+async def hist_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("ታሪኩ የሚታይበትን ስቶር ይምረጡ:",
+                              reply_markup=store_keyboard(q.from_user.id, "hs"))
+
+async def hist_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    uid = q.from_user.id
+    if not can(uid, sid, ROLE_VIEWER):
+        await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም")
+        return
+    rows = recent_movements(sid, 10)
+    lines = [f"🧾 የቅርብ ጊዜ እንቅስቃሴዎች — 🏪 {store_name(sid)}", ""]
+    for r in rows:
+        lines.append(f"#{r['id']} {r['when']} · {r['kind_label']} {fmt(r['qty'])} · "
+                     f"{r['product']} · {r['by_name'] or ''}")
+    if not rows:
+        lines.append("ምንም እንቅስቃሴ የለም።")
+    btns = []
+    if can(uid, sid, ROLE_MANAGER):
+        for r in rows:
+            if not r["transfer_id"]:
+                btns.append([InlineKeyboardButton(f"↩️ #{r['id']} ሰርዝ",
+                                                  callback_data=f"undo:{r['id']}")])
+        btns.append([InlineKeyboardButton("📜 የለውጥ ምዝግብ", callback_data=f"aud:{sid}")])
+    btns.append(BACK)
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup(btns))
+
+async def hist_undo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    try:
+        m = undo_movement(q.from_user.id, int(q.data.split(":")[1]))
+        await q.edit_message_text(f"✅ ምዝገባ #{m['id']} ተሰርዟል (በምዝግብ ውስጥ ይቀራል)።",
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
+
+async def audit_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    try:
+        rows = audit_rows(q.from_user.id, sid, 20)
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
+        return
+    lines = [f"📜 የለውጥ ምዝግብ — 🏪 {store_name(sid)}", ""]
+    for r in rows:
+        lines.append(f"{r['when']} · {r['by_name'] or '?'} · {r['label']}"
+                     + (f" · {r['detail']}" if r["detail"] else ""))
+    if not rows:
+        lines.append("ምንም የለም።")
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup([BACK]))
+
+# ---------- ቡድን (የተጠቃሚ ፈቃድ) ----------
+async def team_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("ቡድኑን የሚያዩበትን ስቶር ይምረጡ:",
+                              reply_markup=store_keyboard(q.from_user.id, "tm", ROLE_MANAGER))
+
+async def team_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    try:
+        members = list_members(q.from_user.id, sid)
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
+        return
+    lines = [f"👥 ቡድን — 🏪 {store_name(sid)}", ""]
+    btns = []
+    for m in members:
+        lines.append(f"• {m['name']} — {ROLE_LABEL.get(m['role'], m['role'])}")
+        btns.append([InlineKeyboardButton(f"✏️ {m['name']}",
+                                          callback_data=f"tmu:{sid}:{m['tg_id']}")])
+    if not members:
+        lines.append("እስካሁን አባል የለም።")
+    btns.append([InlineKeyboardButton("➕ አባል ጨምር", callback_data="adm:grant")])
+    btns.append(BACK)
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup(btns))
+
+async def team_user(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, sid, tid = q.data.split(":")
+    btns = [[InlineKeyboardButton(ROLE_LABEL[r], callback_data=f"tmr:{sid}:{tid}:{r}")]
+            for r in (ROLE_MANAGER, ROLE_KEEPER, ROLE_VIEWER)]
+    btns.append([InlineKeyboardButton("🚫 ከስቶሩ አስወግድ", callback_data=f"tmr:{sid}:{tid}:none")])
+    btns.append(BACK)
+    await q.edit_message_text(f"👤 {user_name(int(tid))}\nአዲሱን ሚና ይምረጡ:",
+                              reply_markup=InlineKeyboardMarkup(btns))
+
+async def team_role(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, sid, tid, role = q.data.split(":")
+    sid, tid = int(sid), int(tid)
+    back = InlineKeyboardMarkup([BACK])
+    try:
+        if role == "none":
+            revoke_role(q.from_user.id, tid, sid)
+            await q.edit_message_text("✅ ከስቶሩ ተወግዷል", reply_markup=back)
+            await safe_send(ctx.bot, tid, f"ከ🏪 {store_name(sid)} ተወግደዋል።")
+        else:
+            grant_role(q.from_user.id, tid, sid, role)
+            await q.edit_message_text(f"✅ {ROLE_LABEL[role]} ተሰጥቷል", reply_markup=back)
+            await safe_send(ctx.bot, tid,
+                            f"🎉 በ🏪 {store_name(sid)} ሚናዎ ተቀይሯል: {ROLE_LABEL[role]}\n/start ይበሉ።")
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=back)
+
+# ---------- የሪፖርት ምዝገባ ----------
+async def sub_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("ሪፖርት የሚደርስዎትን ስቶር ይምረጡ:",
+                              reply_markup=store_keyboard(q.from_user.id, "sbs"))
+
+async def sub_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    cur_f = get_report_sub(q.from_user.id, sid)
+    btns = [[InlineKeyboardButton(("✅ " if cur_f == f else "") + FREQ_LABEL[f],
+                                  callback_data=f"sbf:{sid}:{f}")]
+            for f in ("daily", "weekly", "off")]
+    btns.append(BACK)
+    await q.edit_message_text(
+        f"🗓️ {store_name(sid)}\nማጠቃለያ እና የኤክሴል ፋይል ጠዋት {REPORT_HOUR}:00 ላይ ይላክልዎታል።\n"
+        f"አሁን: {FREQ_LABEL[cur_f]}", reply_markup=InlineKeyboardMarkup(btns))
+
+async def sub_set(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, sid, f = q.data.split(":")
+    try:
+        set_report_sub(q.from_user.id, int(sid), f)
+        await q.edit_message_text(f"✅ የሪፖርት ምዝገባ: {FREQ_LABEL[f]}",
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
 
 # ---------- ዝውውር ጥያቄ ----------
 async def tr_new(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -681,10 +1346,9 @@ async def tr_new(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             btns.append([InlineKeyboardButton("🏪 " + s["name"], callback_data=f"trs:{s['id']}")])
     if not hub or not btns:
         await q.edit_message_text("ለማዘዝ የሚያስችል ብራንች ስቶር ወይም ማዕከላዊ ቋት የለም።",
-                                  reply_markup=InlineKeyboardMarkup(
-                                      [[InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]]))
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
         return ConversationHandler.END
-    btns.append([InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")])
+    btns.append(BACK)
     await q.edit_message_text(f"ከ🏭 {hub['name']} ዕቃ የሚጠይቀውን ብራንች ይምረጡ:",
                               reply_markup=InlineKeyboardMarkup(btns))
     ctx.user_data["kind"] = "transfer"
@@ -713,23 +1377,7 @@ async def tr_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         tid, hub_id = request_transfer(uid, d["to_store"], d["product_id"], qty)
         await update.message.reply_text(f"✅ ጥያቄ #{tid} ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ያሳውቅዎታል።",
                                         reply_markup=main_menu(uid))
-        with db() as c:
-            cur = c.cursor()
-            cur.execute("""SELECT p.name pn, s.name sn FROM products p, stores s
-                           WHERE p.id=%s AND s.id=%s""", (d["product_id"], d["to_store"]))
-            info = cur.fetchone()
-            cur.execute("SELECT user_id FROM memberships WHERE store_id=%s AND role=%s",
-                        (hub_id, ROLE_MANAGER))
-            mgrs = [x["user_id"] for x in cur.fetchall()]
-        for m in set(mgrs + ([SUPER_ADMIN] if SUPER_ADMIN else [])):
-            try:
-                await ctx.bot.send_message(
-                    m, f"🔔 አዲስ የዕቃ ጥያቄ #{tid}\n🏪 {info['sn']}\n📦 {info['pn']}\nብዛት: {fmt(qty)}",
-                    reply_markup=InlineKeyboardMarkup([[
-                        InlineKeyboardButton("✅ አጽድቅ", callback_data=f"trd:ok:{tid}"),
-                        InlineKeyboardButton("❌ ከልክል", callback_data=f"trd:no:{tid}")]]))
-            except Exception:
-                pass
+        await notify_transfer_request(ctx.bot, tid, hub_id, d["to_store"], d["product_id"], qty)
     except BizError as e:
         await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
     ctx.user_data.clear()
@@ -743,12 +1391,7 @@ async def tr_decide(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     try:
         t, ok = decide_transfer(q.from_user.id, tid, act == "ok")
         await q.edit_message_text(("✅ ጸድቋል" if ok else "❌ ተከልክሏል") + f" — ጥያቄ #{tid}")
-        try:
-            await ctx.bot.send_message(
-                t["requested_by"],
-                f"{'✅ ጥያቄዎ #%d ጸድቋል፣ ዕቃው ወደ ስቶርዎ ገብቷል።' % tid if ok else '❌ ጥያቄዎ #%d ተከልክሏል።' % tid}")
-        except Exception:
-            pass
+        await notify_transfer_decision(ctx.bot, t, ok)
     except BizError as e:
         await q.edit_message_text(f"❌ {e}")
 
@@ -758,8 +1401,7 @@ async def tr_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     rows = pending_transfers(q.from_user.id)
     if not rows:
         await q.edit_message_text("ለማጽደቅ የሚጠብቅ ጥያቄ የለም።",
-                                  reply_markup=InlineKeyboardMarkup(
-                                      [[InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]]))
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
         return
     await q.edit_message_text(f"📋 {len(rows)} ጥያቄዎች ይጠብቃሉ:")
     for t in rows[:10]:
@@ -769,6 +1411,7 @@ async def tr_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("✅ አጽድቅ", callback_data=f"trd:ok:{t['id']}"),
                 InlineKeyboardButton("❌ ከልክል", callback_data=f"trd:no:{t['id']}")]]))
+
 # ============================== የአስተዳደር ምናሌ (ለድርጅት አስተዳዳሪ) ==============================
 async def adm_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -781,12 +1424,13 @@ async def adm_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
          InlineKeyboardButton("🏭 ቋት ሰይም", callback_data="adm:newhub")],
         [InlineKeyboardButton("📦 አዲስ ዕቃ", callback_data="adm:newprod"),
          InlineKeyboardButton("👤 ሚና ስጥ", callback_data="adm:grant")],
+        [InlineKeyboardButton("🏷️ አዲስ ምድብ", callback_data="adm:newcat"),
+         InlineKeyboardButton("🚚 አዲስ አቅራቢ", callback_data="adm:newsup")],
         [InlineKeyboardButton("📥 ከኤክሴል አስገባ", callback_data="adm:import")],
-        [InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")],
+        BACK,
     ])
     await q.edit_message_text("⚙️ አስተዳደር:", reply_markup=kb)
 
-# --- አዲስ ስቶር / ቋት ---
 async def adm_newstore(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
@@ -797,14 +1441,54 @@ async def adm_newstore(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def adm_newstore_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     try:
-        sid = create_store(uid, update.message.text, ctx.user_data.get("is_hub", False))
+        create_store(uid, update.message.text, ctx.user_data.get("is_hub", False))
         await update.message.reply_text("✅ ስቶሩ ተፈጥሯል።", reply_markup=main_menu(uid))
     except BizError as e:
         await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
     ctx.user_data.clear()
     return ConversationHandler.END
 
-# --- አዲስ ዕቃ ---
+# --- አዲስ ምድብ / አቅራቢ ---
+async def adm_newcat(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("የምድቡን ስም ይጻፉ (ለምሳሌ: ሲሚንቶ፣ ብረት፣ ቀለም):")
+    return ST_NEWCAT_NAME
+
+async def adm_newcat_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    try:
+        add_category(uid, update.message.text)
+        await update.message.reply_text("✅ ምድቡ ተጨምሯል።", reply_markup=main_menu(uid))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+async def adm_newsup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("የአቅራቢውን ስም ይጻፉ:")
+    return ST_NEWSUP_NAME
+
+async def adm_newsup_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    ctx.user_data["supname"] = update.message.text.strip()
+    await update.message.reply_text("📞 ስልክ ቁጥር ይጻፉ፤ ከሌለ «-» ይላኩ:")
+    return ST_NEWSUP_PHONE
+
+async def adm_newsup_phone(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    phone = update.message.text.strip()
+    phone = None if phone == "-" else phone
+    try:
+        add_supplier(uid, ctx.user_data["supname"], phone)
+        await update.message.reply_text("✅ አቅራቢው ተጨምሯል።", reply_markup=main_menu(uid))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+# --- አዲስ ዕቃ: ስም → ኮስት → ዋጋ → መለኪያ → ምድብ → አቅራቢ ---
 async def adm_newprod(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
@@ -818,7 +1502,10 @@ async def adm_newprod_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def adm_newprod_cost(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     try:
-        ctx.user_data["pcost"] = float(update.message.text.replace(",", ""))
+        v = float(update.message.text.replace(",", ""))
+        if v < 0:
+            raise ValueError
+        ctx.user_data["pcost"] = v
     except Exception:
         await update.message.reply_text("❗ ቁጥር ይጻፉ:")
         return ST_NEWPROD_COST
@@ -826,20 +1513,51 @@ async def adm_newprod_cost(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     return ST_NEWPROD_PRICE
 
 async def adm_newprod_price(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
     try:
-        price = float(update.message.text.replace(",", ""))
-        pid = add_product(uid, ctx.user_data["pname"], "ቁጥር", ctx.user_data["pcost"], price)
-        # ለሁሉም ስቶሮች ዝርዝር ውስጥ ይጨመራል
-        with db() as c:
-            cur = c.cursor()
-            cur.execute("""INSERT INTO store_products (store_id, product_id)
-                           SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""", (pid,))
-        await update.message.reply_text("✅ ዕቃው ተጨምሯል (በሁሉም ስቶር)።", reply_markup=main_menu(uid))
-    except BizError as e:
-        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+        v = float(update.message.text.replace(",", ""))
+        if v < 0:
+            raise ValueError
+        ctx.user_data["pprice"] = v
     except Exception:
-        await update.message.reply_text("❗ ልክ ያልሆነ ዋጋ", reply_markup=main_menu(uid))
+        await update.message.reply_text("❗ ልክ ያልሆነ ዋጋ። ቁጥር ይጻፉ:")
+        return ST_NEWPROD_PRICE
+    btns = [[InlineKeyboardButton(u, callback_data=f"pu:{i}")] for i, u in enumerate(UNITS)]
+    await update.message.reply_text("መለኪያ (ክፍል) ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
+    return ST_NEWPROD_UNIT
+
+async def adm_np_unit(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["punit"] = UNITS[int(q.data.split(":")[1])]
+    btns = [[InlineKeyboardButton(c["name"], callback_data=f"pc:{c['id']}")]
+            for c in list_categories()]
+    btns.append([InlineKeyboardButton("— ምድብ የለም —", callback_data="pc:0")])
+    await q.edit_message_text("ምድብ ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
+    return ST_NEWPROD_CAT
+
+async def adm_np_cat(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    cid = int(q.data.split(":")[1])
+    cats = {c["id"]: c["name"] for c in list_categories()}
+    ctx.user_data["pcat"] = cats.get(cid)
+    btns = [[InlineKeyboardButton(s["name"], callback_data=f"ps:{s['id']}")]
+            for s in list_suppliers()]
+    btns.append([InlineKeyboardButton("— አቅራቢ የለም —", callback_data="ps:0")])
+    await q.edit_message_text("አቅራቢ ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
+    return ST_NEWPROD_SUP
+
+async def adm_np_sup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    sid = int(q.data.split(":")[1]) or None
+    d = ctx.user_data
+    try:
+        add_product(uid, d["pname"], d["punit"], d["pcost"], d["pprice"], d.get("pcat"), sid)
+        await q.edit_message_text("✅ ዕቃው ተጨምሯል (በሁሉም ስቶር)።", reply_markup=main_menu(uid))
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=main_menu(uid))
     ctx.user_data.clear()
     return ConversationHandler.END
 
@@ -885,17 +1603,15 @@ async def adm_grant_role(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         else:
             grant_role(q.from_user.id, d["gtarget"], d["gstore"], role)
             msg = f"✅ {ROLE_LABEL[role]} ተሰጥቷል"
-            try:
-                await ctx.bot.send_message(d["gtarget"], f"🎉 አዲስ ሚና ተሰጥቶዎታል: {ROLE_LABEL[role]}\n/start ይበሉ።")
-            except Exception:
-                pass
+            await safe_send(ctx.bot, d["gtarget"],
+                            f"🎉 አዲስ ሚና ተሰጥቶዎታል: {ROLE_LABEL[role]}\n/start ይበሉ።")
         await q.edit_message_text(msg, reply_markup=main_menu(q.from_user.id))
     except BizError as e:
         await q.edit_message_text(f"❌ {e}", reply_markup=main_menu(q.from_user.id))
     ctx.user_data.clear()
     return ConversationHandler.END
 
-# --- ከአሮጌው ኤክሴል ማስገባት (የአቢይ ፋይል) ---
+# --- ከአሮጌው ኤክሴል ማስገባት ---
 async def adm_import(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
@@ -951,11 +1667,12 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 p = cur.fetchone()
                 if not p:
                     continue
-                d = r[2].date() if hasattr(r[2], "date") else date.today()
+                d = r[2].date() if hasattr(r[2], "date") else local_now().date()
                 cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, mv_date, note, by_user)
                                VALUES (%s,%s,%s,%s,%s,'ከኤክሴል የገባ',%s)""",
                             (hub["id"], p["id"], kind, r[3], d, uid))
                 n_mv += 1
+        audit(cur, uid, "import", hub["id"], f"{n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች")
     ctx.user_data.clear()
     await update.message.reply_text(f"✅ ገብቷል: {n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች (ወደ ማዕከላዊ ቋት)",
                                     reply_markup=main_menu(uid))
@@ -992,66 +1709,158 @@ def jsonable(o):
         return o.isoformat()
     return o
 
+def api(handler):
+    """BizError ን ወደ 400 JSON ይለውጣል"""
+    async def wrapper(request):
+        try:
+            return await handler(request)
+        except BizError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        except (KeyError, ValueError, TypeError):
+            return web.json_response({"ok": False, "error": "ልክ ያልሆነ ጥያቄ"}, status=400)
+    return wrapper
+
+def need_viewer(uid, sid):
+    if not can(uid, sid, ROLE_VIEWER):
+        raise web.HTTPForbidden(text="forbidden")
+
+@api
+async def api_meta(request):
+    uid = auth(request)
+    return web.json_response({
+        "is_admin": is_admin(uid), "units": UNITS,
+        "categories": [c["name"] for c in list_categories()],
+        "suppliers": jsonable(list_suppliers())})
+
+@api
 async def api_stores(request):
     uid = auth(request)
     return web.json_response(jsonable([dict(s) for s in my_stores(uid)]))
 
+@api
 async def api_report(request):
     uid = auth(request)
     sid = int(request.match_info["sid"])
-    if not can(uid, sid, ROLE_VIEWER):
-        raise web.HTTPForbidden(text="forbidden")
+    need_viewer(uid, sid)
     return web.json_response(jsonable({"summary": store_summary(sid),
                                        "rows": store_report(sid),
                                        "role": role_in(uid, sid)}))
 
+@api
 async def api_move(request):
     uid = auth(request)
     b = await request.json()
-    try:
-        mid, bal = record_movement(uid, int(b["store_id"]), int(b["product_id"]),
-                                   b["kind"], b["qty"], b.get("note"))
-        return web.json_response({"ok": True, "id": mid, "balance": bal})
-    except BizError as e:
-        return web.json_response({"ok": False, "error": str(e)}, status=400)
+    sid, pid = int(b["store_id"]), int(b["product_id"])
+    mid, bal, old = record_movement(uid, sid, pid, b["kind"], b["qty"], b.get("note"))
+    asyncio.create_task(notify_if_low(request.app["bot"], sid, pid, old, bal))
+    return web.json_response({"ok": True, "id": mid, "balance": bal})
 
+@api
 async def api_history(request):
     uid = auth(request)
     sid = int(request.match_info["sid"])
-    if not can(uid, sid, ROLE_VIEWER):
-        raise web.HTTPForbidden(text="forbidden")
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("""SELECT m.id, m.kind, m.qty, m.mv_date, m.note, p.name AS product, u.name AS by
-                       FROM movements m JOIN products p ON p.id=m.product_id
-                       LEFT JOIN users u ON u.tg_id=m.by_user
-                       WHERE m.store_id=%s ORDER BY m.id DESC LIMIT 100""", (sid,))
-        return web.json_response(jsonable(cur.fetchall()))
+    need_viewer(uid, sid)
+    return web.json_response(jsonable(recent_movements(sid, 100)))
 
+@api
+async def api_undo(request):
+    uid = auth(request)
+    b = await request.json()
+    undo_movement(uid, int(b["id"]))
+    return web.json_response({"ok": True})
+
+@api
+async def api_audit(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    return web.json_response(jsonable(audit_rows(uid, sid, 60)))
+
+@api
+async def api_members(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    return web.json_response(jsonable(list_members(uid, sid)))
+
+@api
+async def api_role(request):
+    uid = auth(request)
+    b = await request.json()
+    sid, target = int(b["store_id"]), int(b["target"])
+    if b["role"] == "none":
+        revoke_role(uid, target, sid)
+        await safe_send(request.app["bot"], target, f"ከ🏪 {store_name(sid)} ተወግደዋል።")
+    else:
+        grant_role(uid, target, sid, b["role"])
+        await safe_send(request.app["bot"], target,
+                        f"🎉 በ🏪 {store_name(sid)} ሚናዎ ተቀይሯል: {ROLE_LABEL[b['role']]}\n/start ይበሉ።")
+    return web.json_response({"ok": True})
+
+@api
+async def api_reorder(request):
+    uid = auth(request)
+    b = await request.json()
+    set_reorder_level(uid, int(b["store_id"]), int(b["product_id"]), b["level"])
+    return web.json_response({"ok": True})
+
+@api
+async def api_product_update(request):
+    uid = auth(request)
+    b = await request.json()
+    update_product(uid, int(b["product_id"]), b.get("unit"), b.get("category"),
+                   b.get("supplier_id"), b["cost"], b["price"])
+    return web.json_response({"ok": True})
+
+@api
+async def api_sub_get(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    need_viewer(uid, sid)
+    return web.json_response({"freq": get_report_sub(uid, sid)})
+
+@api
+async def api_sub_set(request):
+    uid = auth(request)
+    b = await request.json()
+    set_report_sub(uid, int(b["store_id"]), b["freq"])
+    return web.json_response({"ok": True})
+
+@api
+async def api_send_xlsx(request):
+    uid = auth(request)
+    b = await request.json()
+    sid = int(b["store_id"])
+    need_viewer(uid, sid)
+    sname = store_name(sid)
+    buf, fname = build_xlsx(sid, sname)
+    await request.app["bot"].send_document(uid, document=buf, filename=fname,
+                                           caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+    return web.json_response({"ok": True})
+
+@api
 async def api_request_transfer(request):
     uid = auth(request)
     b = await request.json()
-    try:
-        tid, _ = request_transfer(uid, int(b["to_store"]), int(b["product_id"]), b["qty"])
-        return web.json_response({"ok": True, "id": tid})
-    except BizError as e:
-        return web.json_response({"ok": False, "error": str(e)}, status=400)
+    to_store, pid = int(b["to_store"]), int(b["product_id"])
+    tid, hub_id = request_transfer(uid, to_store, pid, b["qty"])
+    asyncio.create_task(notify_transfer_request(request.app["bot"], tid, hub_id,
+                                                to_store, pid, float(b["qty"])))
+    return web.json_response({"ok": True, "id": tid})
 
+@api
 async def api_pending(request):
     uid = auth(request)
     return web.json_response(jsonable(pending_transfers(uid)))
 
+@api
 async def api_decide(request):
     uid = auth(request)
     b = await request.json()
-    try:
-        decide_transfer(uid, int(b["id"]), bool(b["approve"]))
-        return web.json_response({"ok": True})
-    except BizError as e:
-        return web.json_response({"ok": False, "error": str(e)}, status=400)
+    t, ok = decide_transfer(uid, int(b["id"]), bool(b["approve"]))
+    asyncio.create_task(notify_transfer_decision(request.app["bot"], t, ok))
+    return web.json_response({"ok": True})
 
 async def serve_app(request):
-    path = os.path.join(os.path.dirname(__file__), "webapp", "index.html")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
     return web.FileResponse(path)
 
 async def serve_health(request):
@@ -1064,9 +1873,13 @@ def build_bot():
     conv = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(mv_start, pattern=r"^mv:(in|out)$"),
+            CallbackQueryHandler(lk_start, pattern=r"^rep:search$"),
+            CallbackQueryHandler(rl_start, pattern=r"^rl:start$"),
             CallbackQueryHandler(tr_new, pattern=r"^tr:new$"),
             CallbackQueryHandler(adm_newstore, pattern=r"^adm:(newstore|newhub)$"),
             CallbackQueryHandler(adm_newprod, pattern=r"^adm:newprod$"),
+            CallbackQueryHandler(adm_newcat, pattern=r"^adm:newcat$"),
+            CallbackQueryHandler(adm_newsup, pattern=r"^adm:newsup$"),
             CallbackQueryHandler(adm_grant, pattern=r"^adm:grant$"),
         ],
         states={
@@ -1083,7 +1896,13 @@ def build_bot():
             ST_NEWPROD_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newprod_name)],
             ST_NEWPROD_COST: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newprod_cost)],
             ST_NEWPROD_PRICE: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newprod_price)],
+            ST_NEWPROD_UNIT: [CallbackQueryHandler(adm_np_unit, pattern=r"^pu:")],
+            ST_NEWPROD_CAT: [CallbackQueryHandler(adm_np_cat, pattern=r"^pc:")],
+            ST_NEWPROD_SUP: [CallbackQueryHandler(adm_np_sup, pattern=r"^ps:")],
             ST_NEWSTORE_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newstore_name)],
+            ST_NEWCAT_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newcat_name)],
+            ST_NEWSUP_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newsup_name)],
+            ST_NEWSUP_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newsup_phone)],
             ST_GRANT_ID: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_grant_id)],
         },
         fallbacks=[CallbackQueryHandler(cb_home, pattern=r"^home$"),
@@ -1097,18 +1916,23 @@ def build_bot():
     app.add_handler(CallbackQueryHandler(cb_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(adm_menu, pattern=r"^adm:menu$"))
     app.add_handler(CallbackQueryHandler(adm_import, pattern=r"^adm:import$"))
-    app.add_handler(CallbackQueryHandler(rep_start, pattern=r"^rep:(stock|reorder|out|xlsx)$"))
+    app.add_handler(CallbackQueryHandler(rep_start, pattern=r"^rep:(stock|reorder|out|xlsx|daily)$"))
     app.add_handler(CallbackQueryHandler(rep_show, pattern=r"^reps_"))
+    app.add_handler(CallbackQueryHandler(hist_menu, pattern=r"^hist:menu$"))
+    app.add_handler(CallbackQueryHandler(hist_show, pattern=r"^hs:"))
+    app.add_handler(CallbackQueryHandler(hist_undo, pattern=r"^undo:"))
+    app.add_handler(CallbackQueryHandler(audit_show, pattern=r"^aud:"))
+    app.add_handler(CallbackQueryHandler(team_menu, pattern=r"^team:menu$"))
+    app.add_handler(CallbackQueryHandler(team_show, pattern=r"^tm:"))
+    app.add_handler(CallbackQueryHandler(team_user, pattern=r"^tmu:"))
+    app.add_handler(CallbackQueryHandler(team_role, pattern=r"^tmr:"))
+    app.add_handler(CallbackQueryHandler(sub_menu, pattern=r"^sub:menu$"))
+    app.add_handler(CallbackQueryHandler(sub_show, pattern=r"^sbs:"))
+    app.add_handler(CallbackQueryHandler(sub_set, pattern=r"^sbf:"))
     app.add_handler(CallbackQueryHandler(tr_list, pattern=r"^tr:list$"))
     app.add_handler(CallbackQueryHandler(tr_decide, pattern=r"^trd:"))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
     return app
-
-async def mv_qty_router(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """ብዛት ሲገባ: ዝውውር ከሆነ ወደ ዝውውር፣ ካልሆነ ወደ ገቢ/ወጪ"""
-    if ctx.user_data.get("kind") == "transfer":
-        return await tr_qty(update, ctx)
-    return await mv_qty(update, ctx)
 
 async def main():
     init_db()
@@ -1118,13 +1942,24 @@ async def main():
     await bot_app.updater.start_polling(drop_pending_updates=True)
 
     web_app = web.Application()
+    web_app["bot"] = bot_app.bot
     web_app.add_routes([
         web.get("/", serve_health),
         web.get("/app", serve_app),
+        web.get("/api/meta", api_meta),
         web.get("/api/stores", api_stores),
         web.get("/api/report/{sid}", api_report),
         web.get("/api/history/{sid}", api_history),
+        web.get("/api/audit/{sid}", api_audit),
+        web.get("/api/members/{sid}", api_members),
+        web.get("/api/sub/{sid}", api_sub_get),
+        web.post("/api/sub", api_sub_set),
         web.post("/api/move", api_move),
+        web.post("/api/undo", api_undo),
+        web.post("/api/role", api_role),
+        web.post("/api/reorder", api_reorder),
+        web.post("/api/product/update", api_product_update),
+        web.post("/api/send_xlsx", api_send_xlsx),
         web.post("/api/transfer", api_request_transfer),
         web.get("/api/pending", api_pending),
         web.post("/api/decide", api_decide),
@@ -1132,8 +1967,14 @@ async def main():
     runner = web.AppRunner(web_app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    sched = asyncio.create_task(scheduler(bot_app.bot))
     log.info("ቦቱ እና ሚኒ አፑ እየሰሩ ናቸው — port %s", PORT)
-    await asyncio.Event().wait()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        sched.cancel()
 
 if __name__ == "__main__":
+    if not BOT_TOKEN:
+        raise SystemExit("BOT_TOKEN አልተሰጠም። በ Render → Environment ውስጥ ያስገቡ።")
     asyncio.run(main())

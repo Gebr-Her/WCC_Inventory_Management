@@ -221,7 +221,7 @@ async function render() {
   let rows = data.rows.filter(r => !q || r.name.toLowerCase().includes(q));
   if (catF) rows = rows.filter(r => r.category === catF);
   if (tab === "reorder") rows = rows.filter(r => r.reorder);
-  else if (tab === "out") rows = rows.filter(r => r.balance === 0);
+  else if (tab === "out") rows = rows.filter(r => r.sold_out);
   else rows = rows.filter(r => r.balance !== 0 || r.qin !== 0 || q);
   el.innerHTML = rows.length ? rows.slice(0, 200).map(r => `
     <div class="row" ${canWrite() ? `onclick="openSheet(${r.id})"` : ""}>

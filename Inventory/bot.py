@@ -21,9 +21,9 @@ from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           ConversationHandler)
 
 # ============================== ማዋቀሪያ ==============================
-BOT_TOKEN    = os.environ.get("BOT_TOKEN", "ቶክንህን_እዚህ_ጫን")
+BOT_TOKEN    = os.environ.get("BOT_TOKEN", "8820039234:AAFxThRcPhjtT8Dyv5P8WE7ZvuLjFmVm9TY")
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://user:pass@host/db")
-SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "0"))   # የአንተ ቴሌግራም ID
+SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "0"))   # 583744917
 PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
 BRAND        = "ስቶር ማኔጀር"

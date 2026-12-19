@@ -17,7 +17,7 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, "Nyala", "Noto Sans Ethiopic", sans-serif;
-         background: var(--bg); color: var(--fg); padding-bottom: 80px; }
+         background: var(--bg); color: var(--fg); padding-bottom: 90px; }
   header { padding: 14px 16px 6px; }
   h1 { font-size: 19px; margin: 0 0 8px; }
   select, input { width: 100%; padding: 11px; font-size: 16px; border-radius: 10px;
@@ -26,6 +26,10 @@
   .tab { padding: 8px 14px; border-radius: 20px; background: var(--card); white-space: nowrap;
          font-size: 14px; cursor: pointer; }
   .tab.on { background: var(--btn); color: var(--btnfg); }
+  .chips { display: flex; gap: 6px; padding: 0 16px 6px; overflow-x: auto; }
+  .chip { padding: 5px 12px; border-radius: 14px; border: 1px solid #c9ced6; font-size: 13px;
+          white-space: nowrap; cursor: pointer; }
+  .chip.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 16px; }
   .card { background: var(--card); border-radius: 12px; padding: 12px; }
   .card .n { font-size: 20px; font-weight: 700; }
@@ -34,28 +38,33 @@
   .row { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 8px;
          display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .row .nm { font-weight: 600; font-size: 15px; }
-  .row .sub { font-size: 12px; color: var(--hint); }
+  .row .sub { font-size: 12px; color: var(--hint); margin-top: 2px; }
   .bal { font-size: 18px; font-weight: 700; text-align: right; }
   .low { color: var(--warn); } .zero { color: var(--bad); }
   .btn { background: var(--btn); color: var(--btnfg); border: 0; border-radius: 10px;
          padding: 11px 16px; font-size: 15px; cursor: pointer; }
   .btn.ghost { background: var(--card); color: var(--fg); }
   .btn.ok { background: var(--ok); } .btn.bad { background: var(--bad); }
+  .btn.sm { padding: 8px 12px; font-size: 14px; }
   .bar { padding: 8px 16px; }
   .sheet { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg);
-           border-radius: 18px 18px 0 0; padding: 18px 16px 24px;
+           border-radius: 18px 18px 0 0; padding: 18px 16px 24px; max-height: 88vh; overflow-y: auto;
            box-shadow: 0 -6px 24px rgba(0,0,0,.25); display: none; z-index: 10; }
   .sheet.show { display: block; }
   .sheet h3 { margin: 0 0 10px; }
   .sheet .f { margin-bottom: 10px; }
+  .sheet label { display: block; font-size: 12px; color: var(--hint); margin: 0 0 4px; }
   .seg { display: flex; gap: 8px; margin-bottom: 10px; }
   .seg div { flex: 1; text-align: center; padding: 10px; border-radius: 10px;
              background: var(--card); cursor: pointer; }
+  .seg div.on { background: var(--btn); color: var(--btnfg); }
   .seg div.on.in { background: var(--ok); color: #fff; }
   .seg div.on.out { background: var(--bad); color: #fff; }
+  .extra { border-top: 1px solid #c9ced6; margin-top: 14px; padding-top: 12px; }
+  .extra .inl { display: flex; gap: 8px; }
   .empty { text-align: center; color: var(--hint); padding: 30px 0; }
-  .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--card);
-           color: var(--hint); }
+  .note { font-size: 12px; color: var(--hint); padding: 4px 0 10px; }
+  .rsel { width: auto; padding: 8px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -64,21 +73,16 @@
   <select id="store"></select>
 </header>
 
-<div class="tabs">
-  <div class="tab on" data-t="stock">ቀሪ ዕቃ</div>
-  <div class="tab" data-t="reorder">ሪ-ኦርደር</div>
-  <div class="tab" data-t="out">ያለቀ</div>
-  <div class="tab" data-t="hist">ታሪክ</div>
-  <div class="tab" data-t="pend">ጥያቄዎች</div>
-</div>
-
+<div class="tabs" id="tabs"></div>
 <div class="cards" id="cards"></div>
-<div class="bar"><input id="q" placeholder="🔎 ዕቃ ፈልግ..."></div>
+<div class="bar" id="searchbar"><input id="q" placeholder="🔎 ዕቃ ፈልግ..."></div>
+<div class="chips" id="chips"></div>
 <div class="list" id="list"></div>
 
 <!-- ገቢ/ወጪ መመዝገቢያ -->
 <div class="sheet" id="sheet">
   <h3 id="sh_title">እንቅስቃሴ</h3>
+  <div id="sh_info" class="note"></div>
   <div class="seg">
     <div class="in on" id="k_in">📥 ገቢ</div>
     <div class="out" id="k_out">📤 ወጪ</div>
@@ -86,8 +90,33 @@
   <div class="f"><input id="qty" type="number" inputmode="decimal" placeholder="ብዛት"></div>
   <div class="f"><input id="note" placeholder="ማስታወሻ (አማራጭ)"></div>
   <div style="display:flex;gap:8px">
-    <button class="btn ghost" style="flex:1" id="cancel">ሰርዝ</button>
+    <button class="btn ghost" style="flex:1" id="cancel">ዝጋ</button>
     <button class="btn" style="flex:2" id="save">መዝግብ</button>
+  </div>
+  <div class="extra" id="x_box">
+    <div class="f" id="x_reorder">
+      <label>የሪ-ኦርደር ደረጃ (0 = ማስጠንቀቂያ የለም)</label>
+      <div class="inl"><input id="rl" type="number" inputmode="decimal">
+        <button class="btn ghost" id="rl_save">አስቀምጥ</button></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn ghost sm" id="x_req">🔄 ከቋት ጠይቅ (ብዛቱን ከላይ ይጻፉ)</button>
+      <button class="btn ghost sm" id="x_edit">✏️ ዕቃ አስተካክል</button>
+    </div>
+  </div>
+</div>
+
+<!-- ዕቃ ማስተካከያ (ለድርጅት አስተዳዳሪ) -->
+<div class="sheet" id="esheet">
+  <h3 id="e_title">ዕቃ አስተካክል</h3>
+  <div class="f"><label>መለኪያ</label><select id="e_unit"></select></div>
+  <div class="f"><label>ምድብ</label><select id="e_cat"></select></div>
+  <div class="f"><label>አቅራቢ</label><select id="e_sup"></select></div>
+  <div class="f"><label>ኮስት (Cost Per Unit)</label><input id="e_cost" type="number" inputmode="decimal"></div>
+  <div class="f"><label>ዋጋ (Price Per Unit)</label><input id="e_price" type="number" inputmode="decimal"></div>
+  <div style="display:flex;gap:8px">
+    <button class="btn ghost" style="flex:1" id="e_cancel">ዝጋ</button>
+    <button class="btn" style="flex:2" id="e_save">አስቀምጥ</button>
   </div>
 </div>
 
@@ -97,8 +126,21 @@ tg.ready(); tg.expand();
 const H = { "X-Init-Data": tg.initData, "Content-Type": "application/json" };
 const $ = id => document.getElementById(id);
 const fmt = n => Number(n).toLocaleString("en", { maximumFractionDigits: 2 });
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 
-let stores = [], cur = null, data = null, tab = "stock", kind = "in", picked = null;
+const TABS = [
+  ["stock", "ቀሪ ዕቃ"], ["reorder", "ሪ-ኦርደር"], ["out", "ያለቀ"], ["hist", "ታሪክ"],
+  ["pend", "ጥያቄዎች", "manager"], ["team", "ቡድን", "manager"],
+  ["audit", "ምዝግብ", "manager"], ["rep", "ሪፖርት"],
+];
+const ROLES = { manager: "የስቶር አስተዳዳሪ", keeper: "ስቶር ጠባቂ", viewer: "ተመልካች" };
+const FREQ = { daily: "በየቀኑ", weekly: "በየሳምንቱ", off: "አልፈልግም" };
+const LIST_TABS = ["stock", "reorder", "out"];
+
+let stores = [], cur = null, data = null, meta = { is_admin: false, units: [], categories: [], suppliers: [] };
+let tab = "stock", kind = "in", picked = null, catF = "";
 
 async function api(path, opt = {}) {
   const r = await fetch(path, { headers: H, ...opt });
@@ -106,17 +148,20 @@ async function api(path, opt = {}) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
+const isManager = () => data && data.role === "manager";
+const canWrite = () => data && ["keeper", "manager"].includes(data.role);
+const isHub = () => { const s = stores.find(x => x.id === cur); return !!(s && s.is_hub); };
 
 async function init() {
-  stores = await api("/api/stores");
+  [stores, meta] = await Promise.all([api("/api/stores"), api("/api/meta")]);
   if (!stores.length) {
     $("list").innerHTML = '<div class="empty">ምንም ስቶር አልተመደበልዎትም።<br>ቁጥርዎን ለአስተዳዳሪው ይላኩ።</div>';
     return;
   }
   $("store").innerHTML = stores.map(s =>
-    `<option value="${s.id}">${s.is_hub ? "🏭" : "🏪"} ${s.name}</option>`).join("");
+    `<option value="${s.id}">${s.is_hub ? "🏭" : "🏪"} ${esc(s.name)}</option>`).join("");
   cur = stores[0].id;
-  $("store").onchange = e => { cur = +e.target.value; load(); };
+  $("store").onchange = e => { cur = +e.target.value; catF = ""; load(); };
   load();
 }
 
@@ -129,56 +174,121 @@ async function load() {
     [fmt(s.reorder), "ሪ-ኦርደር"],
     [fmt(s.out_of_stock), "ያለቀ"],
   ].map(c => `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("");
+  const allowed = TABS.filter(t => !t[2] || data.role === t[2]);
+  if (!allowed.some(t => t[0] === tab)) tab = "stock";
+  $("tabs").innerHTML = allowed.map(t =>
+    `<div class="tab ${t[0] === tab ? "on" : ""}" data-t="${t[0]}">${t[1]}</div>`).join("");
+  document.querySelectorAll(".tab").forEach(t => t.onclick = () => { tab = t.dataset.t; catF = ""; paintTabs(); render(); });
   render();
 }
+function paintTabs() {
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.t === tab));
+}
 
-function canWrite() { return data && ["keeper", "manager"].includes(data.role); }
+function renderChips() {
+  const cats = [...new Set(data.rows.map(r => r.category).filter(Boolean))].sort();
+  if (!cats.length || !LIST_TABS.includes(tab)) { $("chips").innerHTML = ""; return; }
+  $("chips").innerHTML = [["", "ሁሉም"], ...cats.map(c => [c, c])].map(([v, l]) =>
+    `<div class="chip ${catF === v ? "on" : ""}" data-v="${esc(v)}">${esc(l)}</div>`).join("");
+  document.querySelectorAll("#chips .chip").forEach(el => el.onclick = () => { catF = el.dataset.v; render(); });
+}
 
 async function render() {
-  const q = $("q").value.trim().toLowerCase();
   const el = $("list");
-  if (tab === "hist") {
-    const h = await api("/api/history/" + cur);
-    el.innerHTML = h.length ? h.map(m => `
-      <div class="row"><div><div class="nm">${m.product}</div>
-      <div class="sub">${m.mv_date} · ${m.by || ""} ${m.note ? "· " + m.note : ""}</div></div>
-      <div class="bal ${m.kind.includes("out") ? "zero" : ""}">${m.kind.includes("out") ? "−" : "+"}${fmt(m.qty)}</div></div>`).join("")
-      : '<div class="empty">ምንም እንቅስቃሴ የለም</div>';
-    return;
-  }
-  if (tab === "pend") {
-    const p = await api("/api/pending");
-    el.innerHTML = p.length ? p.map(t => `
-      <div class="row"><div><div class="nm">#${t.id} ${t.pname}</div>
-      <div class="sub">🏪 ${t.sname} · ብዛት ${fmt(t.qty)}</div></div>
-      <div style="display:flex;gap:6px">
-        <button class="btn ok" onclick="decide(${t.id},true)">✅</button>
-        <button class="btn bad" onclick="decide(${t.id},false)">❌</button></div></div>`).join("")
-      : '<div class="empty">የሚጠብቅ ጥያቄ የለም</div>';
-    return;
-  }
+  $("searchbar").style.display = LIST_TABS.includes(tab) ? "block" : "none";
+  renderChips();
+  try {
+    if (tab === "hist") return await renderHist(el);
+    if (tab === "pend") return await renderPend(el);
+    if (tab === "team") return await renderTeam(el);
+    if (tab === "audit") return await renderAudit(el);
+    if (tab === "rep") return await renderRep(el);
+  } catch (e) { el.innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; return; }
+
+  const q = $("q").value.trim().toLowerCase();
   let rows = data.rows.filter(r => !q || r.name.toLowerCase().includes(q));
+  if (catF) rows = rows.filter(r => r.category === catF);
   if (tab === "reorder") rows = rows.filter(r => r.reorder);
   else if (tab === "out") rows = rows.filter(r => r.balance === 0);
   else rows = rows.filter(r => r.balance !== 0 || r.qin !== 0 || q);
   el.innerHTML = rows.length ? rows.slice(0, 200).map(r => `
     <div class="row" ${canWrite() ? `onclick="openSheet(${r.id})"` : ""}>
-      <div><div class="nm">${r.name}</div>
-      <div class="sub">ገቢ ${fmt(r.qin)} · ወጪ ${fmt(r.qout)} ${r.reorder ? '· <span class="low">⚠️ ሪ-ኦርደር</span>' : ""}</div></div>
-      <div class="bal ${r.balance === 0 ? "zero" : r.reorder ? "low" : ""}">${fmt(r.balance)}<div class="sub">${r.unit}</div></div>
+      <div><div class="nm">${esc(r.name)}</div>
+      <div class="sub">${r.category ? esc(r.category) + " · " : ""}ገቢ ${fmt(r.qin)} · ወጪ ${fmt(r.qout)}
+        ${r.reorder ? ' · <span class="low">⚠️ ሪ-ኦርደር</span>' : ""}
+        ${r.supplier && (tab === "reorder" || r.reorder) ? " · 🚚 " + esc(r.supplier) : ""}</div></div>
+      <div class="bal ${r.balance === 0 ? "zero" : r.reorder ? "low" : ""}">${fmt(r.balance)}<div class="sub">${esc(r.unit)}</div></div>
     </div>`).join("") : '<div class="empty">ምንም አልተገኘም</div>';
 }
 
-document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
-  document.querySelectorAll(".tab").forEach(x => x.classList.remove("on"));
-  t.classList.add("on"); tab = t.dataset.t; render();
-});
+async function renderHist(el) {
+  const h = await api("/api/history/" + cur);
+  el.innerHTML = h.length ? h.map(m => {
+    const out = m.kind.includes("out");
+    const undoBtn = isManager() && !m.transfer_id
+      ? `<button class="btn ghost sm" onclick="undo(${m.id})">↩️</button>` : "";
+    return `<div class="row"><div><div class="nm">${esc(m.product)}</div>
+      <div class="sub">${esc(m.when)} · ${esc(m.by_name || "")} · ${esc(m.kind_label)}${m.note ? " · " + esc(m.note) : ""}</div></div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="bal ${out ? "zero" : ""}">${out ? "−" : "+"}${fmt(m.qty)}</div>${undoBtn}</div></div>`;
+  }).join("") : '<div class="empty">ምንም እንቅስቃሴ የለም</div>';
+}
+
+async function renderPend(el) {
+  const p = await api("/api/pending");
+  el.innerHTML = p.length ? p.map(t => `
+    <div class="row"><div><div class="nm">#${t.id} ${esc(t.pname)}</div>
+    <div class="sub">🏪 ${esc(t.sname)} · ብዛት ${fmt(t.qty)}</div></div>
+    <div style="display:flex;gap:6px">
+      <button class="btn ok sm" onclick="decide(${t.id},true)">✅</button>
+      <button class="btn bad sm" onclick="decide(${t.id},false)">❌</button></div></div>`).join("")
+    : '<div class="empty">የሚጠብቅ ጥያቄ የለም</div>';
+}
+
+async function renderTeam(el) {
+  const m = await api("/api/members/" + cur);
+  el.innerHTML = (m.length ? m.map(u => `
+    <div class="row"><div><div class="nm">${esc(u.name)}</div>
+    <div class="sub">${u.username ? "@" + esc(u.username) + " · " : ""}${u.tg_id}</div></div>
+    <div style="display:flex;gap:6px;align-items:center">
+      <select class="rsel" onchange="changeRole(${u.tg_id}, this.value)">
+        ${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${u.role === k ? "selected" : ""}>${v}</option>`).join("")}
+      </select>
+      <button class="btn ghost sm" onclick="removeMember(${u.tg_id})">🗑</button></div></div>`).join("")
+    : '<div class="empty">እስካሁን አባል የለም</div>')
+    + '<div class="note">አዲስ አባል ለመጨመር በቦቱ ውስጥ «👥 ቡድን → ➕ አባል ጨምር» ይጠቀሙ።</div>';
+}
+
+async function renderAudit(el) {
+  const a = await api("/api/audit/" + cur);
+  el.innerHTML = a.length ? a.map(r => `
+    <div class="row"><div><div class="nm">${esc(r.label)}</div>
+    <div class="sub">${esc(r.when)} · ${esc(r.by_name || "?")}${r.detail ? " · " + esc(r.detail) : ""}</div></div></div>`).join("")
+    : '<div class="empty">ምንም ምዝግብ የለም</div>';
+}
+
+async function renderRep(el) {
+  const { freq } = await api("/api/sub/" + cur);
+  el.innerHTML = `
+    <div class="note">ማጠቃለያና የኤክሴል ፋይል ጠዋት 8:00 ላይ በቴሌግራም ይላክልዎታል።</div>
+    <div class="seg">${Object.entries(FREQ).map(([k, v]) =>
+      `<div class="${freq === k ? "on" : ""}" onclick="setFreq('${k}')">${v}</div>`).join("")}</div>
+    <button class="btn" style="width:100%" onclick="sendXlsx()">📑 ኤክሴል አሁን ላክልኝ</button>`;
+}
+
 $("q").oninput = render;
 
+// ---------- ገቢ / ወጪ ----------
 function openSheet(pid) {
   picked = data.rows.find(r => r.id === pid);
-  $("sh_title").textContent = picked.name + " (ቀሪ " + fmt(picked.balance) + ")";
+  $("sh_title").textContent = picked.name + " (ቀሪ " + fmt(picked.balance) + " " + picked.unit + ")";
+  $("sh_info").textContent = [picked.category, picked.supplier ? "🚚 " + picked.supplier : ""].filter(Boolean).join(" · ");
   $("qty").value = ""; $("note").value = "";
+  $("rl").value = picked.reorder_level;
+  $("x_reorder").style.display = isManager() ? "block" : "none";
+  $("x_req").style.display = (!isHub() && canWrite()) ? "inline-block" : "none";
+  $("x_edit").style.display = meta.is_admin ? "inline-block" : "none";
+  $("x_box").style.display = (isManager() || !isHub() || meta.is_admin) ? "block" : "none";
   setKind("in");
   $("sheet").classList.add("show");
 }
@@ -195,8 +305,7 @@ $("save").onclick = async () => {
   const qty = parseFloat($("qty").value);
   if (!(qty > 0)) { tg.showAlert("ብዛቱ ከዜሮ መብለጥ አለበት"); return; }
   try {
-    const r = await api("/api/move", { method: "POST", body: JSON.stringify({
-      store_id: cur, product_id: picked.id, kind, qty, note: $("note").value || null }) });
+    const r = await post("/api/move", { store_id: cur, product_id: picked.id, kind, qty, note: $("note").value || null });
     tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("success");
     $("sheet").classList.remove("show");
     tg.showAlert("✅ ተመዝግቧል። አዲስ ቀሪ: " + fmt(r.balance));
@@ -204,14 +313,83 @@ $("save").onclick = async () => {
   } catch (e) { tg.showAlert("❌ " + e.message); }
 };
 
-async function decide(id, approve) {
+$("rl_save").onclick = async () => {
+  const level = parseFloat($("rl").value);
+  if (!(level >= 0)) { tg.showAlert("ልክ ያልሆነ ቁጥር"); return; }
   try {
-    await api("/api/decide", { method: "POST", body: JSON.stringify({ id, approve }) });
-    render();
+    await post("/api/reorder", { store_id: cur, product_id: picked.id, level });
+    $("sheet").classList.remove("show");
+    tg.showAlert("✅ የሪ-ኦርደር ደረጃ ተቀምጧል");
+    load();
   } catch (e) { tg.showAlert("❌ " + e.message); }
+};
+
+$("x_req").onclick = async () => {
+  const qty = parseFloat($("qty").value);
+  if (!(qty > 0)) { tg.showAlert("መጀመሪያ ከላይ ብዛቱን ይጻፉ"); return; }
+  try {
+    const r = await post("/api/transfer", { to_store: cur, product_id: picked.id, qty });
+    $("sheet").classList.remove("show");
+    tg.showAlert("✅ ጥያቄ #" + r.id + " ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ይገባል።");
+  } catch (e) { tg.showAlert("❌ " + e.message); }
+};
+
+// ---------- ዕቃ ማስተካከያ ----------
+const opts = (arr, sel, none) => (none ? [`<option value="">— የለም —</option>`] : [])
+  .concat(arr.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? "selected" : ""}>${esc(l)}</option>`)).join("");
+
+$("x_edit").onclick = () => {
+  $("sheet").classList.remove("show");
+  $("e_title").textContent = "✏️ " + picked.name;
+  $("e_unit").innerHTML = opts(meta.units.map(u => [u, u]), picked.unit, false);
+  $("e_cat").innerHTML = opts(meta.categories.map(c => [c, c]), picked.category, true);
+  const sup = meta.suppliers.find(s => s.name === picked.supplier);
+  $("e_sup").innerHTML = opts(meta.suppliers.map(s => [s.id, s.name]), sup ? sup.id : "", true);
+  $("e_cost").value = picked.cost; $("e_price").value = picked.price;
+  $("esheet").classList.add("show");
+};
+$("e_cancel").onclick = () => $("esheet").classList.remove("show");
+$("e_save").onclick = async () => {
+  try {
+    await post("/api/product/update", {
+      product_id: picked.id, unit: $("e_unit").value, category: $("e_cat").value,
+      supplier_id: $("e_sup").value || null, cost: $("e_cost").value || 0, price: $("e_price").value || 0 });
+    $("esheet").classList.remove("show");
+    tg.showAlert("✅ ተቀምጧል");
+    load();
+  } catch (e) { tg.showAlert("❌ " + e.message); }
+};
+
+// ---------- ሌሎች ድርጊቶች ----------
+function undo(id) {
+  tg.showConfirm("ምዝገባ #" + id + " ይሰረዝ? (በምዝግብ ውስጥ ይቀራል)", async ok => {
+    if (!ok) return;
+    try { await post("/api/undo", { id }); load(); } catch (e) { tg.showAlert("❌ " + e.message); }
+  });
+}
+async function decide(id, approve) {
+  try { await post("/api/decide", { id, approve }); render(); } catch (e) { tg.showAlert("❌ " + e.message); }
+}
+async function changeRole(target, role) {
+  try { await post("/api/role", { store_id: cur, target, role }); tg.showAlert("✅ ሚናው ተቀይሯል"); }
+  catch (e) { tg.showAlert("❌ " + e.message); render(); }
+}
+function removeMember(target) {
+  tg.showConfirm("ይህ ሰው ከስቶሩ ይወገድ?", async ok => {
+    if (!ok) return;
+    try { await post("/api/role", { store_id: cur, target, role: "none" }); render(); }
+    catch (e) { tg.showAlert("❌ " + e.message); }
+  });
+}
+async function setFreq(freq) {
+  try { await post("/api/sub", { store_id: cur, freq }); render(); } catch (e) { tg.showAlert("❌ " + e.message); }
+}
+async function sendXlsx() {
+  try { await post("/api/send_xlsx", { store_id: cur }); tg.showAlert("✅ ፋይሉ ወደ ቴሌግራምዎ ተልኳል"); }
+  catch (e) { tg.showAlert("❌ " + e.message); }
 }
 
-init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + e.message + '</div>'; });
+init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>
 </body>
 </html>

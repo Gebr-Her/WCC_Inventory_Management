@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2)
+ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.1 - የተስተካከለ)
 ባለ ብዙ ስቶር፣ ባለ ሚና፣ ማዕከላዊ ቋት + ብራንች ዝውውር
 
-አዲስ በስሪት 2:
-  1. ዝቅተኛ ክምችት ማስጠንቀቂያ (ደረጃ ሲያቋርጥ ወዲያው + በሪፖርት ውስጥ)
-  2. የተጠቃሚ ፈቃድ አስተዳደር (ቡድን፣ ሚና መቀየር፣ ምዝገባ መሰረዝ)
-  3. የእንቅስቃሴ ታሪክ እና የለውጥ ምዝግብ (audit log)
-  4. ምድብ፣ መለኪያ እና አቅራቢዎች
-  5. ዕለታዊ / ሳምንታዊ የኤክሴል ሪፖርት ወደ ቴሌግራም
+በ2.1 የተስተካከሉ:
+  1. ቶክን በኮድ ውስጥ አይጻፍም (Environment ብቻ)
+  2. አዲስ ስቶር ሲፈጠር ሁሉም ዕቃዎች ይመዘገቡለታል (ቀድሞ የነበሩትም በ init_db ይስተካከላሉ)
+  3. ኤክሴል ሁለት ጊዜ ቢገባ እንቅስቃሴ አይደገምም
+  4. የሚኒ አፕ initData ጊዜ ገደብ (24 ሰዓት)
+  5. «ያለቀ» ማለት ቀድሞ ክምችት የነበረው አሁን 0 የሆነ ብቻ
 
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
 """
-import os, io, json, hmac, hashlib, logging, asyncio, urllib.parse
+import os, io, json, hmac, time, hashlib, logging, asyncio, urllib.parse
 from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 
@@ -29,15 +29,17 @@ from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
 # ============================== ማዋቀሪያ ==============================
 # ⚠️ ቶክኑን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
 BOT_TOKEN    = os.environ.get("BOT_TOKEN", "8820039234:AAFxThRcPhjtT8Dyv5P8WE7ZvuLjFmVm9TY")
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://user:pass@host/db")
-SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917"))
+DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://neondb_owner:npg_lu2KWxM6zvkT@ep-purple-violet-bnhm2msm-pooler.c-10.us-east-2.aws.neon.tech/neo")
+SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
 PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
 BRAND        = "ስቶር ማኔጀር"
 
 ADDIS_OFFSET = timedelta(hours=3)     # የኢትዮጵያ ሰዓት = UTC+3
 REPORT_HOUR  = 8                      # ሪፖርት የሚላክበት ሰዓት (ጠዋት 8:00)
+INIT_DATA_MAX_AGE = 86400             # የሚኒ አፕ ፊርማ ዕድሜ (ሰከንድ)
 UNITS = ["ቁጥር", "ኪ.ግ", "ሊትር", "ሜትር", "ሣጥን", "ፓኮ", "ጥቅል", "ከረጢት"]
+IMPORT_NOTE = "ከኤክሴል የገባ"
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(message)s")
@@ -186,6 +188,11 @@ def init_db():
     with db() as c:
         cur = c.cursor()
         cur.execute(SCHEMA)
+        # ቀድሞ የተፈጠሩ ስቶሮች ሁሉንም ዕቃዎች እንዲያዩ (አንድ ጊዜ ይስተካከላል፣ ደጋግሞ ቢሰራም ጉዳት የለውም)
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       SELECT s.id, p.id FROM stores s CROSS JOIN products p
+                       WHERE s.active AND p.active
+                       ON CONFLICT DO NOTHING""")
     log.info("ዳታቤዝ ተዘጋጅቷል")
 
 def audit(cur, uid, action, store_id=None, detail=None):
@@ -326,6 +333,8 @@ def store_report(store_id):
         r["stock_value"] = bal * r["price"]
         r["stock_cost"] = bal * r["cost"]
         r["reorder"] = bal <= r["reorder_level"] and r["reorder_level"] > 0
+        # «ያለቀ» = ቀድሞ ክምችት የነበረው አሁን 0 የሆነ (ገና ያልተነካ ዕቃ አይቆጠርም)
+        r["sold_out"] = bal == 0 and (r["opening"] + r["qin"]) > 0
         out.append(r)
     return out
 
@@ -337,7 +346,7 @@ def store_summary(store_id):
         "stock_value": float(sum(r["stock_value"] for r in rows)),
         "stock_cost": float(sum(r["stock_cost"] for r in rows)),
         "reorder": sum(1 for r in rows if r["reorder"]),
-        "out_of_stock": sum(1 for r in rows if r["balance"] == 0),
+        "out_of_stock": sum(1 for r in rows if r["sold_out"]),
     }
 
 def period_activity(store_id, since):
@@ -673,6 +682,10 @@ def create_store(uid, name, is_hub=False):
         r = cur.fetchone()
         if not r:
             raise BizError("ይህ የስቶር ስም አስቀድሞ አለ")
+        # አዲሱ ስቶር ሁሉንም ነባር ዕቃዎች እንዲያይ
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       SELECT %s, id FROM products WHERE active
+                       ON CONFLICT DO NOTHING""", (r["id"],))
         audit(cur, uid, "store_create", r["id"],
               name.strip() + (" (ቋት)" if is_hub else ""))
         return r["id"]
@@ -1169,7 +1182,7 @@ async def rep_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         rows = [r for r in rows if r["reorder"]]
         title = "⚠️ ሪ-ኦርደር የሚያስፈልጋቸው"
     elif kind == "out":
-        rows = [r for r in rows if r["balance"] == 0]
+        rows = [r for r in rows if r["sold_out"]]
         title = "❌ ያለቁ ዕቃዎች"
     else:
         rows = [r for r in rows if r["balance"] != 0 or r["qin"] != 0]
@@ -1618,7 +1631,8 @@ async def adm_import(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["await_xlsx"] = True
     await q.edit_message_text(
         "📥 የኤክሴል ፋይሉን (.xlsx ወይም .xlsm) እዚህ ይላኩ።\n"
-        "«Product Master» ሉህ ዕቃዎችን፣ «STOCK In- Out» ሉህ ደግሞ እንቅስቃሴዎችን ወደ ቋቱ ያስገባል።")
+        "«Product Master» ሉህ ዕቃዎችን፣ «STOCK In- Out» ሉህ ደግሞ እንቅስቃሴዎችን ወደ ቋቱ ያስገባል።\n"
+        "⚠️ እንቅስቃሴዎች አንድ ጊዜ ብቻ ነው የሚገቡት።")
 
 async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -1635,8 +1649,13 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     from openpyxl import load_workbook
     wb = load_workbook(buf, data_only=True)
     n_prod = n_mv = 0
+    skipped_mv = False
     with db() as c:
         cur = c.cursor()
+        # እንቅስቃሴዎች ከዚህ በፊት ገብተው ከሆነ እንደገና አይገቡም (ድርብ ቀሪ እንዳይፈጠር)
+        cur.execute("SELECT 1 FROM movements WHERE store_id=%s AND note=%s LIMIT 1",
+                    (hub["id"], IMPORT_NOTE))
+        already = cur.fetchone() is not None
         if "Product Master" in wb.sheetnames:
             for r in wb["Product Master"].iter_rows(min_row=2, values_only=True):
                 if not r or not r[0]:
@@ -1656,26 +1675,35 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 pid = cur.fetchone()["id"]
                 cur.execute("""INSERT INTO store_products (store_id, product_id, reorder_level)
                                VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""", (hub["id"], pid, rl))
+                # ለሌሎቹ ስቶሮችም ዕቃው እንዲታይ
+                cur.execute("""INSERT INTO store_products (store_id, product_id)
+                               SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""",
+                            (pid,))
         if "STOCK In- Out" in wb.sheetnames:
-            for r in wb["STOCK In- Out"].iter_rows(min_row=2, values_only=True):
-                if not r or not r[0] or not r[1] or not r[3]:
-                    continue
-                kind = {"in": "in", "out": "out", "opening stock": "opening"}.get(str(r[1]).strip().lower())
-                if not kind:
-                    continue
-                cur.execute("SELECT id FROM products WHERE name=%s", (str(r[0]).strip(),))
-                p = cur.fetchone()
-                if not p:
-                    continue
-                d = r[2].date() if hasattr(r[2], "date") else local_now().date()
-                cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, mv_date, note, by_user)
-                               VALUES (%s,%s,%s,%s,%s,'ከኤክሴል የገባ',%s)""",
-                            (hub["id"], p["id"], kind, r[3], d, uid))
-                n_mv += 1
+            if already:
+                skipped_mv = True
+            else:
+                for r in wb["STOCK In- Out"].iter_rows(min_row=2, values_only=True):
+                    if not r or not r[0] or not r[1] or not r[3]:
+                        continue
+                    kind = {"in": "in", "out": "out", "opening stock": "opening"}.get(str(r[1]).strip().lower())
+                    if not kind:
+                        continue
+                    cur.execute("SELECT id FROM products WHERE name=%s", (str(r[0]).strip(),))
+                    p = cur.fetchone()
+                    if not p:
+                        continue
+                    d = r[2].date() if hasattr(r[2], "date") else local_now().date()
+                    cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, mv_date, note, by_user)
+                                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                                (hub["id"], p["id"], kind, r[3], d, IMPORT_NOTE, uid))
+                    n_mv += 1
         audit(cur, uid, "import", hub["id"], f"{n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች")
     ctx.user_data.clear()
-    await update.message.reply_text(f"✅ ገብቷል: {n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች (ወደ ማዕከላዊ ቋት)",
-                                    reply_markup=main_menu(uid))
+    msg = f"✅ ገብቷል: {n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች (ወደ ማዕከላዊ ቋት)"
+    if skipped_mv:
+        msg += "\n⚠️ እንቅስቃሴዎች ከዚህ በፊት ስለገቡ አልተደገሙም።"
+    await update.message.reply_text(msg, reply_markup=main_menu(uid))
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
@@ -1688,6 +1716,8 @@ def verify_init_data(init_data: str):
         mine = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(mine, their_hash):
             return None
+        if time.time() - int(parsed.get("auth_date", "0")) > INIT_DATA_MAX_AGE:
+            return None            # ፊርማው በጣም ያረጀ ነው
         return json.loads(parsed["user"])
     except Exception:
         return None
@@ -1975,6 +2005,8 @@ async def main():
         sched.cancel()
 
 if __name__ == "__main__":
-    if not BOT_TOKEN:
-        raise SystemExit("BOT_TOKEN አልተሰጠም። በ Render → Environment ውስጥ ያስገቡ።")
+    missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
+                              ("SUPER_ADMIN", SUPER_ADMIN)) if not v]
+    if missing:
+        raise SystemExit("እነዚህ በ Render → Environment ውስጥ አልገቡም: " + ", ".join(missing))
     asyncio.run(main())

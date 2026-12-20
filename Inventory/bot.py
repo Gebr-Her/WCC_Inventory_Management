@@ -1672,6 +1672,8 @@ async def _do_import(update, ctx, uid, hub):
     skipped_mv = False
     with db() as c:
         cur = c.cursor()
+        # ተጨምሯል: item_no አምድ ኢንቲጀር ከሆነ ወደ TEXT ይቀይራል (1.1.1 ለመቀበል)
+        cur.execute("ALTER TABLE products ALTER COLUMN item_no TYPE TEXT USING item_no::TEXT")
         # እንቅስቃሴዎች ከዚህ በፊት ገብተው ከሆነ እንደገና አይገቡም (ድርብ ቀሪ እንዳይፈጠር)
         cur.execute("SELECT 1 FROM movements WHERE store_id=%s AND note=%s LIMIT 1",
                     (hub["id"], IMPORT_NOTE))

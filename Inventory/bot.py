@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.1 - የተስተካከለ)
+ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.2 - የተስተካከለ)
 ባለ ብዙ ስቶር፣ ባለ ሚና፣ ማዕከላዊ ቋት + ብራንች ዝውውር
 
-በ2.1 የተስተካከሉ:
-  1. ቶክን በኮድ ውስጥ አይጻፍም (Environment ብቻ)
-  2. አዲስ ስቶር ሲፈጠር ሁሉም ዕቃዎች ይመዘገቡለታል (ቀድሞ የነበሩትም በ init_db ይስተካከላሉ)
-  3. ኤክሴል ሁለት ጊዜ ቢገባ እንቅስቃሴ አይደገምም
-  4. የሚኒ አፕ initData ጊዜ ገደብ (24 ሰዓት)
-  5. «ያለቀ» ማለት ቀድሞ ክምችት የነበረው አሁን 0 የሆነ ብቻ
+በ2.2 የተስተካከሉ (በ2.1 ላይ የተጨመሩ):
+  1. item_no አምድ INTEGER ከሆነ ወደ TEXT በራሱ transaction ይቀየራል (1.1.1 ለመቀበል)
+  2. የኤክሴል ማስገባት በጣም ጠንካራ: አንድ መስመር ቢበላሽ ሌላው አይቆምም (savepoint)
+  3. ቁጥሮች፣ ቀኖች፣ የሉህ ስሞች ቢለያዩም (ክፍት ቦታ፣ ኮማ፣ ጽሑፍ) ይቀበላል
+  4. ቶክን እና የዳታቤዝ ይለፍ ቃል በኮድ ውስጥ አይጻፍም (Environment ብቻ)
+  5. የ /start መልእክት ውስጥ የነበረው \\ም ስህተት ተስተካክሏል
 
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
@@ -27,11 +27,14 @@ from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           ConversationHandler)
 
 # ============================== ማዋቀሪያ ==============================
-# ⚠️ ቶክኑን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
-BOT_TOKEN    = os.environ.get("BOT_TOKEN", "8820039234:AAFxThRcPhjtT8Dyv5P8WE7ZvuLjFmVm9TY")
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://neondb_owner:npg_lu2KWxM6zvkT@ep-purple-violet-bnhm2msm-pooler.c-10.us")
-SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
-PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
+# ⚠️ ቶክኑን እና የዳታቤዝ ይለፍ ቃሉን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
+def _env(name, default=""):
+    return os.environ.get(name, default).strip().strip('"').strip("'")
+
+BOT_TOKEN    = _env("BOT_TOKEN")
+DATABASE_URL = _env("DATABASE_URL")
+SUPER_ADMIN  = int(_env("SUPER_ADMIN", "0") or 0)
+PUBLIC_URL   = _env("PUBLIC_URL", "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
 BRAND        = "ስቶር ማኔጀር"
 
@@ -186,12 +189,28 @@ CREATE TABLE IF NOT EXISTS report_subs (
 );
 """
 
+def ensure_item_no_text():
+    """products.item_no አምድ INTEGER ከሆነ ወደ TEXT ይቀይራል (1.1.1 ያለ ቁጥር ለመቀበል)።
+    ራሱን የቻለ transaction ነው (ወዲያው commit ይደረጋል)፤ ደጋግሞ ቢጠራ ጉዳት የለውም።"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT data_type FROM information_schema.columns
+                       WHERE table_schema = current_schema()
+                         AND table_name='products' AND column_name='item_no'""")
+        r = cur.fetchone()
+        if r and r["data_type"] != "text":
+            cur.execute("ALTER TABLE products ALTER COLUMN item_no "
+                        "TYPE TEXT USING item_no::TEXT")
+            log.info("item_no አምድ ከ %s ወደ TEXT ተቀይሯል", r["data_type"])
+
 def init_db():
     with db() as c:
         cur = c.cursor()
         cur.execute(SCHEMA)
-        # ቀድሞ በ INT የተፈጠረ ከሆነ ወደ TEXT ይቀየራል (ለምሳሌ 1.1.1 ያለ ቁጥር ለመቀበል)
-        cur.execute("ALTER TABLE products ALTER COLUMN item_no TYPE TEXT USING item_no::TEXT")
+    # ቀድሞ በ INT የተፈጠረ ከሆነ ወደ TEXT ይቀየራል (ለምሳሌ 1.1.1 ያለ ቁጥር ለመቀበል)
+    ensure_item_no_text()
+    with db() as c:
+        cur = c.cursor()
         # ቀድሞ የተፈጠሩ ስቶሮች ሁሉንም ዕቃዎች እንዲያዩ (አንድ ጊዜ ይስተካከላል፣ ደጋግሞ ቢሰራም ጉዳት የለውም)
         cur.execute("""INSERT INTO store_products (store_id, product_id)
                        SELECT s.id, p.id FROM stores s CROSS JOIN products p
@@ -989,12 +1008,13 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     stores = my_stores(u.id)
     if not stores and not is_admin(u.id):
         await update.message.reply_text(
-    f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!! - Water Works Corporation\n\n"
-    f"{u.first_name}፣ ምን ማድረግ ይፈልጋሉ?",
-    reply_markup=main_menu(u.id))
+            f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!! - Water Works Corporation\n\n"
+            f"{u.first_name}፣ ምን ማድረግ ይፈልጋሉ?",
+            reply_markup=main_menu(u.id))
         return
     await update.message.reply_text(
-        f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!!/ Water Works Corporation {u.first_name}!\ምን ማድረግ ይፈልጋሉ?",
+        f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!!/ Water Works Corporation {u.first_name}!\n"
+        f"ምን ማድረግ ይፈልጋሉ?",
         reply_markup=main_menu(u.id))
 
 async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1661,6 +1681,54 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         log.exception("ኤክሴል ማስገባት አልተሳካም")
         await update.message.reply_text(f"❌ ማስገባት አልተሳካም: {type(e).__name__}: {e}"[:500])
 
+# ---------- የኤክሴል ማስገባት ረዳቶች ----------
+def num(v, default=0.0):
+    """ማንኛውንም የኤክሴል ሴል (ቁጥር፣ ጽሑፍ፣ ኮማ ያለው፣ ባዶ) ወደ ቁጥር ይቀይራል"""
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        return default
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).replace(",", "").replace(" ", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return default
+
+def to_date(v):
+    """የኤክሴል ቀን (datetime፣ date ወይም ጽሑፍ) ወደ date"""
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    s = str(v or "").strip()[:10]
+    for f in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s, f).date()
+        except ValueError:
+            pass
+    return local_now().date()
+
+def clean_item_no(v):
+    """Item No ሁልጊዜ ጽሑፍ ሆኖ ይቀመጣል (1.1.1 ወይም 25 ወይም ባዶ)"""
+    if v is None or v == "":
+        return None
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v).strip() or None
+
+def find_sheet(wb, wanted):
+    """የሉህ ስም ክፍት ቦታ ወይም ትንሽ/ትልቅ ፊደል ቢለይም ያገኛል"""
+    key = wanted.replace(" ", "").lower()
+    for n in wb.sheetnames:
+        if n.replace(" ", "").lower() == key:
+            return wb[n]
+    return None
+
+def _short_err(e):
+    return f"{type(e).__name__}: {str(e).strip().splitlines()[0] if str(e).strip() else ''}"[:200]
+
 async def _do_import(update, ctx, uid, hub):
     f = await update.message.document.get_file()
     buf = io.BytesIO()
@@ -1668,67 +1736,115 @@ async def _do_import(update, ctx, uid, hub):
     buf.seek(0)
     from openpyxl import load_workbook
     wb = load_workbook(buf, data_only=True)
-    n_prod = n_mv = 0
+    ws_prod = find_sheet(wb, "Product Master")
+    ws_mv = find_sheet(wb, "STOCK In- Out")
+    if not ws_prod and not ws_mv:
+        await update.message.reply_text(
+            "❌ «Product Master» ወይም «STOCK In- Out» ሉህ አልተገኘም።\n"
+            "በፋይሉ ውስጥ ያሉ ሉሆች: " + ", ".join(wb.sheetnames)[:300])
+        return
+
+    # item_no አምድ ወደ TEXT መቀየሩን በራሱ transaction እናረጋግጣለን (ከማስገባቱ በፊት ይጸናል)
+    ensure_item_no_text()
+
+    n_prod = n_mv = bad = unknown = 0
+    first_err = None
     skipped_mv = False
+    kind_map = {"in": "in", "out": "out", "opening": "opening",
+                "opening stock": "opening", "openingstock": "opening"}
     with db() as c:
         cur = c.cursor()
-        # ተጨምሯል: item_no አምድ ኢንቲጀር ከሆነ ወደ TEXT ይቀይራል (1.1.1 ለመቀበል)
-        cur.execute("ALTER TABLE products ALTER COLUMN item_no TYPE TEXT USING item_no::TEXT")
         # እንቅስቃሴዎች ከዚህ በፊት ገብተው ከሆነ እንደገና አይገቡም (ድርብ ቀሪ እንዳይፈጠር)
         cur.execute("SELECT 1 FROM movements WHERE store_id=%s AND note=%s LIMIT 1",
                     (hub["id"], IMPORT_NOTE))
         already = cur.fetchone() is not None
-        if "Product Master" in wb.sheetnames:
-            for r in wb["Product Master"].iter_rows(min_row=2, values_only=True):
-                if not r or not r[0]:
+
+        if ws_prod:
+            for r in ws_prod.iter_rows(min_row=2, values_only=True):
+                if not r or r[0] in (None, ""):
                     continue
                 name = str(r[0]).strip()
-                cost = r[1] or 0
-                price = r[2] or 0
-                item_no = r[3] if len(r) > 3 else None
-                if isinstance(item_no, float) and item_no.is_integer():
-                    item_no = int(item_no)
-                item_no = str(item_no).strip() if item_no not in (None, "") else None
-                rl = r[4] if len(r) > 4 and r[4] else 0
-                cur.execute("""INSERT INTO products (name, cost, price, item_no)
-                               VALUES (%s,%s,%s,%s) ON CONFLICT (name) DO NOTHING RETURNING id""",
-                            (name, cost, price, item_no))
-                got = cur.fetchone()
-                if got:
-                    n_prod += 1
-                cur.execute("SELECT id FROM products WHERE name=%s", (name,))
-                pid = cur.fetchone()["id"]
-                cur.execute("""INSERT INTO store_products (store_id, product_id, reorder_level)
-                               VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""", (hub["id"], pid, rl))
-                # ለሌሎቹ ስቶሮችም ዕቃው እንዲታይ
-                cur.execute("""INSERT INTO store_products (store_id, product_id)
-                               SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""",
-                            (pid,))
-        if "STOCK In- Out" in wb.sheetnames:
+                if not name:
+                    continue
+                cur.execute("SAVEPOINT row_sp")
+                try:
+                    cost = num(r[1] if len(r) > 1 else None)
+                    price = num(r[2] if len(r) > 2 else None)
+                    item_no = clean_item_no(r[3] if len(r) > 3 else None)
+                    rl = num(r[4] if len(r) > 4 else None)
+                    cur.execute("""INSERT INTO products (name, cost, price, item_no)
+                                   VALUES (%s,%s,%s,%s)
+                                   ON CONFLICT (name) DO NOTHING RETURNING id""",
+                                (name, cost, price, item_no))
+                    if cur.fetchone():
+                        n_prod += 1
+                    cur.execute("SELECT id FROM products WHERE name=%s", (name,))
+                    pid = cur.fetchone()["id"]
+                    cur.execute("""INSERT INTO store_products (store_id, product_id, reorder_level)
+                                   VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""",
+                                (hub["id"], pid, rl))
+                    # ለሌሎቹ ስቶሮችም ዕቃው እንዲታይ
+                    cur.execute("""INSERT INTO store_products (store_id, product_id)
+                                   SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""",
+                                (pid,))
+                    cur.execute("RELEASE SAVEPOINT row_sp")
+                except Exception as e:
+                    cur.execute("ROLLBACK TO SAVEPOINT row_sp")
+                    cur.execute("RELEASE SAVEPOINT row_sp")
+                    bad += 1
+                    if not first_err:
+                        first_err = f"{name}: {_short_err(e)}"
+                    log.warning("የዕቃ መስመር አልገባም (%s): %s", name, e)
+
+        if ws_mv:
             if already:
                 skipped_mv = True
             else:
-                for r in wb["STOCK In- Out"].iter_rows(min_row=2, values_only=True):
-                    if not r or not r[0] or not r[1] or not r[3]:
+                for r in ws_mv.iter_rows(min_row=2, values_only=True):
+                    if not r or len(r) < 4 or r[0] in (None, "") or r[1] in (None, ""):
                         continue
-                    kind = {"in": "in", "out": "out", "opening stock": "opening"}.get(str(r[1]).strip().lower())
-                    if not kind:
+                    kind = kind_map.get(str(r[1]).strip().lower())
+                    qty = num(r[3])
+                    if not kind or qty <= 0:
                         continue
-                    cur.execute("SELECT id FROM products WHERE name=%s", (str(r[0]).strip(),))
-                    p = cur.fetchone()
-                    if not p:
-                        continue
-                    d = r[2].date() if hasattr(r[2], "date") else local_now().date()
-                    cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, mv_date, note, by_user)
-                                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                                (hub["id"], p["id"], kind, r[3], d, IMPORT_NOTE, uid))
-                    n_mv += 1
+                    pname = str(r[0]).strip()
+                    cur.execute("SAVEPOINT row_sp")
+                    try:
+                        cur.execute("SELECT id FROM products WHERE name=%s", (pname,))
+                        p = cur.fetchone()
+                        if not p:
+                            unknown += 1
+                            cur.execute("RELEASE SAVEPOINT row_sp")
+                            continue
+                        cur.execute("""INSERT INTO movements
+                                       (store_id, product_id, kind, qty, mv_date, note, by_user)
+                                       VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                                    (hub["id"], p["id"], kind, qty, to_date(r[2]),
+                                     IMPORT_NOTE, uid))
+                        n_mv += 1
+                        cur.execute("RELEASE SAVEPOINT row_sp")
+                    except Exception as e:
+                        cur.execute("ROLLBACK TO SAVEPOINT row_sp")
+                        cur.execute("RELEASE SAVEPOINT row_sp")
+                        bad += 1
+                        if not first_err:
+                            first_err = f"{pname}: {_short_err(e)}"
+                        log.warning("የእንቅስቃሴ መስመር አልገባም (%s): %s", pname, e)
+
         audit(cur, uid, "import", hub["id"], f"{n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች")
     ctx.user_data.clear()
     msg = f"✅ ገብቷል: {n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች (ወደ ማዕከላዊ ቋት)"
+    if not ws_prod:
+        msg += "\nℹ️ «Product Master» ሉህ አልተገኘም።"
+    if not ws_mv:
+        msg += "\nℹ️ «STOCK In- Out» ሉህ አልተገኘም።"
     if skipped_mv:
         msg += "\n⚠️ እንቅስቃሴዎች ከዚህ በፊት ስለገቡ አልተደገሙም።"
-    await update.message.reply_text(msg, reply_markup=main_menu(uid))
+    if unknown:
+        msg += f"\nℹ️ በዕቃ ዝርዝር ውስጥ ያልተገኙ {unknown} የእንቅስቃሴ መስመሮች ተዘለዋል።"
+    if bad:
+        msg += f"\n⚠️ {bad} መስመሮች አልገቡም። የመጀመሪያው ስህተት:\n{first_err}"
+    await update.message.reply_text(msg[:3500], reply_markup=main_menu(uid))
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):

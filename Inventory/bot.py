@@ -1642,9 +1642,11 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if not is_admin(uid):
         return
-    if not ctx.user_data.get("await_xlsx"):
+    fname = (update.message.document.file_name or "").lower()
+    # ሰርቨሩ እንደገና ቢነሳም (ማህደረ ትውስታ ቢጠፋም) የኤክሴል ፋይል ከአስተዳዳሪ ሲላክ ይሰራል
+    if not (ctx.user_data.get("await_xlsx") or fname.endswith((".xlsx", ".xlsm"))):
         await update.message.reply_text(
-            "ፋይሉን ለማስገባት መጀመሪያ ⚙️ አስተዳደር → 📥 ከኤክሴል አስገባ ይጫኑ፣ ከዚያ ፋይሉን ይላኩ።")
+            "ፋይሉ የኤክሴል (.xlsx ወይም .xlsm) አይደለም። ለማስገባት ኤክሴል ፋይል ይላኩ።")
         return
     hub = get_hub()
     if not hub:

@@ -983,7 +983,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     stores = my_stores(u.id)
     if not stores and not is_admin(u.id):
         await update.message.reply_text(
-            f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ {u.first_name}!\nወደ {BRAND} እንኳን በደህና መጡ።\n\n"
+            f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ {u.first_name}!\nወደ {BRAND} እንኳን በደህና መጡ።\n"
             f"እስካሁን ምንም ስቶር አልተመደበልዎትም። የቴሌግራም ቁጥርዎን ለአስተዳዳሪው ይላኩ:\n"
             f"🆔 {u.id}")
         return

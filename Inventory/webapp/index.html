@@ -115,6 +115,17 @@
   </div>
 </div>
 
+<!-- ከቋት ዕቃ መጠየቂያ -->
+<div class="sheet" id="rsheet">
+  <h3 id="r_title">ከቋት ጠይቅ</h3>
+  <div class="note" id="r_info"></div>
+  <div class="f"><input id="r_qty" type="number" inputmode="decimal" placeholder="የሚጠየቀው ብዛት"></div>
+  <div style="display:flex;gap:8px">
+    <button class="btn ghost" style="flex:1" id="r_cancel">ዝጋ</button>
+    <button class="btn" style="flex:2" id="r_send">🔄 ጥያቄ ላክ</button>
+  </div>
+</div>
+
 <!-- ዕቃ ማስተካከያ (ለድርጅት አስተዳዳሪ) -->
 <div class="sheet" id="esheet">
   <h3 id="e_title">ዕቃ አስተካክል</h3>
@@ -159,6 +170,7 @@ const TABS = [
   ["stock",   "📦", "ቀሪ"],
   ["reorder", "⚠️", "ሪ-ኦርደር"],
   ["out",     "❌", "ያለቀ"],
+  ["req",     "🔄", "ከቋት ጠይቅ", "branch"],
   ["hist",    "🧾", "ታሪክ"],
   ["pend",    "🔄", "ጥያቄዎች", "manager"],
   ["team",    "👥", "ቡድን", "manager"],
@@ -168,6 +180,7 @@ const TABS = [
 const ROLES = { manager: "የስቶር አስተዳዳሪ", keeper: "ስቶር ጠባቂ", viewer: "ተመልካች" };
 const FREQ = { daily: "በየቀኑ", weekly: "በየሳምንቱ", off: "አልፈልግም" };
 const LIST_TABS = ["stock", "reorder", "out"];
+const SEARCH_TABS = [...LIST_TABS, "req"];   // የፍለጋ ሳጥን የሚታይባቸው
 
 let stores = [], cur = null, data = null, meta = { is_admin: false, units: [], categories: [], suppliers: [] };
 let tab = "stock", kind = "in", picked = null, catF = "";
@@ -209,7 +222,9 @@ async function load() {
     [fmt(s.reorder), "ሪ-ኦርደር"],
     [fmt(s.out_of_stock), "ያለቀ"],
   ].map(c => `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("");
-  const allowed = TABS.filter(t => !t[3] || data.role === t[3]);
+  // "branch" = ከቋት ጥያቄ መላክ የሚችሉ (ብራንች ስቶር + ጠባቂ/አስተዳዳሪ ብቻ)
+  const allowed = TABS.filter(t => t[3] === "branch" ? (!isHub() && canWrite())
+                                                      : (!t[3] || data.role === t[3]));
   if (!allowed.some(t => t[0] === tab)) tab = "stock";
   $("tabs").innerHTML = allowed.map(t =>
     `<div class="tab ${t[0] === tab ? "on" : ""}" data-t="${t[0]}"><span class="ic">${t[1]}</span>${t[2]}</div>`).join("");
@@ -230,7 +245,7 @@ function renderChips() {
 
 async function render() {
   const el = $("list");
-  $("searchbar").style.display = LIST_TABS.includes(tab) ? "block" : "none";
+  $("searchbar").style.display = SEARCH_TABS.includes(tab) ? "block" : "none";
   $("cnt").textContent = "";
   renderChips();
   try {
@@ -252,6 +267,16 @@ async function render() {
                .map(x => x[1]);
   }
   if (catF) rows = rows.filter(r => r.category === catF);
+  if (tab === "req") {
+    $("cnt").textContent = rows.length ? `${rows.length} ዕቃዎች — ለመጠየቅ ዕቃውን ይንኩ` : "";
+    el.innerHTML = rows.length ? rows.slice(0, 500).map(r => `
+      <div class="row" onclick="openReq(${r.id})">
+        <div><div class="nm">${esc(r.name)}</div>
+        <div class="sub">${r.item_no ? "#" + esc(r.item_no) + " · " : ""}${r.category ? esc(r.category) + " · " : ""}${esc(r.unit)}</div></div>
+        <div class="bal">${fmt(r.balance)}<div class="sub">የእኔ ቀሪ</div></div>
+      </div>`).join("") : '<div class="empty">ምንም አልተገኘም</div>';
+    return;
+  }
   if (tab === "reorder") rows = rows.filter(r => r.reorder);
   else if (tab === "out") rows = rows.filter(r => r.sold_out);
   else if (!toks.length) rows = rows.filter(r => r.balance !== 0 || r.qin !== 0);
@@ -375,6 +400,26 @@ $("x_req").onclick = async () => {
   try {
     const r = await post("/api/transfer", { to_store: cur, product_id: picked.id, qty });
     $("sheet").classList.remove("show");
+    tg.showAlert("✅ ጥያቄ #" + r.id + " ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ይገባል።");
+  } catch (e) { tg.showAlert("❌ " + e.message); }
+};
+
+// ---------- ከቋት ዕቃ መጠየቅ (ከፍለጋ ሳጥን) ----------
+function openReq(pid) {
+  picked = data.rows.find(r => r.id === pid);
+  $("r_title").textContent = "🔄 " + picked.name;
+  $("r_info").textContent = "ከማዕከላዊ ቋት የሚጠየቅ ዕቃ (" + picked.unit + ")። የቋቱ አስተዳዳሪ ሲያጸድቅ ወደ ስቶርዎ ይገባል።";
+  $("r_qty").value = "";
+  $("rsheet").classList.add("show");
+  setTimeout(() => $("r_qty").focus(), 100);
+}
+$("r_cancel").onclick = () => $("rsheet").classList.remove("show");
+$("r_send").onclick = async () => {
+  const qty = parseFloat($("r_qty").value);
+  if (!(qty > 0)) { tg.showAlert("ብዛቱ ከዜሮ መብለጥ አለበት"); return; }
+  try {
+    const r = await post("/api/transfer", { to_store: cur, product_id: picked.id, qty });
+    $("rsheet").classList.remove("show");
     tg.showAlert("✅ ጥያቄ #" + r.id + " ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ይገባል።");
   } catch (e) { tg.showAlert("❌ " + e.message); }
 };

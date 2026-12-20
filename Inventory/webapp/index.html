@@ -50,7 +50,9 @@
   .btn.ghost { background: var(--card); color: var(--fg); }
   .btn.ok { background: var(--ok); } .btn.bad { background: var(--bad); }
   .btn.sm { padding: 8px 12px; font-size: 14px; }
-  .bar { padding: 8px 16px; }
+  /* የፍለጋ ሳጥን: ሲያሸብልሉ ከላይ ተለጥፎ ይቆያል */
+  .bar { padding: 8px 16px; position: sticky; top: 0; z-index: 4; background: var(--bg); }
+  .cnt { font-size: 12px; color: var(--hint); padding: 0 16px 6px; }
   .sheet { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg);
            border-radius: 18px 18px 0 0; padding: 18px 16px 24px; max-height: 88vh; overflow-y: auto;
            box-shadow: 0 -6px 24px rgba(0,0,0,.25); display: none; z-index: 10; }
@@ -78,8 +80,9 @@
 </header>
 
 <div class="cards" id="cards"></div>
-<div class="bar" id="searchbar"><input id="q" placeholder="🔎 ዕቃ ፈልግ..."></div>
+<div class="bar" id="searchbar"><input id="q" placeholder="🔎 ዕቃ ፈልግ... (ለምሳሌ: ሴመንት፣ cement፣ ሬንፎርስመንት)" autocomplete="off"></div>
 <div class="chips" id="chips"></div>
+<div class="cnt" id="cnt"></div>
 <div class="list" id="list"></div>
 
 <!-- ከታች ምናሌ -->
@@ -136,6 +139,21 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g,
   c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 
+// ---------- ብልህ ፍለጋ: የፊደል ቤተሰብ ማመሳሰያ (ሴ፣ ሲ፣ ሰ፣ ሱ... ሁሉም = ሰ) ----------
+const HOMO = { "ሐ": "ሀ", "ኀ": "ሀ", "ሠ": "ሰ", "ዐ": "አ", "ፀ": "ጸ" };
+function norm(s) {
+  let o = "";
+  for (const ch of String(s ?? "").toLowerCase()) {
+    const c = ch.codePointAt(0);
+    if (c >= 0x1200 && c <= 0x137F) {
+      const b = String.fromCodePoint(0x1200 + Math.floor((c - 0x1200) / 8) * 8);
+      o += HOMO[b] || b;
+    } else if (/[a-z0-9.]/.test(ch)) o += ch;
+    else o += " ";
+  }
+  return o.replace(/\s+/g, " ").trim();
+}
+
 // [ቁልፍ, አዶ, ጽሑፍ, የሚያየው ሚና]
 const TABS = [
   ["stock",   "📦", "ቀሪ"],
@@ -179,6 +197,11 @@ async function init() {
 
 async function load() {
   data = await api("/api/report/" + cur);
+  // ለፍለጋ የተዘጋጀ ጽሑፍ (ስም + Item No + ምድብ + ተለዋጭ ስሞች)
+  data.rows.forEach(r => {
+    r._n = norm(r.name);
+    r._h = [r._n, norm(r.item_no), norm(r.category), norm(r.aliases)].join(" ");
+  });
   const s = data.summary;
   $("cards").innerHTML = [
     [fmt(s.current_stock), "ጠቅላላ ዕቃ"],
@@ -208,6 +231,7 @@ function renderChips() {
 async function render() {
   const el = $("list");
   $("searchbar").style.display = LIST_TABS.includes(tab) ? "block" : "none";
+  $("cnt").textContent = "";
   renderChips();
   try {
     if (tab === "hist") return await renderHist(el);
@@ -217,16 +241,25 @@ async function render() {
     if (tab === "rep") return await renderRep(el);
   } catch (e) { el.innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; return; }
 
-  const q = $("q").value.trim().toLowerCase();
-  let rows = data.rows.filter(r => !q || r.name.toLowerCase().includes(q));
+  const q = norm($("q").value);
+  const toks = q ? q.split(" ") : [];
+  let rows = data.rows;
+  if (toks.length) {
+    // ሁሉም ቃላት መገኘት አለባቸው፤ በስም መጀመሪያ የሚስማሙ ቀድመው ይመጣሉ
+    rows = rows.filter(r => toks.every(t => r._h.includes(t)))
+               .map(r => [r._n.startsWith(q) ? 0 : r._n.includes(q) ? 1 : 2, r])
+               .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name))
+               .map(x => x[1]);
+  }
   if (catF) rows = rows.filter(r => r.category === catF);
   if (tab === "reorder") rows = rows.filter(r => r.reorder);
   else if (tab === "out") rows = rows.filter(r => r.sold_out);
-  else rows = rows.filter(r => r.balance !== 0 || r.qin !== 0 || q);
-  el.innerHTML = rows.length ? rows.slice(0, 200).map(r => `
+  else if (!toks.length) rows = rows.filter(r => r.balance !== 0 || r.qin !== 0);
+  $("cnt").textContent = rows.length ? `${rows.length} ዕቃዎች` : "";
+  el.innerHTML = rows.length ? rows.slice(0, 500).map(r => `
     <div class="row" ${canWrite() ? `onclick="openSheet(${r.id})"` : ""}>
       <div><div class="nm">${esc(r.name)}</div>
-      <div class="sub">${r.category ? esc(r.category) + " · " : ""}ገቢ ${fmt(r.qin)} · ወጪ ${fmt(r.qout)}
+      <div class="sub">${r.item_no ? "#" + esc(r.item_no) + " · " : ""}${r.category ? esc(r.category) + " · " : ""}ገቢ ${fmt(r.qin)} · ወጪ ${fmt(r.qout)}
         ${r.reorder ? ' · <span class="low">⚠️ ሪ-ኦርደር</span>' : ""}
         ${r.supplier && (tab === "reorder" || r.reorder) ? " · 🚚 " + esc(r.supplier) : ""}</div></div>
       <div class="bal ${r.balance === 0 ? "zero" : r.reorder ? "low" : ""}">${fmt(r.balance)}<div class="sub">${esc(r.unit)}</div></div>

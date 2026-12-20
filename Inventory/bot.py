@@ -988,11 +988,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             f"🆔 {u.id}")
         return
     await update.message.reply_text(
-        f"👋 ሰላም {u.first_name}!\nምን ማድረግ ይፈልጋሉ?",
+        f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!!/Water Works Corporation {u.first_name}!\ምን ማድረግ ይፈልጋሉ?",
         reply_markup=main_menu(u.id))
 
 async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("ዋና ምናሌ:", reply_markup=main_menu(update.effective_user.id))
+    await update.message.reply_text("ምን ማድረግ ይፈልጋሉ?:", reply_markup=main_menu(update.effective_user.id))
 
 async def cmd_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"🆔 የእርስዎ ቴሌግራም ቁጥር: {update.effective_user.id}")

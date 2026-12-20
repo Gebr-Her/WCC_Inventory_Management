@@ -1,123 +1,220 @@
-# ===================================================================
-# ብልህ ፍለጋ (ስሪት 2.3) - ሴመንት → ሲሚንቶ ዓይነት ፍለጋ + ስክሮል ዝርዝር
-# በዋናው ኮድ ውስጥ 4 ለውጦች አሉ (ከታች በቁጥር ተጽፏል)
-# ===================================================================
+<!--
+===================================================================
+ሰው ኃይል አስተዳደር (HR) - ስሪት 1.0 - ፊት ገጽ (Mini App)
+በ index.html ፋይልዎ ውስጥ 5 ለውጦች አሉ (ከታች በቁጥር)
+===================================================================
+-->
 
-# ---------- ለውጥ 1: ከ `import os, io, json ...` መስመር ቀጥሎ ይጨመር ----------
-import re
+<!-- ============ ለውጥ 1: CSS — ከ `.rsel { ... }` መስመር ቀጥሎ (</style> በፊት) ይጨመር ============ -->
+<style>
+  .st { display: flex; gap: 6px; margin-top: 8px; }
+  .st div { flex: 1; text-align: center; padding: 7px 2px; border-radius: 8px; background: var(--bg);
+            border: 1px solid #c9ced6; font-size: 12px; cursor: pointer; line-height: 1.3; }
+  .st div.on.present { background: var(--ok);   color: #fff; border-color: var(--ok); }
+  .st div.on.late    { background: var(--warn); color: #fff; border-color: var(--warn); }
+  .st div.on.absent  { background: var(--bad);  color: #fff; border-color: var(--bad); }
+  .st div.on.leave   { background: var(--btn);  color: var(--btnfg); border-color: var(--btn); }
+  .hrsec { font-weight: 700; font-size: 14px; margin: 14px 0 6px; }
+  .mini { font-size: 12px; color: var(--hint); }
+</style>
 
-# ---------- ለውጥ 2: SCHEMA ውስጥ ከመጨረሻው `report_subs` ሰንጠረዥ በኋላ ይጨመር ----------
-SCHEMA_ADDON = """
-CREATE TABLE IF NOT EXISTS product_aliases (
-    id         SERIAL PRIMARY KEY,
-    product_id INT REFERENCES products(id) ON DELETE CASCADE,
-    alias      TEXT NOT NULL,
-    UNIQUE (product_id, alias)
-);
-"""
-# በ SCHEMA = """ ... """ ውስጥ ከመዝጊያው """ በፊት ያለውን ጽሑፍ ይለጥፉ
+<!-- ============ ለውጥ 2: HTML — ከ `<!-- ዕቃ ማስተካከያ -->` ሳጥን (esheet) በኋላ፣ <script> በፊት ይጨመር ============ -->
+<div class="sheet" id="hsheet">
+  <h3 id="h_title"></h3>
+  <div id="h_body"></div>
+  <div style="display:flex;gap:8px;margin-top:6px">
+    <button class="btn ghost" style="flex:1" id="h_cancel">ዝጋ</button>
+    <button class="btn" style="flex:2" id="h_save">አስቀምጥ</button>
+  </div>
+</div>
 
-# ---------- ለውጥ 3: የድሮውን `search_products` ተግባር ሙሉ በሙሉ በዚህ ይተኩ ----------
-# የፊደል ቤተሰብ ማመሳሰያ: ሴ፣ ሲ፣ ሰ፣ ሱ፣ ሳ፣ ሼ፣ ስ፣ ሶ ሁሉም እንደ «ሰ» ይታያሉ
-# ስለዚህ «ሴመንት» ብለው ሲጽፉ «ሲሚንቶ» ይመጣል። ሐ/ኀ=ሀ፣ ሠ=ሰ፣ ዐ=አ፣ ፀ=ጸ ተመሳሳይ ናቸው።
-_HOMOPHONES = {"ሐ": "ሀ", "ኀ": "ሀ", "ሠ": "ሰ", "ዐ": "አ", "ፀ": "ጸ"}
+<script>
+/* ============ ለውጥ 3: TABS ዝርዝር ውስጥ ከ ["rep", ...] መስመር በፊት ይህን መስመር ይጨምሩ ============
 
-def norm_text(s):
-    """ጽሑፍን ለማመሳሰል ያዘጋጃል: ትንሽ ፊደል፣ የፊደል ቤተሰብ ወደ መሠረታዊ ፊደል፣ ምልክት ማስወገድ"""
-    out = []
-    for ch in str(s or "").lower():
-        o = ord(ch)
-        if 0x1200 <= o <= 0x137F:                    # የኢትዮጵያ ፊደል (ፊደላት በ8 ቤተሰብ የተደረደሩ ናቸው)
-            ch = chr(0x1200 + ((o - 0x1200) // 8) * 8)
-            ch = _HOMOPHONES.get(ch, ch)
-            out.append(ch)
-        elif ch.isalnum() or ch in " .":
-            out.append(ch)
-        else:
-            out.append(" ")
-    return re.sub(r"\s+", " ", "".join(out)).strip()
+  ["hr",      "👷", "ሰራተኛ", "hr"],
 
-def search_products(store_id, text="", limit=60):
-    """በስም፣ በ Item No፣ በምድብ እና በተለዋጭ ስሞች (aliases) ይፈልጋል።
-    ብዙ ቃል ከጻፉ ሁሉም ቃላት መገኘት አለባቸው። ውጤቱ ከመጀመሪያው ፊደል የሚስማማው ቀድሞ ይመጣል።"""
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("""SELECT p.id, p.name, p.unit, p.item_no, p.category,
-                   COALESCE((SELECT SUM(CASE WHEN m.kind IN ('opening','in','transfer_in')
-                                             THEN m.qty ELSE -m.qty END)
-                             FROM movements m
-                             WHERE m.store_id=%s AND m.product_id=p.id),0) AS bal,
-                   COALESCE((SELECT string_agg(a.alias, ' ')
-                             FROM product_aliases a WHERE a.product_id=p.id),'') AS aliases
-                   FROM products p
-                   JOIN store_products sp ON sp.product_id=p.id AND sp.store_id=%s
-                   WHERE p.active
-                   ORDER BY p.name""", (store_id, store_id))
-        rows = cur.fetchall()
-    q = norm_text(text)
-    if not q:
-        return rows[:limit]
-    tokens = q.split()
-    scored = []
-    for r in rows:
-        name_n = norm_text(r["name"])
-        hay = " ".join([name_n, norm_text(r["item_no"]), norm_text(r["category"]),
-                        norm_text(r["aliases"])])
-        if all(t in hay for t in tokens):
-            score = 0 if name_n.startswith(q) else (1 if q in name_n else 2)
-            scored.append((score, r["name"], r))
-    scored.sort(key=lambda x: (x[0], x[1]))
-    return [x[2] for x in scored[:limit]]
+   ከዚያ በ load() ውስጥ `const allowed = TABS.filter(...)` የሚለውን መስመር (ሁለት መስመር ነው) በዚህ ይተኩ:
 
-# ---------- ለውጥ 4: የድሮውን `mv_search` ተግባር በዚህ ይተኩ ----------
-# (ዝርዝሩ እስከ 60 ዕቃ በአንድ መልእክት ይመጣል፤ በቴሌግራም ላይ ወደ ታች ስክሮል ይደረጋል)
-async def mv_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text.strip()
-    sid = ctx.user_data["store_id"]
-    found = search_products(sid, text, 60)
-    if not found:
-        await update.message.reply_text("ምንም ዕቃ አልተገኘም። ሌላ ስም ይሞክሩ:")
-        return ST_SEARCH
-    btns = [[InlineKeyboardButton(f"{p['name']}  (ቀሪ {fmt(p['bal'])})",
-                                  callback_data=f"mvp:{p['id']}")] for p in found]
-    btns.append(BACK)
-    more = "\n(ተጨማሪ ለማጥበብ ቃል ጨምረው ይጻፉ)" if len(found) >= 60 else ""
-    await update.message.reply_text(f"🔎 {len(found)} ዕቃዎች ተገኝተዋል — ወደ ታች ያሸብልሉ ⬇️{more}",
-                                    reply_markup=InlineKeyboardMarkup(btns))
-    return ST_PICK_PRODUCT
+  const allowed = TABS.filter(t => t[3] === "branch" ? (!isHub() && canWrite())
+                                 : t[3] === "hr"     ? (meta.is_admin || canWrite())
+                                 : (!t[3] || data.role === t[3]));
+*/
 
-# ---------- ለውጥ 5 (አማራጭ): ተለዋጭ ስም ለመጨመር የአስተዳዳሪ ትዕዛዝ ----------
-# አጠቃቀም:  /alias ሲሚንቶ = cement, ሴመንት, dangote
-# ("ሲሚንቶ" የሚለው የዕቃው ስም ከፊል ነው፤ አንድ ዕቃ ብቻ ሲገኝ ይጨምራል)
-async def cmd_alias(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
-    if not is_admin(uid):
-        await update.message.reply_text("❌ ለአስተዳዳሪ ብቻ")
-        return
-    raw = update.message.text.partition(" ")[2]
-    if "=" not in raw:
-        await update.message.reply_text("አጠቃቀም:\n/alias ሲሚንቶ = cement, ሴመንት")
-        return
-    left, _, right = raw.partition("=")
-    aliases = [a.strip() for a in right.split(",") if a.strip()]
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("SELECT id, name FROM products WHERE active AND name ILIKE %s ORDER BY name LIMIT 6",
-                    (f"%{left.strip()}%",))
-        found = cur.fetchall()
-        if len(found) != 1:
-            names = "\n".join("• " + f["name"] for f in found) or "ምንም አልተገኘም"
-            await update.message.reply_text(
-                f"አንድ ዕቃ ብቻ መለየት አልተቻለም፤ ስሙን ይበልጥ ያሳጥሩ/ያብራሩ:\n{names}")
-            return
-        p = found[0]
-        for a in aliases:
-            cur.execute("""INSERT INTO product_aliases (product_id, alias)
-                           VALUES (%s,%s) ON CONFLICT DO NOTHING""", (p["id"], a))
-        audit(cur, uid, "product_edit", None, f"{p['name']}: ተለዋጭ ስሞች + {', '.join(aliases)}")
-    await update.message.reply_text(f"✅ «{p['name']}» ላይ ተጨምሯል: {', '.join(aliases)}")
+/* ============ ለውጥ 4: በ render() ውስጥ ከ `if (tab === "rep") ...` መስመር ቀጥሎ ይጨመር ============
 
-# በ build_bot() ውስጥ ከ `app.add_handler(CommandHandler("myid", cmd_myid))` ቀጥሎ ይጨመር:
-#     app.add_handler(CommandHandler("alias", cmd_alias))
-# በ init_db() ውስጥ `cur.execute(SCHEMA)` ከሚለው መስመር ቀጥሎ ይጨመር:
-#     cur.execute(SCHEMA_ADDON)
+    if (tab === "hr") return await renderHR(el);
+*/
+
+/* ============ ለውጥ 5: ይህን ሙሉ ክፍል ከታች ከ `init().catch(...)` መስመር በፊት ይለጥፉ ============ */
+
+// ---------- ሰው ኃይል አስተዳደር ----------
+const EDU = { phd: "ዶክትሬት (PhD)", masters: "ማስተርስ", degree: "ዲግሪ", diploma: "ዲፕሎማ",
+              tvet: "ሌቭል (TVET)", highschool: "12ኛ ክፍልና በታች", other: "ሌላ" };
+const ATT = { present: ["✅", "ተገኝቷል"], late: ["⏰", "አርፍዷል"], absent: ["❌", "ቀርቷል"], leave: ["🏖", "ፈቃድ"] };
+const hr = (a, b = {}) => post("/api/hr/" + a, b);
+function todayStr() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+
+let hrP = null, hrPName = "", hrView = "emp", hrDay = todayStr(), hrMonth = todayStr().slice(0, 7);
+let hrCache = { projects: [], emps: [], att: [] }, hSave = null;
+
+const hrRole = () => (hrCache.projects.find(x => x.id === hrP) || {}).my_role;
+const hrCanEdit = () => ["admin", "manager"].includes(hrRole());
+const hrCanMark = () => ["admin", "manager", "keeper"].includes(hrRole());
+const gcount = x => `👨 ${x.male} · 👩 ${x.female}`;
+
+async function renderHR(el) {
+  if (!hrP) return renderHRProjects(el);
+  const head = `
+    <div class="row" style="cursor:default"><div class="nm">👷 ${esc(hrPName)}</div>
+      <div style="display:flex;gap:6px">
+        ${meta.is_admin ? '<button class="btn ghost sm" onclick="projForm(hrP)">✏️</button>' : ""}
+        <button class="btn ghost sm" onclick="hrBack()">⬅️</button></div></div>
+    <div class="seg">${[["emp", "👥 ሰራተኞች"], ["att", "📋 ክትትል"], ["sum", "📊 ማጠቃለያ"]].map(([k, l]) =>
+      `<div class="${hrView === k ? "on" : ""}" onclick="hrView='${k}';render()">${l}</div>`).join("")}</div>`;
+  const body = hrView === "emp" ? await hrEmp() : hrView === "att" ? await hrAtt() : await hrSum();
+  el.innerHTML = head + body;
+}
+
+async function renderHRProjects(el) {
+  const ps = await hr("projects");
+  ps.sort((a, b) => (b.store_id === cur) - (a.store_id === cur) || a.name.localeCompare(b.name));
+  hrCache.projects = ps;
+  el.innerHTML =
+    (meta.is_admin ? '<div style="padding-bottom:10px"><button class="btn" style="width:100%" onclick="projForm()">➕ አዲስ ፕሮጀክት</button></div>' : "")
+    + (ps.length ? ps.map(p => `
+      <div class="row" onclick="openProj(${p.id})">
+        <div><div class="nm">${p.store_id === cur ? "⭐ " : ""}${esc(p.name)}</div>
+        <div class="sub">🏪 ${esc(p.store_name || "ስቶር አልተያያዘም")}</div></div>
+        <div class="bal">${p.total}<div class="sub">${gcount(p)}</div></div>
+      </div>`).join("") : '<div class="empty">ምንም ፕሮጀክት የለም</div>');
+}
+function openProj(id) {
+  const p = hrCache.projects.find(x => x.id === id);
+  hrP = id; hrPName = p.name; hrView = "emp"; render();
+}
+function hrBack() { hrP = null; render(); }
+
+// ----- ሰራተኞች -----
+async function hrEmp() {
+  const e = await hr("employees", { project_id: hrP });
+  hrCache.emps = e;
+  return (hrCanEdit() ? '<div style="padding-bottom:10px"><button class="btn" style="width:100%" onclick="empForm()">➕ ሰራተኛ ጨምር</button></div>' : "")
+    + (e.length ? e.map(x => `
+      <div class="row" ${hrCanEdit() ? `onclick="empForm(${x.id})"` : ""}>
+        <div><div class="nm">${x.gender === "F" ? "👩" : "👨"} ${esc(x.full_name)}</div>
+        <div class="sub">${esc(x.position || "—")} · ${EDU[x.education] || ""}${x.field_of_study ? " (" + esc(x.field_of_study) + ")" : ""}${x.phone ? " · 📞 " + esc(x.phone) : ""}</div></div>
+      </div>`).join("") : '<div class="empty">ሰራተኛ አልተመዘገበም</div>');
+}
+
+function empForm(id) {
+  const x = id ? hrCache.emps.find(e => e.id === id) : {};
+  $("h_title").textContent = id ? "✏️ " + x.full_name : "➕ አዲስ ሰራተኛ";
+  $("h_body").innerHTML = `
+    <div class="f"><label>ሙሉ ስም</label><input id="f_name" value="${esc(x.full_name)}"></div>
+    <div class="f"><label>ጾታ</label><select id="f_gender">
+      <option value="M" ${x.gender === "M" ? "selected" : ""}>ወንድ</option>
+      <option value="F" ${x.gender === "F" ? "selected" : ""}>ሴት</option></select></div>
+    <div class="f"><label>የትምህርት ደረጃ</label><select id="f_edu">
+      ${Object.entries(EDU).map(([k, v]) => `<option value="${k}" ${x.education === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+    <div class="f"><label>የትምህርት ዘርፍ (ለምሳሌ: Civil Engineering)</label><input id="f_field" value="${esc(x.field_of_study)}"></div>
+    <div class="f"><label>አሁን ያለው የሥራ ፖዚሽን</label><input id="f_pos" value="${esc(x.position)}"></div>
+    <div class="f"><label>ስልክ</label><input id="f_phone" type="tel" value="${esc(x.phone)}"></div>
+    <div class="f"><label>የተቀጠረበት ቀን</label><input id="f_hired" type="date" value="${esc(x.hired_on)}"></div>
+    ${id ? `<button class="btn bad sm" onclick="empDel(${id})">🗑 ከፕሮጀክቱ አስወግድ</button>` : ""}`;
+  hSave = async () => {
+    try {
+      await hr("employee_save", { id: id || null, project_id: hrP, full_name: $("f_name").value,
+        gender: $("f_gender").value, education: $("f_edu").value, field_of_study: $("f_field").value,
+        position: $("f_pos").value, phone: $("f_phone").value, hired_on: $("f_hired").value || null });
+      $("hsheet").classList.remove("show"); render();
+    } catch (e) { tg.showAlert("❌ " + e.message); }
+  };
+  $("hsheet").classList.add("show");
+}
+function empDel(id) {
+  tg.showConfirm("ይህ ሰራተኛ ከፕሮጀክቱ ይወገድ?", async ok => {
+    if (!ok) return;
+    try { await hr("employee_delete", { id, project_id: hrP }); $("hsheet").classList.remove("show"); render(); }
+    catch (e) { tg.showAlert("❌ " + e.message); }
+  });
+}
+
+// ----- ፕሮጀክት መመዝገቢያ (ለአስተዳዳሪ) -----
+function projForm(id) {
+  const p = id ? hrCache.projects.find(x => x.id === id) : {};
+  $("h_title").textContent = id ? "✏️ " + p.name : "➕ አዲስ ፕሮጀክት";
+  $("h_body").innerHTML = `
+    <div class="f"><label>የፕሮጀክት ስም</label><input id="f_pname" value="${esc(p.name)}"></div>
+    <div class="f"><label>የፕሮጀክቱ ስቶር</label><select id="f_pstore">
+      <option value="">— የለም —</option>
+      ${stores.map(s => `<option value="${s.id}" ${s.id === p.store_id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
+    ${id ? `<button class="btn bad sm" onclick="projDel(${id})">🗑 ፕሮጀክቱን ሰርዝ</button>` : ""}`;
+  hSave = async () => {
+    try {
+      await hr("project_save", { id: id || null, name: $("f_pname").value, store_id: $("f_pstore").value || null });
+      $("hsheet").classList.remove("show"); hrP = null; render();
+    } catch (e) { tg.showAlert("❌ " + e.message); }
+  };
+  $("hsheet").classList.add("show");
+}
+function projDel(id) {
+  tg.showConfirm("ፕሮጀክቱ ይሰረዝ? (ሰራተኞቹም ከዝርዝር ይጠፋሉ)", async ok => {
+    if (!ok) return;
+    try { await hr("project_delete", { id }); $("hsheet").classList.remove("show"); hrP = null; render(); }
+    catch (e) { tg.showAlert("❌ " + e.message); }
+  });
+}
+$("h_save").onclick = () => hSave && hSave();
+$("h_cancel").onclick = () => $("hsheet").classList.remove("show");
+
+// ----- ዕለታዊ ክትትል (Attendance) -----
+async function hrAtt() {
+  const r = await hr("att_day", { project_id: hrP, day: hrDay });
+  hrCache.att = r;
+  const n = s => r.filter(x => x.status === s).length;
+  const un = r.filter(x => !x.status).length;
+  return `
+    <div style="padding-bottom:8px"><input type="date" value="${hrDay}" onchange="hrDay=this.value||todayStr();render()"></div>
+    <div class="mini" style="padding-bottom:8px">✅ ${n("present")} · ⏰ ${n("late")} · ❌ ${n("absent")} · 🏖 ${n("leave")} · ያልተመዘገበ ${un}</div>
+    ${hrCanMark() && un ? '<button class="btn ok" style="width:100%;margin-bottom:10px" onclick="attAll()">✅ ያልተመዘገቡትን ሁሉ «ተገኝቷል» አድርግ</button>' : ""}
+    ${r.length ? r.map(x => `
+      <div class="row" style="display:block">
+        <div class="nm">${x.gender === "F" ? "👩" : "👨"} ${esc(x.full_name)}</div>
+        <div class="sub">${esc(x.position || "—")}</div>
+        <div class="st">${Object.entries(ATT).map(([k, [ic, l]]) =>
+          `<div class="${x.status === k ? "on " + k : ""}" ${hrCanMark() ? `onclick="mark(${x.id},'${k}')"` : ""}>${ic}<br>${l}</div>`).join("")}</div>
+      </div>`).join("") : '<div class="empty">ሰራተኛ አልተመዘገበም</div>'}`;
+}
+async function mark(id, st) {
+  const row = hrCache.att.find(x => x.id === id);
+  try {
+    await hr("att_mark", { employee_id: id, day: hrDay, status: row.status === st ? "clear" : st });
+    tg.HapticFeedback && tg.HapticFeedback.selectionChanged();
+    render();
+  } catch (e) { tg.showAlert("❌ " + e.message); }
+}
+async function attAll() {
+  try { await hr("att_all", { project_id: hrP, day: hrDay }); render(); }
+  catch (e) { tg.showAlert("❌ " + e.message); }
+}
+
+// ----- ማጠቃለያ -----
+async function hrSum() {
+  const s = await hr("summary", { project_id: hrP, month: hrMonth });
+  const line = (name, x) => `<div class="row"><div class="nm">${esc(name)}</div><div class="mini">${gcount(x)} · ${x.male + x.female}</div></div>`;
+  return `
+    <div class="cards" style="padding:0">
+      <div class="card"><div class="n">${s.total}</div><div class="l">ጠቅላላ ሰራተኛ</div></div>
+      <div class="card"><div class="n">👨 ${s.male} · 👩 ${s.female}</div><div class="l">ወንድ · ሴት</div></div>
+    </div>
+    <div class="hrsec">🎓 በትምህርት ደረጃ</div>
+    ${s.education.length ? s.education.map(x => line(EDU[x.education] || x.education, x)).join("") : '<div class="empty">—</div>'}
+    <div class="hrsec">💼 በሥራ ፖዚሽን</div>
+    ${s.positions.length ? s.positions.map(x => line(x.position, x)).join("") : '<div class="empty">—</div>'}
+    <div class="hrsec">📋 የወሩ ክትትል</div>
+    <div style="padding-bottom:8px"><input type="month" value="${esc(hrMonth)}" onchange="hrMonth=this.value||hrMonth;render()"></div>
+    ${s.attendance.map(a => `
+      <div class="row"><div><div class="nm">${esc(a.full_name)}</div><div class="sub">${esc(a.position || "—")}</div></div>
+      <div class="mini" style="text-align:right">✅ ${a.present} · ⏰ ${a.late}<br>❌ ${a.absent} · 🏖 ${a.leave}</div></div>`).join("")}`;
+}
+</script>

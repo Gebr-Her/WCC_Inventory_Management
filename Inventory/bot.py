@@ -43,6 +43,8 @@ IMPORT_NOTE = "ከኤክሴል የገባ"
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("inv")
 
 # ሚናዎች (ከታች ወደ ላይ የሚጨምር ሥልጣን)
@@ -967,9 +969,11 @@ def main_menu(uid):
          InlineKeyboardButton("🧾 ታሪክ", callback_data="hist:menu")],
         [InlineKeyboardButton("📑 ኤክሴል አውርድ", callback_data="rep:xlsx"),
          InlineKeyboardButton("🗓️ ሪፖርት ምዝገባ", callback_data="sub:menu")],
-        [InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                              web_app=WebAppInfo(url=PUBLIC_URL + "/app"))],
     ]
+    app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
+    if app_url.startswith("https://"):
+        rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
+                                          web_app=WebAppInfo(url=app_url + "/app"))])
     if is_manager_anywhere(uid):
         rows.append([InlineKeyboardButton("👥 ቡድን", callback_data="team:menu"),
                      InlineKeyboardButton("🎚️ ሪ-ኦርደር ደረጃ", callback_data="rl:start")])
@@ -1636,12 +1640,24 @@ async def adm_import(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
-    if not is_admin(uid) or not ctx.user_data.get("await_xlsx"):
+    if not is_admin(uid):
+        return
+    if not ctx.user_data.get("await_xlsx"):
+        await update.message.reply_text(
+            "ፋይሉን ለማስገባት መጀመሪያ ⚙️ አስተዳደር → 📥 ከኤክሴል አስገባ ይጫኑ፣ ከዚያ ፋይሉን ይላኩ።")
         return
     hub = get_hub()
     if not hub:
-        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ።")
+        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (⚙️ አስተዳደር → 🏭 ቋት ሰይም)።")
         return
+    await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... እባክዎ ይጠብቁ (ደግመው አይላኩ)።")
+    try:
+        await _do_import(update, ctx, uid, hub)
+    except Exception as e:
+        log.exception("ኤክሴል ማስገባት አልተሳካም")
+        await update.message.reply_text(f"❌ ማስገባት አልተሳካም: {type(e).__name__}: {e}"[:500])
+
+async def _do_import(update, ctx, uid, hub):
     f = await update.message.document.get_file()
     buf = io.BytesIO()
     await f.download_to_memory(buf)
@@ -1897,6 +1913,9 @@ async def serve_health(request):
     return web.Response(text="ok")
 
 # ============================== ማስጀመሪያ ==============================
+async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
+    log.error("ቦት ስህተት: %s", ctx.error, exc_info=ctx.error)
+
 def build_bot():
     app = Application.builder().token(BOT_TOKEN).build()
 
@@ -1962,6 +1981,7 @@ def build_bot():
     app.add_handler(CallbackQueryHandler(tr_list, pattern=r"^tr:list$"))
     app.add_handler(CallbackQueryHandler(tr_decide, pattern=r"^trd:"))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
+    app.add_error_handler(on_error)
     return app
 
 async def main():

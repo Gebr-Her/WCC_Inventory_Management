@@ -10,12 +10,17 @@
   4. የሚኒ አፕ initData ጊዜ ገደብ (24 ሰዓት)
   5. «ያለቀ» ማለት ቀድሞ ክምችት የነበረው አሁን 0 የሆነ ብቻ
 
+በ2.2 የተጨመሩ:
+  6. ብልህ ፍለጋ (የፊደል ቤተሰብ ማመሳሰያ + ተለዋጭ ስሞች /alias)
+  7. ሰው ኃይል አስተዳደር (HR): ፕሮጀክት → ስቶር + ሰራተኞች + ዕለታዊ ክትትል
+
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
 """
-import os, io, json, hmac, time, hashlib, logging, asyncio, urllib.parse
+import os, io, re, json, hmac, time, hashlib, logging, asyncio, urllib.parse
 from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
+from decimal import Decimal
 
 import psycopg2
 import psycopg2.extras
@@ -184,12 +189,19 @@ CREATE TABLE IF NOT EXISTS report_subs (
     last_sent DATE,
     PRIMARY KEY (user_id, store_id)
 );
+CREATE TABLE IF NOT EXISTS product_aliases (
+    id         SERIAL PRIMARY KEY,
+    product_id INT REFERENCES products(id) ON DELETE CASCADE,
+    alias      TEXT NOT NULL,
+    UNIQUE (product_id, alias)
+);
 """
 
 def init_db():
     with db() as c:
         cur = c.cursor()
         cur.execute(SCHEMA)
+        cur.execute(HR_SCHEMA)        # ሰው ኃይል (HR) ሰንጠረዦች
         # ቀድሞ በ INT የተፈጠረ ከሆነ ወደ TEXT ይቀየራል (ለምሳሌ 1.1.1 ያለ ቁጥር ለመቀበል)
         cur.execute("ALTER TABLE products ALTER COLUMN item_no TYPE TEXT USING item_no::TEXT")
         # ቀድሞ የተፈጠሩ ስቶሮች ሁሉንም ዕቃዎች እንዲያዩ (አንድ ጊዜ ይስተካከላል፣ ደጋግሞ ቢሰራም ጉዳት የለውም)
@@ -316,6 +328,8 @@ def store_report(store_id):
         cur.execute("""
             SELECT p.id, p.name, p.unit, p.cost, p.price, p.item_no, p.category,
                    su.name AS supplier, su.phone AS supplier_phone,
+                   COALESCE((SELECT string_agg(a.alias, ' ')
+                             FROM product_aliases a WHERE a.product_id=p.id),'') AS aliases,
                    COALESCE(sp.reorder_level,0) AS reorder_level,
                    COALESCE(SUM(CASE WHEN m.kind='opening' THEN m.qty END),0) AS opening,
                    COALESCE(SUM(CASE WHEN m.kind IN ('in','transfer_in') THEN m.qty END),0) AS qin,
@@ -580,20 +594,56 @@ def update_product(uid, product_id, unit, category, supplier_id, cost, price):
         audit(cur, uid, "product_edit", None,
               f"{r['name']}: {unit}, {category or '—'}, ኮስት {cost:g}, ዋጋ {price:g}")
 
-def search_products(store_id, text="", limit=30):
+# የፊደል ቤተሰብ ማመሳሰያ: ሴ፣ ሲ፣ ሰ፣ ሱ፣ ሳ፣ ሼ፣ ስ፣ ሶ ሁሉም እንደ «ሰ» ይታያሉ
+# ስለዚህ «ሴመንት» ብለው ሲጽፉ «ሲሚንቶ» ይመጣል። ሐ/ኀ=ሀ፣ ሠ=ሰ፣ ዐ=አ፣ ፀ=ጸ ተመሳሳይ ናቸው።
+_HOMOPHONES = {"ሐ": "ሀ", "ኀ": "ሀ", "ሠ": "ሰ", "ዐ": "አ", "ፀ": "ጸ"}
+
+def norm_text(s):
+    """ጽሑፍን ለማመሳሰል ያዘጋጃል: ትንሽ ፊደል፣ የፊደል ቤተሰብ ወደ መሠረታዊ ፊደል፣ ምልክት ማስወገድ"""
+    out = []
+    for ch in str(s or "").lower():
+        o = ord(ch)
+        if 0x1200 <= o <= 0x137F:                    # የኢትዮጵያ ፊደል (ፊደላት በ8 ቤተሰብ የተደረደሩ ናቸው)
+            ch = chr(0x1200 + ((o - 0x1200) // 8) * 8)
+            ch = _HOMOPHONES.get(ch, ch)
+            out.append(ch)
+        elif ch.isalnum() or ch in " .":
+            out.append(ch)
+        else:
+            out.append(" ")
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+def search_products(store_id, text="", limit=60):
+    """በስም፣ በ Item No፣ በምድብ እና በተለዋጭ ስሞች (aliases) ይፈልጋል።
+    ብዙ ቃል ከጻፉ ሁሉም ቃላት መገኘት አለባቸው። ውጤቱ ከመጀመሪያው ፊደል የሚስማማው ቀድሞ ይመጣል።"""
     with db() as c:
         cur = c.cursor()
-        cur.execute("""SELECT p.id, p.name, p.unit,
+        cur.execute("""SELECT p.id, p.name, p.unit, p.item_no, p.category,
                    COALESCE((SELECT SUM(CASE WHEN m.kind IN ('opening','in','transfer_in')
                                              THEN m.qty ELSE -m.qty END)
                              FROM movements m
-                             WHERE m.store_id=%s AND m.product_id=p.id),0) AS bal
+                             WHERE m.store_id=%s AND m.product_id=p.id),0) AS bal,
+                   COALESCE((SELECT string_agg(a.alias, ' ')
+                             FROM product_aliases a WHERE a.product_id=p.id),'') AS aliases
                    FROM products p
                    JOIN store_products sp ON sp.product_id=p.id AND sp.store_id=%s
-                   WHERE p.active AND p.name ILIKE %s
-                   ORDER BY p.name LIMIT %s""",
-                    (store_id, store_id, f"%{text}%", limit))
-        return cur.fetchall()
+                   WHERE p.active
+                   ORDER BY p.name""", (store_id, store_id))
+        rows = cur.fetchall()
+    q = norm_text(text)
+    if not q:
+        return rows[:limit]
+    tokens = q.split()
+    scored = []
+    for r in rows:
+        name_n = norm_text(r["name"])
+        hay = " ".join([name_n, norm_text(r["item_no"]), norm_text(r["category"]),
+                        norm_text(r["aliases"])])
+        if all(t in hay for t in tokens):
+            score = 0 if name_n.startswith(q) else (1 if q in name_n else 2)
+            scored.append((score, r["name"], r))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    return [x[2] for x in scored[:limit]]
 
 # ============================== ዝውውር (ቋት -> ብራንች) ==============================
 def request_transfer(uid, to_store, product_id, qty, note=None):
@@ -1058,15 +1108,46 @@ async def mv_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def mv_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     sid = ctx.user_data["store_id"]
-    found = search_products(sid, text, 12)
+    found = search_products(sid, text, 60)
     if not found:
         await update.message.reply_text("ምንም ዕቃ አልተገኘም። ሌላ ስም ይሞክሩ:")
         return ST_SEARCH
     btns = [[InlineKeyboardButton(f"{p['name']}  (ቀሪ {fmt(p['bal'])})",
                                   callback_data=f"mvp:{p['id']}")] for p in found]
     btns.append(BACK)
-    await update.message.reply_text("ዕቃውን ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
+    more = "\n(ተጨማሪ ለማጥበብ ቃል ጨምረው ይጻፉ)" if len(found) >= 60 else ""
+    await update.message.reply_text(f"🔎 {len(found)} ዕቃዎች ተገኝተዋል — ወደ ታች ያሸብልሉ ⬇️{more}",
+                                    reply_markup=InlineKeyboardMarkup(btns))
     return ST_PICK_PRODUCT
+
+# አጠቃቀም:  /alias ሲሚንቶ = cement, ሴመንት, dangote   (ለአስተዳዳሪ ብቻ)
+async def cmd_alias(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        await update.message.reply_text("❌ ለአስተዳዳሪ ብቻ")
+        return
+    raw = update.message.text.partition(" ")[2]
+    if "=" not in raw:
+        await update.message.reply_text("አጠቃቀም:\n/alias ሲሚንቶ = cement, ሴመንት")
+        return
+    left, _, right = raw.partition("=")
+    aliases = [a.strip() for a in right.split(",") if a.strip()]
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT id, name FROM products WHERE active AND name ILIKE %s ORDER BY name LIMIT 6",
+                    (f"%{left.strip()}%",))
+        found = cur.fetchall()
+        if len(found) != 1:
+            names = "\n".join("• " + f["name"] for f in found) or "ምንም አልተገኘም"
+            await update.message.reply_text(
+                f"አንድ ዕቃ ብቻ መለየት አልተቻለም፤ ስሙን ይበልጥ ያሳጥሩ/ያብራሩ:\n{names}")
+            return
+        p = found[0]
+        for a in aliases:
+            cur.execute("""INSERT INTO product_aliases (product_id, alias)
+                           VALUES (%s,%s) ON CONFLICT DO NOTHING""", (p["id"], a))
+        audit(cur, uid, "product_edit", None, f"{p['name']}: ተለዋጭ ስሞች + {', '.join(aliases)}")
+    await update.message.reply_text(f"✅ «{p['name']}» ላይ ተጨምሯል: {', '.join(aliases)}")
 
 async def mv_product(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1728,6 +1809,323 @@ async def _do_import(update, ctx, uid, hub):
         msg += "\n⚠️ እንቅስቃሴዎች ከዚህ በፊት ስለገቡ አልተደገሙም።"
     await update.message.reply_text(msg, reply_markup=main_menu(uid))
 
+# ============================== ሰው ኃይል አስተዳደር (HR) ==============================
+# ፕሮጀክት → (ስቶር + ሰራተኞች) → ዕለታዊ ክትትል → ማጠቃለያ
+# ፕሮጀክቱ ከአንድ ስቶር ጋር ይያያዛል፤ በዚያ ስቶር ውስጥ ያለው ሚና (አስተዳዳሪ/ጠባቂ/ተመልካች) HR ላይም ይሰራል።
+HR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hr_projects (
+    id         SERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    store_id   INT REFERENCES stores(id) ON DELETE SET NULL,
+    active     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS hr_employees (
+    id             SERIAL PRIMARY KEY,
+    project_id     INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    full_name      TEXT NOT NULL,
+    gender         CHAR(1) NOT NULL CHECK (gender IN ('M','F')),
+    education      TEXT NOT NULL DEFAULT 'other',
+    field_of_study TEXT,
+    job_position   TEXT,
+    phone          TEXT,
+    hired_on       DATE,
+    active         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS hr_attendance (
+    id          SERIAL PRIMARY KEY,
+    employee_id INT NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
+    day         DATE NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('present','absent','late','leave')),
+    note        TEXT,
+    marked_by   BIGINT,
+    UNIQUE (employee_id, day)
+);
+CREATE INDEX IF NOT EXISTS hr_emp_project_idx ON hr_employees(project_id) WHERE active;
+CREATE INDEX IF NOT EXISTS hr_att_day_idx ON hr_attendance(day);
+"""
+
+class HRError(BizError):
+    pass
+
+
+EDU_LEVELS = ("phd", "masters", "degree", "diploma", "tvet", "highschool", "other")
+ATT_STATUS = ("present", "absent", "late", "leave")
+
+
+def _today():
+    return local_now().date()   # የኢትዮጵያ ሰዓት
+
+
+def _val(v):
+    if hasattr(v, "isoformat"):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return int(v) if v == v.to_integral_value() else float(v)
+    return v
+
+
+def _clean(row):
+    return {k: _val(v) for k, v in dict(row).items()}
+
+
+def _day(s):
+    try:
+        return date.fromisoformat(str(s)).isoformat()
+    except Exception:
+        return _today().isoformat()
+
+
+def _month_start(s):
+    s = str(s or "")
+    if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", s):
+        return s + "-01"
+    return _today().replace(day=1).isoformat()
+
+
+def _int(v, what="መታወቂያ"):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise HRError(f"ልክ ያልሆነ {what}")
+
+
+def _project_role(uid, project_id):
+    """'admin' | 'manager' | 'keeper' | 'viewer' | None"""
+    if is_admin(uid):
+        return "admin"
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT store_id FROM hr_projects WHERE id=%s AND active", (project_id,))
+        r = cur.fetchone()
+    if not r or not r["store_id"]:
+        return None
+    return role_in(uid, r["store_id"])
+
+
+def _need(uid, project_id, allowed):
+    role = _project_role(uid, _int(project_id, "ፕሮጀክት"))
+    if role not in allowed:
+        raise HRError("ይህን ለማድረግ ፈቃድ የለዎትም")
+    return role
+
+
+ALL_ROLES = ("admin", "manager", "keeper", "viewer")
+WRITE_ROLES = ("admin", "manager", "keeper")
+EDIT_ROLES = ("admin", "manager")
+
+
+# ---------------- ፕሮጀክቶች ----------------
+def hr_projects(uid, b):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT p.id, p.name, p.store_id, s.name AS store_name,
+                   COUNT(e.id) AS total,
+                   COUNT(e.id) FILTER (WHERE e.gender='M') AS male,
+                   COUNT(e.id) FILTER (WHERE e.gender='F') AS female
+                   FROM hr_projects p
+                   LEFT JOIN stores s ON s.id = p.store_id
+                   LEFT JOIN hr_employees e ON e.project_id = p.id AND e.active
+                   WHERE p.active
+                   GROUP BY p.id, s.name
+                   ORDER BY p.name""")
+        rows = [_clean(r) for r in cur.fetchall()]
+    out = []
+    for r in rows:
+        role = _project_role(uid, r["id"])
+        if role:
+            r["my_role"] = role
+            out.append(r)
+    return out
+
+
+def hr_project_save(uid, b):
+    if not is_admin(uid):
+        raise HRError("ለአስተዳዳሪ ብቻ")
+    name = (b.get("name") or "").strip()
+    if not name:
+        raise HRError("የፕሮጀክት ስም ያስፈልጋል")
+    store_id = _int(b["store_id"], "ስቶር") if b.get("store_id") else None
+    with db() as c:
+        cur = c.cursor()
+        if b.get("id"):
+            cur.execute("UPDATE hr_projects SET name=%s, store_id=%s WHERE id=%s AND active",
+                        (name, store_id, _int(b["id"])))
+        else:
+            cur.execute("INSERT INTO hr_projects (name, store_id) VALUES (%s,%s)", (name, store_id))
+    return {"ok": True}
+
+
+def hr_project_delete(uid, b):
+    if not is_admin(uid):
+        raise HRError("ለአስተዳዳሪ ብቻ")
+    with db() as c:
+        c.cursor().execute("UPDATE hr_projects SET active=FALSE WHERE id=%s", (_int(b.get("id")),))
+    return {"ok": True}
+
+
+# ---------------- ሰራተኞች ----------------
+def hr_employees(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT id, full_name, gender, education, field_of_study,
+                   job_position AS position, phone, hired_on
+                   FROM hr_employees WHERE project_id=%s AND active
+                   ORDER BY full_name""", (pid,))
+        return [_clean(r) for r in cur.fetchall()]
+
+
+def hr_employee_save(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    name = (b.get("full_name") or "").strip()
+    if not name:
+        raise HRError("ስም ያስፈልጋል")
+    if b.get("gender") not in ("M", "F"):
+        raise HRError("ጾታ ይምረጡ")
+    edu = b.get("education") if b.get("education") in EDU_LEVELS else "other"
+    hired = b.get("hired_on") or None
+    if hired:
+        try:
+            date.fromisoformat(str(hired))
+        except ValueError:
+            raise HRError("ልክ ያልሆነ የቅጥር ቀን")
+    vals = (name, b["gender"], edu,
+            (b.get("field_of_study") or "").strip() or None,
+            (b.get("position") or "").strip() or None,
+            (b.get("phone") or "").strip() or None,
+            hired)
+    with db() as c:
+        cur = c.cursor()
+        if b.get("id"):
+            cur.execute("""UPDATE hr_employees SET full_name=%s, gender=%s, education=%s,
+                       field_of_study=%s, job_position=%s, phone=%s, hired_on=%s
+                       WHERE id=%s AND project_id=%s AND active""",
+                        vals + (_int(b["id"]), pid))
+        else:
+            cur.execute("""INSERT INTO hr_employees
+                       (full_name, gender, education, field_of_study, job_position, phone, hired_on, project_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
+    return {"ok": True}
+
+
+def hr_employee_delete(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("UPDATE hr_employees SET active=FALSE WHERE id=%s AND project_id=%s",
+                           (_int(b.get("id")), pid))
+    return {"ok": True}
+
+
+# ---------------- ዕለታዊ ክትትል ----------------
+def hr_att_day(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT e.id, e.full_name, e.gender, e.job_position AS position,
+                   a.status, a.note
+                   FROM hr_employees e
+                   LEFT JOIN hr_attendance a ON a.employee_id=e.id AND a.day=%s
+                   WHERE e.project_id=%s AND e.active
+                   ORDER BY e.full_name""", (_day(b.get("day")), pid))
+        return [_clean(r) for r in cur.fetchall()]
+
+
+def hr_att_mark(uid, b):
+    eid = _int(b.get("employee_id"), "ሰራተኛ")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT project_id FROM hr_employees WHERE id=%s AND active", (eid,))
+        e = cur.fetchone()
+    if not e:
+        raise HRError("ሰራተኛው አልተገኘም")
+    _need(uid, e["project_id"], WRITE_ROLES)
+    day, status = _day(b.get("day")), b.get("status")
+    if status != "clear" and status not in ATT_STATUS:
+        raise HRError("ልክ ያልሆነ ሁኔታ")
+    with db() as c:
+        cur = c.cursor()
+        if status == "clear":
+            cur.execute("DELETE FROM hr_attendance WHERE employee_id=%s AND day=%s", (eid, day))
+        else:
+            cur.execute("""INSERT INTO hr_attendance (employee_id, day, status, note, marked_by)
+                       VALUES (%s,%s,%s,%s,%s)
+                       ON CONFLICT (employee_id, day) DO UPDATE
+                       SET status=EXCLUDED.status, note=EXCLUDED.note, marked_by=EXCLUDED.marked_by""",
+                        (eid, day, status, b.get("note") or None, uid))
+    return {"ok": True}
+
+
+def hr_att_all(uid, b):
+    """ገና ያልተመዘገቡትን ሁሉ «ተገኝቷል» ያደርጋል"""
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, WRITE_ROLES)
+    with db() as c:
+        c.cursor().execute("""INSERT INTO hr_attendance (employee_id, day, status, marked_by)
+                   SELECT e.id, %s, 'present', %s FROM hr_employees e
+                   WHERE e.project_id=%s AND e.active
+                   ON CONFLICT (employee_id, day) DO NOTHING""", (_day(b.get("day")), uid, pid))
+    return {"ok": True}
+
+
+# ---------------- ማጠቃለያ ----------------
+def hr_summary(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    m0 = _month_start(b.get("month"))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE gender='M') AS male,
+                   COUNT(*) FILTER (WHERE gender='F') AS female
+                   FROM hr_employees WHERE project_id=%s AND active""", (pid,))
+        tot = _clean(cur.fetchone())
+        cur.execute("""SELECT education,
+                   COUNT(*) FILTER (WHERE gender='M') AS male,
+                   COUNT(*) FILTER (WHERE gender='F') AS female
+                   FROM hr_employees WHERE project_id=%s AND active
+                   GROUP BY education ORDER BY COUNT(*) DESC""", (pid,))
+        edu = [_clean(r) for r in cur.fetchall()]
+        cur.execute("""SELECT COALESCE(NULLIF(TRIM(job_position),''),'—') AS position,
+                   COUNT(*) FILTER (WHERE gender='M') AS male,
+                   COUNT(*) FILTER (WHERE gender='F') AS female
+                   FROM hr_employees WHERE project_id=%s AND active
+                   GROUP BY 1 ORDER BY COUNT(*) DESC, 1""", (pid,))
+        pos = [_clean(r) for r in cur.fetchall()]
+        cur.execute("""SELECT e.id, e.full_name, e.job_position AS position,
+                   COUNT(a.id) FILTER (WHERE a.status='present') AS present,
+                   COUNT(a.id) FILTER (WHERE a.status='late')    AS late,
+                   COUNT(a.id) FILTER (WHERE a.status='absent')  AS absent,
+                   COUNT(a.id) FILTER (WHERE a.status='leave')   AS "leave"
+                   FROM hr_employees e
+                   LEFT JOIN hr_attendance a ON a.employee_id=e.id
+                        AND a.day >= %s::date AND a.day < (%s::date + interval '1 month')
+                   WHERE e.project_id=%s AND e.active
+                   GROUP BY e.id ORDER BY e.full_name""", (m0, m0, pid))
+        att = [_clean(r) for r in cur.fetchall()]
+    return {**tot, "education": edu, "positions": pos, "attendance": att, "month": m0[:7]}
+
+
+# ---------------- አንድ መግቢያ ----------------
+HR_ACTIONS = {
+    "projects": hr_projects, "project_save": hr_project_save, "project_delete": hr_project_delete,
+    "employees": hr_employees, "employee_save": hr_employee_save, "employee_delete": hr_employee_delete,
+    "att_day": hr_att_day, "att_mark": hr_att_mark, "att_all": hr_att_all,
+    "summary": hr_summary,
+}
+
+
+def hr_dispatch(uid, action, body):
+    fn = HR_ACTIONS.get(action)
+    if not fn:
+        raise HRError("ያልታወቀ ድርጊት")
+    return fn(uid, body or {})
+
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
     """የቴሌግራም WebApp initData ፊርማ ማረጋገጥ። ትክክል ከሆነ user dict ይመልሳል።"""
@@ -1912,6 +2310,15 @@ async def api_decide(request):
     asyncio.create_task(notify_transfer_decision(request.app["bot"], t, ok))
     return web.json_response({"ok": True})
 
+@api
+async def api_hr(request):
+    uid = auth(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return web.json_response(jsonable(hr_dispatch(uid, request.match_info["action"], body)))
+
 async def serve_app(request):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
     return web.FileResponse(path)
@@ -1969,6 +2376,7 @@ def build_bot():
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("menu", cmd_menu))
     app.add_handler(CommandHandler("myid", cmd_myid))
+    app.add_handler(CommandHandler("alias", cmd_alias))
     app.add_handler(CallbackQueryHandler(cb_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(adm_menu, pattern=r"^adm:menu$"))
     app.add_handler(CallbackQueryHandler(adm_import, pattern=r"^adm:import$"))
@@ -2020,6 +2428,7 @@ async def main():
         web.post("/api/transfer", api_request_transfer),
         web.get("/api/pending", api_pending),
         web.post("/api/decide", api_decide),
+        web.post("/api/hr/{action}", api_hr),
     ])
     runner = web.AppRunner(web_app)
     await runner.setup()

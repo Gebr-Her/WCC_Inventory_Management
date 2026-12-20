@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS products (
     unit       TEXT DEFAULT 'ቁጥር',
     cost       NUMERIC(14,2) DEFAULT 0,   -- Cost Per Unit
     price      NUMERIC(14,2) DEFAULT 0,   -- Price Per Unit
-    item_no    INT,
+    item_no    TEXT,
     category   TEXT,
     active     BOOLEAN DEFAULT TRUE
 );
@@ -190,6 +190,8 @@ def init_db():
     with db() as c:
         cur = c.cursor()
         cur.execute(SCHEMA)
+        # ቀድሞ በ INT የተፈጠረ ከሆነ ወደ TEXT ይቀየራል (ለምሳሌ 1.1.1 ያለ ቁጥር ለመቀበል)
+        cur.execute("ALTER TABLE products ALTER COLUMN item_no TYPE TEXT USING item_no::TEXT")
         # ቀድሞ የተፈጠሩ ስቶሮች ሁሉንም ዕቃዎች እንዲያዩ (አንድ ጊዜ ይስተካከላል፣ ደጋግሞ ቢሰራም ጉዳት የለውም)
         cur.execute("""INSERT INTO store_products (store_id, product_id)
                        SELECT s.id, p.id FROM stores s CROSS JOIN products p
@@ -545,7 +547,7 @@ def add_product(uid, name, unit, cost, price, category=None, supplier_id=None):
         cur = c.cursor()
         cur.execute("""INSERT INTO products (name, unit, cost, price, category, supplier_id, item_no)
                        VALUES (%s,%s,%s,%s,%s,%s,
-                       (SELECT COALESCE(MAX(item_no),0)+1 FROM products))
+                       (SELECT (COALESCE(MAX(id),0)+1)::TEXT FROM products))
                        ON CONFLICT (name) DO NOTHING RETURNING id""",
                     (name, unit, cost, price, category, supplier_id))
         r = cur.fetchone()
@@ -1682,6 +1684,9 @@ async def _do_import(update, ctx, uid, hub):
                 cost = r[1] or 0
                 price = r[2] or 0
                 item_no = r[3] if len(r) > 3 else None
+                if isinstance(item_no, float) and item_no.is_integer():
+                    item_no = int(item_no)
+                item_no = str(item_no).strip() if item_no not in (None, "") else None
                 rl = r[4] if len(r) > 4 and r[4] else 0
                 cur.execute("""INSERT INTO products (name, cost, price, item_no)
                                VALUES (%s,%s,%s,%s) ON CONFLICT (name) DO NOTHING RETURNING id""",

@@ -43,7 +43,7 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "")
 SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
 PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
-BRAND        = "ስቶር ማኔጀር"
+BRAND        = "ፕሮጀክት ማኔጀር"
 
 ADDIS_OFFSET = timedelta(hours=3)     # የኢትዮጵያ ሰዓት = UTC+3
 REPORT_HOUR  = 8                      # ሪፖርት የሚላክበት ሰዓት (ጠዋት 8:00)

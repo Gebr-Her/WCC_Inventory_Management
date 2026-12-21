@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.1 - የተስተካከለ)
+ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.3)
 ባለ ብዙ ስቶር፣ ባለ ሚና፣ ማዕከላዊ ቋት + ብራንች ዝውውር
 
 በ2.1 የተስተካከሉ:
@@ -13,6 +13,11 @@
 በ2.2 የተጨመሩ:
   6. ብልህ ፍለጋ (የፊደል ቤተሰብ ማመሳሰያ + ተለዋጭ ስሞች /alias)
   7. ሰው ኃይል አስተዳደር (HR): ፕሮጀክት → ስቶር + ሰራተኞች + ዕለታዊ ክትትል
+
+በ2.3 የተጨመሩ:
+  8. ሰራተኛ ላይ ደሞዝ እና አበል (አሎዋንስ) - ለአስተዳዳሪ/ሥራ አስኪያጅ ብቻ ይታያል
+  9. ማሽነሪ ክፍል (በፕሮጀክት ስር): ስም፣ ዓይነት፣ ሰሌዳ፣ ሁኔታ፣ ኦፕሬተር
+ 10. ኤክሴል ሪፖርት ላይ «HR» እና «Machinery» ሉሆች ተጨመሩ
 
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
@@ -32,9 +37,9 @@ from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           ConversationHandler)
 
 # ============================== ማዋቀሪያ ==============================
-# ⚠️ ቶክኑን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
-BOT_TOKEN    = os.environ.get("BOT_TOKEN", "8820039234:AAFxThRcPhjtT8Dyv5P8WE7ZvuLjFmVm9TY")
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://neondb_owner:npg_lu2KWxM6zvkT@ep-purple-violet-bnhm2msm-pooler.c-10.us")
+# ⚠️ ቶክኑንና የዳታቤዝ የይለፍ ቃሉን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
+BOT_TOKEN    = os.environ.get("BOT_TOKEN", "")
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
 PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
@@ -73,6 +78,12 @@ ACTION_LABEL = {
     "supplier_add": "አቅራቢ ጨመረ", "report_sub": "የሪፖርት ምዝገባ ቀየረ",
 }
 FREQ_LABEL = {"daily": "በየቀኑ", "weekly": "በየሳምንቱ (በየ7 ቀኑ)", "off": "አልፈልግም"}
+
+# ለኤክሴል ሪፖርት የሚሆኑ የአማርኛ ስሞች
+EDU_LABEL = {"phd": "ዶክትሬት (PhD)", "masters": "ማስተርስ", "degree": "ዲግሪ",
+             "diploma": "ዲፕሎማ", "tvet": "ሌቭል (TVET)",
+             "highschool": "12ኛ ክፍልና በታች", "other": "ሌላ"}
+MACH_LABEL = {"working": "እየሰራ", "idle": "ቆሟል", "repair": "ጥገና ላይ"}
 
 def utc_now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -201,7 +212,7 @@ def init_db():
     with db() as c:
         cur = c.cursor()
         cur.execute(SCHEMA)
-        cur.execute(HR_SCHEMA)        # ሰው ኃይል (HR) ሰንጠረዦች
+        cur.execute(HR_SCHEMA)        # ሰው ኃይል (HR) + ማሽነሪ ሰንጠረዦች
         # ቀድሞ በ INT የተፈጠረ ከሆነ ወደ TEXT ይቀየራል (ለምሳሌ 1.1.1 ያለ ቁጥር ለመቀበል)
         cur.execute("ALTER TABLE products ALTER COLUMN item_no TYPE TEXT USING item_no::TEXT")
         # ቀድሞ የተፈጠሩ ስቶሮች ሁሉንም ዕቃዎች እንዲያዩ (አንድ ጊዜ ይስተካከላል፣ ደጋግሞ ቢሰራም ጉዳት የለውም)
@@ -816,43 +827,107 @@ def set_report_sub(uid, store_id, freq):
                         (uid, store_id, freq, local_now().date()))
         audit(cur, uid, "report_sub", store_id, FREQ_LABEL[freq])
 
-def build_xlsx(store_id, sname, move_days=30):
-    """ሶስት ሉህ: Inventory፣ Re-order (ከአቅራቢ ስልክ ጋር)፣ Movements"""
-    from openpyxl import Workbook
+def _xl_fill(ws, header, data, widths):
     from openpyxl.styles import Font, PatternFill
+    ws.append(header)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="2A7DE1")
+    for d in data:
+        ws.append(d)
+    ws.freeze_panes = "A2"
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[chr(64 + i)].width = w
+
+def _add_project_sheets(wb, project_id, uid):
+    """«HR» እና «Machinery» ሉሆችን ወደ ኤክሴል ይጨምራል።
+    ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለስቶር አስተዳዳሪ ብቻ ነው።"""
+    from openpyxl.styles import Font
+    role = _project_role(uid, project_id)
+    if role is None:
+        return
+    see_pay = role in EDIT_ROLES
+    m0 = _month_start(None)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT e.full_name, e.gender, e.education, e.field_of_study,
+                   e.job_position, e.phone, e.hired_on, e.salary, e.allowance,
+                   COUNT(a.id) FILTER (WHERE a.status='present') AS present,
+                   COUNT(a.id) FILTER (WHERE a.status='late')    AS late,
+                   COUNT(a.id) FILTER (WHERE a.status='absent')  AS absent,
+                   COUNT(a.id) FILTER (WHERE a.status='leave')   AS "leave"
+                   FROM hr_employees e
+                   LEFT JOIN hr_attendance a ON a.employee_id=e.id
+                        AND a.day >= %s::date AND a.day < (%s::date + interval '1 month')
+                   WHERE e.project_id=%s AND e.active
+                   GROUP BY e.id ORDER BY e.full_name""", (m0, m0, project_id))
+        emps = cur.fetchall()
+        cur.execute("""SELECT name, kind, plate_no, status, operator, note
+                   FROM hr_machinery WHERE project_id=%s AND active ORDER BY name""",
+                    (project_id,))
+        machines = cur.fetchall()
+
+    header = ["No", "Full name", "Gender", "Education", "Field of study",
+              "Position", "Phone", "Hired on"]
+    widths = [5, 28, 9, 18, 22, 20, 15, 12]
+    if see_pay:
+        header += ["Salary", "Allowance", "Total"]
+        widths += [12, 12, 12]
+    header += [f"Present {m0[:7]}", "Late", "Absent", "Leave"]
+    widths += [14, 8, 8, 8]
+    data, tot_s, tot_a = [], 0.0, 0.0
+    for i, e in enumerate(emps, 1):
+        row = [i, e["full_name"], "ወንድ" if e["gender"] == "M" else "ሴት",
+               EDU_LABEL.get(e["education"], e["education"] or ""),
+               e["field_of_study"] or "", e["job_position"] or "", e["phone"] or "",
+               e["hired_on"].isoformat() if e["hired_on"] else ""]
+        if see_pay:
+            s, a = float(e["salary"] or 0), float(e["allowance"] or 0)
+            tot_s += s
+            tot_a += a
+            row += [s, a, s + a]
+        row += [e["present"], e["late"], e["absent"], e["leave"]]
+        data.append(row)
+    ws = wb.create_sheet("HR")
+    _xl_fill(ws, header, data, widths)
+    if see_pay and emps:
+        ws.append(["", "TOTAL"] + [""] * 6 + [tot_s, tot_a, tot_s + tot_a])
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True)
+
+    ws2 = wb.create_sheet("Machinery")
+    _xl_fill(ws2, ["No", "Machine", "Type", "Plate / ID", "Status", "Operator", "Note"],
+             [[i, m["name"], m["kind"] or "", m["plate_no"] or "",
+               MACH_LABEL.get(m["status"], m["status"]), m["operator"] or "",
+               m["note"] or ""] for i, m in enumerate(machines, 1)],
+             [5, 26, 18, 16, 12, 20, 30])
+
+def build_xlsx(store_id, sname, move_days=30, uid=None, project_id=None):
+    """ሉሆች: Inventory፣ Re-order (ከአቅራቢ ስልክ ጋር)፣ Movements
+    + ስቶሩ ከፕሮጀክት ጋር ከተያያዘ: HR እና Machinery (uid ሲሰጥ፣ እንደ ሚናው)"""
+    from openpyxl import Workbook
     wb = Workbook()
     rows = store_report(store_id)
 
-    def fill(ws, header, data, widths):
-        ws.append(header)
-        for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF")
-            cell.fill = PatternFill("solid", fgColor="2A7DE1")
-        for d in data:
-            ws.append(d)
-        ws.freeze_panes = "A2"
-        for i, w in enumerate(widths, 1):
-            ws.column_dimensions[chr(64 + i)].width = w
-
     ws = wb.active
     ws.title = "Inventory"
-    fill(ws, ["Item No", "Product name", "Category", "Supplier", "Unit",
-              "Opening Stock", "In", "Out", "Stock Balance", "Cost", "Price",
-              "Stock value", "Stock cost", "Re-Order Level", "Re-Order Require"],
-         [[r["item_no"], r["name"], r["category"] or "", r["supplier"] or "", r["unit"],
-           float(r["opening"]), float(r["qin"]), float(r["qout"]), float(r["balance"]),
-           float(r["cost"]), float(r["price"]), float(r["stock_value"]),
-           float(r["stock_cost"]), float(r["reorder_level"]),
-           "YES" if r["reorder"] else "NO"] for r in rows],
-         [9, 30, 16, 20, 9, 13, 10, 10, 14, 10, 10, 13, 13, 14, 16])
+    _xl_fill(ws, ["Item No", "Product name", "Category", "Supplier", "Unit",
+                  "Opening Stock", "In", "Out", "Stock Balance", "Cost", "Price",
+                  "Stock value", "Stock cost", "Re-Order Level", "Re-Order Require"],
+             [[r["item_no"], r["name"], r["category"] or "", r["supplier"] or "", r["unit"],
+               float(r["opening"]), float(r["qin"]), float(r["qout"]), float(r["balance"]),
+               float(r["cost"]), float(r["price"]), float(r["stock_value"]),
+               float(r["stock_cost"]), float(r["reorder_level"]),
+               "YES" if r["reorder"] else "NO"] for r in rows],
+             [9, 30, 16, 20, 9, 13, 10, 10, 14, 10, 10, 13, 13, 14, 16])
 
     ws2 = wb.create_sheet("Re-order")
-    fill(ws2, ["Product name", "Category", "Balance", "Re-Order Level", "Unit",
-               "Supplier", "Supplier phone"],
-         [[r["name"], r["category"] or "", float(r["balance"]), float(r["reorder_level"]),
-           r["unit"], r["supplier"] or "", r["supplier_phone"] or ""]
-          for r in rows if r["reorder"] or (r["balance"] == 0 and r["reorder_level"] > 0)],
-         [30, 16, 12, 14, 9, 20, 16])
+    _xl_fill(ws2, ["Product name", "Category", "Balance", "Re-Order Level", "Unit",
+                   "Supplier", "Supplier phone"],
+             [[r["name"], r["category"] or "", float(r["balance"]), float(r["reorder_level"]),
+               r["unit"], r["supplier"] or "", r["supplier_phone"] or ""]
+              for r in rows if r["reorder"] or (r["balance"] == 0 and r["reorder_level"] > 0)],
+             [30, 16, 12, 14, 9, 20, 16])
 
     since = utc_now() - timedelta(days=move_days)
     with db() as c:
@@ -865,15 +940,48 @@ def build_xlsx(store_id, sname, move_days=30):
                        ORDER BY m.id DESC""", (store_id, since))
         mv = cur.fetchall()
     ws3 = wb.create_sheet("Movements")
-    fill(ws3, ["Date/Time", "Product", "Type", "Qty", "By", "Note"],
-         [[local_ts(m["created_at"]), m["product"], KIND_LABEL.get(m["kind"], m["kind"]),
-           float(m["qty"]), m["by_name"] or "", m["note"] or ""] for m in mv],
-         [16, 30, 14, 10, 20, 30])
+    _xl_fill(ws3, ["Date/Time", "Product", "Type", "Qty", "By", "Note"],
+             [[local_ts(m["created_at"]), m["product"], KIND_LABEL.get(m["kind"], m["kind"]),
+               float(m["qty"]), m["by_name"] or "", m["note"] or ""] for m in mv],
+             [16, 30, 14, 10, 20, 30])
+
+    if uid is not None:
+        pid = project_id
+        if not pid:
+            with db() as c:
+                cur = c.cursor()
+                cur.execute("""SELECT id FROM hr_projects WHERE store_id=%s AND active
+                               ORDER BY id LIMIT 1""", (store_id,))
+                r = cur.fetchone()
+                pid = r["id"] if r else None
+        if pid:
+            _add_project_sheets(wb, pid, uid)
 
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
     return buf, f"inventory_{sname}_{local_now().date()}.xlsx"
+
+def build_project_xlsx(project_id, uid):
+    """የአንድ ፕሮጀክት ሙሉ ሪፖርት: ስቶር (ካለ) + HR + Machinery"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name, store_id FROM hr_projects WHERE id=%s AND active",
+                    (project_id,))
+        p = cur.fetchone()
+    if not p:
+        raise BizError("ፕሮጀክቱ አልተገኘም")
+    if p["store_id"] and can(uid, p["store_id"], ROLE_VIEWER):
+        return build_xlsx(p["store_id"], store_name(p["store_id"]),
+                          uid=uid, project_id=project_id)
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.remove(wb.active)
+    _add_project_sheets(wb, project_id, uid)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf, f"project_{p['name']}_{local_now().date()}.xlsx"
 
 def summary_text(store_id, sname, days):
     s = store_summary(store_id)
@@ -957,7 +1065,7 @@ async def notify_transfer_decision(bot, t, ok):
 async def send_report(bot, chat_id, store_id, days):
     sname = store_name(store_id)
     await bot.send_message(chat_id, summary_text(store_id, sname, days)[:4000])
-    buf, fname = build_xlsx(store_id, sname)
+    buf, fname = build_xlsx(store_id, sname, uid=chat_id)
     await bot.send_document(chat_id, document=buf, filename=fname,
                             caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
 
@@ -1039,12 +1147,13 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     stores = my_stores(u.id)
     if not stores and not is_admin(u.id):
         await update.message.reply_text(
-    f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!! - Water Works Corporation\n\n"
-    f"{u.first_name}፣ ምን ማድረግ ይፈልጋሉ?",
-    reply_markup=main_menu(u.id))
+            f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!! - Water Works Corporation\n\n"
+            f"{u.first_name}፣ ምን ማድረግ ይፈልጋሉ?",
+            reply_markup=main_menu(u.id))
         return
     await update.message.reply_text(
-        f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!!/ Water Works Corporation {u.first_name}!\ምን ማድረግ ይፈልጋሉ?",
+        f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!!/ Water Works Corporation {u.first_name}!\n"
+        f"ምን ማድረግ ይፈልጋሉ?",
         reply_markup=main_menu(u.id))
 
 async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1256,7 +1365,7 @@ async def rep_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sname = store_name(sid)
     back = InlineKeyboardMarkup([BACK])
     if kind == "xlsx":
-        buf, fname = build_xlsx(sid, sname)
+        buf, fname = build_xlsx(sid, sname, uid=uid)
         await ctx.bot.send_document(q.message.chat_id, document=buf, filename=fname,
                                     caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
         return
@@ -1809,9 +1918,10 @@ async def _do_import(update, ctx, uid, hub):
         msg += "\n⚠️ እንቅስቃሴዎች ከዚህ በፊት ስለገቡ አልተደገሙም።"
     await update.message.reply_text(msg, reply_markup=main_menu(uid))
 
-# ============================== ሰው ኃይል አስተዳደር (HR) ==============================
-# ፕሮጀክት → (ስቶር + ሰራተኞች) → ዕለታዊ ክትትል → ማጠቃለያ
-# ፕሮጀክቱ ከአንድ ስቶር ጋር ይያያዛል፤ በዚያ ስቶር ውስጥ ያለው ሚና (አስተዳዳሪ/ጠባቂ/ተመልካች) HR ላይም ይሰራል።
+# ============================== ሰው ኃይል አስተዳደር (HR) + ማሽነሪ ==============================
+# ፕሮጀክት → (ስቶር + ሰራተኞች + ማሽነሪ) → ዕለታዊ ክትትል → ማጠቃለያ
+# ፕሮጀክቱ ከአንድ ስቶር ጋር ይያያዛል፤ በዚያ ስቶር ውስጥ ያለው ሚና (አስተዳዳሪ/ጠባቂ/ተመልካች) HR እና ማሽነሪ ላይም ይሰራል።
+# ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለስቶር አስተዳዳሪ (manager) ብቻ ነው።
 HR_SCHEMA = """
 CREATE TABLE IF NOT EXISTS hr_projects (
     id         SERIAL PRIMARY KEY,
@@ -1833,6 +1943,8 @@ CREATE TABLE IF NOT EXISTS hr_employees (
     active         BOOLEAN NOT NULL DEFAULT TRUE,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS salary    NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS allowance NUMERIC(14,2) NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS hr_attendance (
     id          SERIAL PRIMARY KEY,
     employee_id INT NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
@@ -1844,6 +1956,19 @@ CREATE TABLE IF NOT EXISTS hr_attendance (
 );
 CREATE INDEX IF NOT EXISTS hr_emp_project_idx ON hr_employees(project_id) WHERE active;
 CREATE INDEX IF NOT EXISTS hr_att_day_idx ON hr_attendance(day);
+CREATE TABLE IF NOT EXISTS hr_machinery (
+    id         SERIAL PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    kind       TEXT,
+    plate_no   TEXT,
+    status     TEXT NOT NULL DEFAULT 'working' CHECK (status IN ('working','idle','repair')),
+    operator   TEXT,
+    note       TEXT,
+    active     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS hr_mach_project_idx ON hr_machinery(project_id) WHERE active;
 """
 
 class HRError(BizError):
@@ -1852,6 +1977,7 @@ class HRError(BizError):
 
 EDU_LEVELS = ("phd", "masters", "degree", "diploma", "tvet", "highschool", "other")
 ATT_STATUS = ("present", "absent", "late", "leave")
+MACH_STATUS = ("working", "idle", "repair")
 
 
 def _today():
@@ -1889,6 +2015,19 @@ def _int(v, what="መታወቂያ"):
         return int(v)
     except (TypeError, ValueError):
         raise HRError(f"ልክ ያልሆነ {what}")
+
+
+def _money(v, what):
+    """ደሞዝ / አበል: ባዶ ከሆነ 0፤ አሉታዊ አይፈቀድም"""
+    if v in (None, ""):
+        return 0.0
+    try:
+        x = float(str(v).replace(",", ""))
+    except ValueError:
+        raise HRError(f"ልክ ያልሆነ {what}")
+    if x < 0:
+        raise HRError(f"{what} አሉታዊ ሊሆን አይችልም")
+    return x
 
 
 def _project_role(uid, project_id):
@@ -1968,14 +2107,19 @@ def hr_project_delete(uid, b):
 # ---------------- ሰራተኞች ----------------
 def hr_employees(uid, b):
     pid = _int(b.get("project_id"), "ፕሮጀክት")
-    _need(uid, pid, ALL_ROLES)
+    role = _need(uid, pid, ALL_ROLES)
     with db() as c:
         cur = c.cursor()
         cur.execute("""SELECT id, full_name, gender, education, field_of_study,
-                   job_position AS position, phone, hired_on
+                   job_position AS position, phone, hired_on, salary, allowance
                    FROM hr_employees WHERE project_id=%s AND active
                    ORDER BY full_name""", (pid,))
-        return [_clean(r) for r in cur.fetchall()]
+        rows = [_clean(r) for r in cur.fetchall()]
+    if role not in EDIT_ROLES:          # ደሞዝና አበል ለአስተዳዳሪ ብቻ
+        for r in rows:
+            r.pop("salary", None)
+            r.pop("allowance", None)
+    return rows
 
 
 def hr_employee_save(uid, b):
@@ -1997,18 +2141,22 @@ def hr_employee_save(uid, b):
             (b.get("field_of_study") or "").strip() or None,
             (b.get("position") or "").strip() or None,
             (b.get("phone") or "").strip() or None,
-            hired)
+            hired,
+            _money(b.get("salary"), "ደሞዝ"),
+            _money(b.get("allowance"), "አበል"))
     with db() as c:
         cur = c.cursor()
         if b.get("id"):
             cur.execute("""UPDATE hr_employees SET full_name=%s, gender=%s, education=%s,
-                       field_of_study=%s, job_position=%s, phone=%s, hired_on=%s
+                       field_of_study=%s, job_position=%s, phone=%s, hired_on=%s,
+                       salary=%s, allowance=%s
                        WHERE id=%s AND project_id=%s AND active""",
                         vals + (_int(b["id"]), pid))
         else:
             cur.execute("""INSERT INTO hr_employees
-                       (full_name, gender, education, field_of_study, job_position, phone, hired_on, project_id)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
+                       (full_name, gender, education, field_of_study, job_position, phone,
+                        hired_on, salary, allowance, project_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
     return {"ok": True}
 
 
@@ -2076,7 +2224,7 @@ def hr_att_all(uid, b):
 # ---------------- ማጠቃለያ ----------------
 def hr_summary(uid, b):
     pid = _int(b.get("project_id"), "ፕሮጀክት")
-    _need(uid, pid, ALL_ROLES)
+    role = _need(uid, pid, ALL_ROLES)
     m0 = _month_start(b.get("month"))
     with db() as c:
         cur = c.cursor()
@@ -2085,6 +2233,11 @@ def hr_summary(uid, b):
                    COUNT(*) FILTER (WHERE gender='F') AS female
                    FROM hr_employees WHERE project_id=%s AND active""", (pid,))
         tot = _clean(cur.fetchone())
+        if role in EDIT_ROLES:          # ጠቅላላ ደሞዝና አበል ለአስተዳዳሪ ብቻ
+            cur.execute("""SELECT COALESCE(SUM(salary),0) AS total_salary,
+                       COALESCE(SUM(allowance),0) AS total_allowance
+                       FROM hr_employees WHERE project_id=%s AND active""", (pid,))
+            tot.update(_clean(cur.fetchone()))
         cur.execute("""SELECT education,
                    COUNT(*) FILTER (WHERE gender='M') AS male,
                    COUNT(*) FILTER (WHERE gender='F') AS female
@@ -2111,12 +2264,61 @@ def hr_summary(uid, b):
     return {**tot, "education": edu, "positions": pos, "attendance": att, "month": m0[:7]}
 
 
+# ---------------- ማሽነሪ ----------------
+def hr_machines(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT id, name, kind, plate_no, status, operator, note
+                   FROM hr_machinery WHERE project_id=%s AND active
+                   ORDER BY name""", (pid,))
+        return [_clean(r) for r in cur.fetchall()]
+
+
+def hr_machine_save(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, WRITE_ROLES)
+    name = (b.get("name") or "").strip()
+    if not name:
+        raise HRError("የማሽኑ ስም ያስፈልጋል")
+    status = b.get("status") if b.get("status") in MACH_STATUS else "working"
+    vals = (name,
+            (b.get("kind") or "").strip() or None,
+            (b.get("plate_no") or "").strip() or None,
+            status,
+            (b.get("operator") or "").strip() or None,
+            (b.get("note") or "").strip() or None)
+    with db() as c:
+        cur = c.cursor()
+        if b.get("id"):
+            cur.execute("""UPDATE hr_machinery SET name=%s, kind=%s, plate_no=%s, status=%s,
+                       operator=%s, note=%s
+                       WHERE id=%s AND project_id=%s AND active""",
+                        vals + (_int(b["id"]), pid))
+        else:
+            cur.execute("""INSERT INTO hr_machinery
+                       (name, kind, plate_no, status, operator, note, project_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
+    return {"ok": True}
+
+
+def hr_machine_delete(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("UPDATE hr_machinery SET active=FALSE WHERE id=%s AND project_id=%s",
+                           (_int(b.get("id")), pid))
+    return {"ok": True}
+
+
 # ---------------- አንድ መግቢያ ----------------
 HR_ACTIONS = {
     "projects": hr_projects, "project_save": hr_project_save, "project_delete": hr_project_delete,
     "employees": hr_employees, "employee_save": hr_employee_save, "employee_delete": hr_employee_delete,
     "att_day": hr_att_day, "att_mark": hr_att_mark, "att_all": hr_att_all,
     "summary": hr_summary,
+    "machines": hr_machines, "machine_save": hr_machine_save, "machine_delete": hr_machine_delete,
 }
 
 
@@ -2282,9 +2484,22 @@ async def api_send_xlsx(request):
     sid = int(b["store_id"])
     need_viewer(uid, sid)
     sname = store_name(sid)
-    buf, fname = build_xlsx(sid, sname)
+    buf, fname = build_xlsx(sid, sname, uid=uid)
     await request.app["bot"].send_document(uid, document=buf, filename=fname,
                                            caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+    return web.json_response({"ok": True})
+
+@api
+async def api_project_xlsx(request):
+    """የፕሮጀክት ሙሉ ሪፖርት (ስቶር + ሰው ኃይል + ማሽነሪ) ወደ ቴሌግራም ይላካል"""
+    uid = auth(request)
+    b = await request.json()
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    buf, fname = build_project_xlsx(pid, uid)
+    await request.app["bot"].send_document(
+        uid, document=buf, filename=fname,
+        caption="📑 የፕሮጀክት ሪፖርት (ስቶር + ሰው ኃይል + ማሽነሪ)")
     return web.json_response({"ok": True})
 
 @api
@@ -2425,6 +2640,7 @@ async def main():
         web.post("/api/reorder", api_reorder),
         web.post("/api/product/update", api_product_update),
         web.post("/api/send_xlsx", api_send_xlsx),
+        web.post("/api/project_xlsx", api_project_xlsx),
         web.post("/api/transfer", api_request_transfer),
         web.get("/api/pending", api_pending),
         web.post("/api/decide", api_decide),

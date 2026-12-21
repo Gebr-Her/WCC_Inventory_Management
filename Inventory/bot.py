@@ -22,6 +22,7 @@
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
 """
+import html
 import os, io, re, json, hmac, time, hashlib, logging, asyncio, urllib.parse
 from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
@@ -1132,6 +1133,7 @@ def main_menu(uid):
     rows = [
         [_btn("📝 ገቢ / ወጪ", "grp:move"), _btn("📦 ዕቃዎች", "grp:items")],
         [_btn("🔄 ከቋት", "grp:hub"), _btn("📈 ሪፖርት", "grp:report")],
+        [_btn("🆔 አይዲ", "id:show")],
     ]
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
@@ -1195,6 +1197,39 @@ async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"🆔 የእርስዎ ቴሌግራም ቁጥር: {update.effective_user.id}")
+
+# ---------- አይዲ ማየት እና ለአስተዳዳሪ መላክ ----------
+async def cb_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """«🆔 አይዲ» ሲጫን ተጠቃሚው ቴሌግራም ቁጥሩን ያያል"""
+    q = update.callback_query
+    await q.answer()
+    u = q.from_user
+    upsert_user(u)
+    kb = InlineKeyboardMarkup([[_btn("📨 አይዲዬን ለአስተዳዳሪ ላክ", "id:send")]])
+    await q.message.reply_text(
+        f"🆔 የእርስዎ አይዲ: <code>{u.id}</code>\n\n"
+        "ቁጥሩን ሲነኩት ኮፒ ይሆናል። ኃላፊነት እንዲሰጥዎት ከታች ያለውን ተጭነው ይላኩ።",
+        parse_mode="HTML", reply_markup=kb)
+
+async def cb_sendid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """የተጠቃሚውን ስምና አይዲ ለዋናው አስተዳዳሪ መላክ"""
+    q = update.callback_query
+    u = q.from_user
+    upsert_user(u)
+    uname = f"\n🔗 @{u.username}" if u.username else ""
+    try:
+        await ctx.bot.send_message(
+            SUPER_ADMIN,
+            f"📨 ኃላፊነት ለመቀበል የተላከ አይዲ\n\n👤 {html.escape(u.full_name)}{uname}\n"
+            f"🆔 <code>{u.id}</code>\n\n"
+            "ሚና ለመስጠት: /menu → ⚙️ አስተዳደር → ⚙️ የፕሮጀክት አስተዳደር → 👤 ሚና ስጥ",
+            parse_mode="HTML")
+    except Exception as e:
+        log.warning("አይዲ ለአስተዳዳሪ መላክ አልተቻለም: %s", e)
+        await q.answer("❌ አልተላከም። ቁጥሩን ኮፒ አድርገው ራስዎ ይላኩ።", show_alert=True)
+        return
+    await q.answer("✅ ተልኳል", show_alert=True)
+    await q.edit_message_reply_markup(reply_markup=None)
 
 def store_keyboard(uid, prefix, min_role=ROLE_VIEWER):
     btns = []
@@ -1817,7 +1852,7 @@ async def adm_grant_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ctx.user_data["gstore"] = int(q.data.split(":")[1])
-    await q.edit_message_text("የሰውየውን ቴሌግራም ቁጥር ይጻፉ (ሰውየው /myid ብሎ ያገኘዋል):")
+    await q.edit_message_text("የሰውየውን ቴሌግራም ቁጥር ይጻፉ (ሰውየው «🆔 አይዲ» ተጭኖ ያገኘዋል):")
     return ST_GRANT_ID
 
 async def adm_grant_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -2744,6 +2779,8 @@ def build_bot():
     app.add_handler(CommandHandler("alias", cmd_alias))
     app.add_handler(CallbackQueryHandler(cb_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(cb_group, pattern=r"^grp:"))
+    app.add_handler(CallbackQueryHandler(cb_myid, pattern=r"^id:show$"))
+    app.add_handler(CallbackQueryHandler(cb_sendid, pattern=r"^id:send$"))
     app.add_handler(CallbackQueryHandler(adm_menu, pattern=r"^adm:menu$"))
     app.add_handler(CallbackQueryHandler(adm_import, pattern=r"^adm:import$"))
     app.add_handler(CallbackQueryHandler(rep_start, pattern=r"^rep:(stock|reorder|out|xlsx|daily)$"))

@@ -84,6 +84,7 @@
   .tabs { flex-wrap: wrap; }
 .tab { flex: 1 0 16.6%; min-width: 0; padding: 4px 2px; }
 body { padding-bottom: 130px; }
+.tabs{flex-wrap:wrap}.tab{flex:1 0 16.6%;min-width:0;padding:4px 2px}body{padding-bottom:130px}
 </style>
 </head>
 <body>
@@ -870,6 +871,77 @@ function machDel(id) {
     catch (e) { tg.showAlert("❌ " + e.message); }
   });
 }
+
+// UPDATE-V3
+const FIELDS = ("Civil Engineering|Hydraulic Engineering|Water Resources Engineering|Water Supply and Sanitary Engineering|Irrigation Engineering|Construction Technology and Management|Architecture|Urban Planning|Surveying|Geomatics|Geology|Hydrogeology|Geotechnical Engineering|Road and Transport Engineering|Structural Engineering|Environmental Engineering|Mechanical Engineering|Electrical Engineering|Electromechanical Engineering|Automotive Engineering|Industrial Engineering|Chemical Engineering|Computer Science|Information Technology|Information Systems|Software Engineering|Accounting and Finance|Economics|Management|Business Administration|Marketing|Human Resource Management|Public Administration|Purchasing and Supply Management|Logistics and Supply Chain|Project Management|Law|Sociology|Statistics|Mathematics|Physics|Chemistry|Biology|Secretarial Science|Library Science|Language and Literature|Journalism and Communication|Health and Safety|Nursing|Drilling Technology|Plumbing|Welding and Metal Work|Surveying Technology|Auto Mechanics|Building Electrical Installation|Driving and Machine Operation").split("|");
+let lastSum = null;
+const _api = api;
+api = async (path, opt = {}) => {
+  const x = path.endsWith("/employee_save") ? ["per_diem", "f_diem"] : path.endsWith("/machine_save") ? ["day_rate", "m_rate"] : null;
+  if (x && $(x[1])) opt = { ...opt, body: JSON.stringify({ ...JSON.parse(opt.body), [x[0]]: $(x[1]).value || 0 }) };
+  const r = await _api(path, opt);
+  if (path.endsWith("/summary")) lastSum = r;
+  return r;
+};
+const numField = (id, label, v) => `<div class="f"><label>${label}</label><input id="${id}" type="number" inputmode="decimal" value="${esc(v)}"></div>`;
+const _emp = empForm;
+empForm = id => {
+  _emp(id);
+  const x = id ? hrCache.emps.find(e => e.id === id) : {};
+  const a = $("f_allow").closest(".f");
+  a.querySelector("label").textContent = "አለዋንስ (አንድ ጊዜ በወር፣ ብር)";
+  a.insertAdjacentHTML("beforebegin", numField("f_diem", "የቀን አበል (ብር)", x.per_diem));
+  const old = x.field_of_study || "";
+  const list = old && !FIELDS.includes(old) ? [old, ...FIELDS] : FIELDS;
+  $("f_field").outerHTML = `<select id="f_field"><option value="">— ይምረጡ —</option>${list.map(f =>
+    `<option ${f === old ? "selected" : ""}>${esc(f)}</option>`).join("")}<option value="__other">✍️ ሌላ (ይጻፉ)</option></select>`;
+  $("f_field").onchange = e => { if (e.target.value === "__other") e.target.outerHTML = '<input id="f_field" placeholder="የትምህርት ዘርፍ ይጻፉ">'; };
+};
+const _sum = hrSum;
+hrSum = async () => {
+  const html = await _sum(), s = lastSum;
+  if (!s || s.total_pay === undefined) return html;
+  return html + `<div class="hrsec">💰 የወሩ ክፍያ — ጠቅላላ ${fmt(s.total_pay)} ብር</div>` + s.attendance.map(a => `
+    <div class="row"><div><div class="nm">${esc(a.full_name)}</div>
+    <div class="sub">ደሞዝ ${fmt(a.salary)} + አበል ${fmt(a.per_diem)} × ${a.days} ቀን + አለዋንስ ${fmt(a.allowance)}</div></div>
+    <div class="bal">${fmt(a.pay)}</div></div>`).join("");
+};
+const _mf = machForm;
+machForm = id => {
+  _mf(id);
+  if (!hrCanEdit()) return;
+  const x = id ? machCache.find(e => e.id === id) : {};
+  $("m_note").closest(".f").insertAdjacentHTML("beforebegin", numField("m_rate", "የቀን ኪራይ (8 ሰዓት፣ ብር)", x.day_rate));
+};
+MACH_TABS.splice(1, 0, ["mday", "📋", "የቀን ስራ"]);
+const _rm = renderMach;
+renderMach = async el => {
+  if (!hrP || machView !== "mday") return _rm(el);
+  const r = await hr("mach_day", { project_id: hrP, day: hrDay });
+  el.innerHTML = `<div style="padding-bottom:8px"><input type="date" value="${hrDay}" onchange="hrDay=this.value||todayStr();render()"></div>`
+    + (r.map(x => `<div class="row" style="display:block"><div class="nm">🚜 ${esc(x.name)}</div>
+      <div class="sub">በወሩ ${fmt(x.month_hours / 8)} ቀን${x.cost !== undefined ? " · ኪራይ " + fmt(x.cost) + " ብር" : ""}</div>
+      <div class="st">${[[8, "present", "ሙሉ ቀን (8 ሰዓት)"], [4, "late", "ግማሽ (4 ሰዓት)"], [0, "absent", "አልሰራም"]].map(([h, c, l]) =>
+        `<div class="${x.hours === h ? "on " + c : ""}" ${hrCanMark() ? `onclick="machMark(${x.id},${h})"` : ""}>${l}</div>`).join("")}</div></div>`).join("")
+      || '<div class="empty">ማሽን አልተመዘገበም</div>');
+};
+async function machMark(id, hours) {
+  try { await hr("mach_mark", { project_id: hrP, id, hours, day: hrDay }); render(); }
+  catch (e) { tg.showAlert("❌ " + e.message); }
+}
+
+// UPDATE-ATT
+const _att = hrAtt;
+hrAtt = async () => {
+  const html = await _att();
+  if (!hrCanEdit()) return html;
+  const s = await hr("summary", { project_id: hrP, month: hrDay.slice(0, 7) });
+  const day = Object.fromEntries(hrCache.att.map(x => [x.id, x.status]));
+  return html + `<div class="hrsec">🍽 የቀን አበል (ከክትትሉ)</div>` + s.attendance.map(a => `
+    <div class="row"><div><div class="nm">${esc(a.full_name)}</div>
+    <div class="sub">በዚህ ቀን ${fmt(["present", "late"].includes(day[a.id]) ? a.per_diem : 0)} ብር · በወሩ ${a.days} ቀን × ${fmt(a.per_diem)}</div></div>
+    <div class="bal">${fmt(a.days * a.per_diem)}</div></div>`).join("");
+};
 
 init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>

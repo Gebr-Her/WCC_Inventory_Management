@@ -1133,12 +1133,12 @@ def main_menu(uid):
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                                          web_app=WebAppInfo(url=app_url + "/app"))])
+                                          web_app=WebAppInfo(url=app_url + "/app?v=3"))])
     if is_manager_anywhere(uid):
         rows.append([InlineKeyboardButton("👥 ቡድን", callback_data="team:menu"),
                      InlineKeyboardButton("🎚️ ሪ-ኦርደር ደረጃ", callback_data="rl:start")])
     if is_admin(uid):
-        rows.append([InlineKeyboardButton("⚙️ አስተዳደር", callback_data="adm:menu")])
+        rows.append([InlineKeyboardButton("⚙️ የፕሮጀክት አስተዳደር", callback_data="adm:menu")])
     return InlineKeyboardMarkup(rows)
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1629,7 +1629,7 @@ async def adm_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("❌ ለአስተዳዳሪ ብቻ")
         return
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🏪 አዲስ ስቶር", callback_data="adm:newstore"),
+        [InlineKeyboardButton("🏗 አዲስ ፕሮጀክት", callback_data="adm:newstore"),
          InlineKeyboardButton("🏭 ቋት ሰይም", callback_data="adm:newhub")],
         [InlineKeyboardButton("📦 አዲስ ዕቃ", callback_data="adm:newprod"),
          InlineKeyboardButton("👤 ሚና ስጥ", callback_data="adm:grant")],
@@ -1638,20 +1638,21 @@ async def adm_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("📥 ከኤክሴል አስገባ", callback_data="adm:import")],
         BACK,
     ])
-    await q.edit_message_text("⚙️ አስተዳደር:", reply_markup=kb)
+    await q.edit_message_text("⚙️ የፕሮጀክት አስተዳደር:", reply_markup=kb)
 
 async def adm_newstore(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ctx.user_data["is_hub"] = (q.data == "adm:newhub")
-    await q.edit_message_text("የስቶሩን ስም ይጻፉ:")
+    await q.edit_message_text("የፕሮጀክት ስም ይጻፉ:")
     return ST_NEWSTORE_NAME
 
 async def adm_newstore_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     try:
-        create_store(uid, update.message.text, ctx.user_data.get("is_hub", False))
-        await update.message.reply_text("✅ ስቶሩ ተፈጥሯል።", reply_markup=main_menu(uid))
+        sid = create_store(uid, update.message.text, ctx.user_data.get("is_hub", False))
+        hr_project_save(uid, {"name": update.message.text.strip(), "store_id": sid})
+        await update.message.reply_text("✅ ፕሮጀክቱ ከነስቶሩ ተፈጥሯል።", reply_markup=main_menu(uid))
     except BizError as e:
         await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
     ctx.user_data.clear()
@@ -2322,6 +2323,92 @@ HR_ACTIONS = {
 }
 
 
+# UPDATE-V3
+HR_SCHEMA += """
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS per_diem NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE hr_machinery ADD COLUMN IF NOT EXISTS day_rate NUMERIC(14,2) NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS hr_mach_log (
+    machine_id INT NOT NULL REFERENCES hr_machinery(id) ON DELETE CASCADE,
+    day DATE NOT NULL, hours NUMERIC(4,1) NOT NULL, PRIMARY KEY (machine_id, day));
+"""
+
+def _extra_save(old, table, col):
+    def f(uid, b):
+        res = old(uid, b)
+        pid = int(b["project_id"])
+        if col in b and _project_role(uid, pid) in EDIT_ROLES:
+            val = _money(b[col], "ዋጋ")
+            with db() as c:
+                c.cursor().execute(f"UPDATE {table} SET {col}=%s WHERE project_id=%s AND id="
+                    f"COALESCE(%s,(SELECT MAX(id) FROM {table} WHERE project_id=%s))",
+                    (val, pid, b.get("id"), pid))
+        return res
+    return f
+
+def _extra_list(old, table, col):
+    def f(uid, b):
+        rows = old(uid, b)
+        pid = int(b["project_id"])
+        if _project_role(uid, pid) in EDIT_ROLES:
+            with db() as c:
+                cur = c.cursor()
+                cur.execute(f"SELECT id, {col} FROM {table} WHERE project_id=%s", (pid,))
+                m = {r["id"]: float(r[col]) for r in cur.fetchall()}
+            for r in rows:
+                r[col] = m.get(r["id"], 0)
+        return rows
+    return f
+
+def _pay_summary(uid, b):
+    s = hr_summary(uid, b)
+    if "total_salary" in s:
+        emps = {e["id"]: e for e in HR_ACTIONS["employees"](uid, b)}
+        for a in s["attendance"]:
+            e = emps[a["id"]]
+            days = a["present"] + a["late"]
+            a.update(days=days, salary=e["salary"], per_diem=e["per_diem"], allowance=e["allowance"],
+                     pay=e["salary"] + e["per_diem"] * days + e["allowance"])
+        s["total_pay"] = sum(a["pay"] for a in s["attendance"])
+    return s
+
+def hr_mach_day(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, ALL_ROLES)
+    day = _day(b.get("day"))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT m.id, m.name, m.day_rate, t.hours,
+            (SELECT COALESCE(SUM(l.hours),0) FROM hr_mach_log l WHERE l.machine_id=m.id
+             AND date_trunc('month', l.day)=date_trunc('month', %s::date)) AS month_hours
+            FROM hr_machinery m LEFT JOIN hr_mach_log t ON t.machine_id=m.id AND t.day=%s
+            WHERE m.project_id=%s AND m.active ORDER BY m.name""", (day, day, pid))
+        rows = [_clean(r) for r in cur.fetchall()]
+    for r in rows:
+        rate = r.pop("day_rate")
+        if role in EDIT_ROLES:
+            r["cost"] = rate * r["month_hours"] / 8
+    return rows
+
+def hr_mach_mark(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, WRITE_ROLES)
+    hours = _int(b.get("hours"), "ሰዓት")
+    if hours not in (0, 4, 8):
+        raise HRError("ልክ ያልሆነ ሰዓት")
+    with db() as c:
+        c.cursor().execute("""INSERT INTO hr_mach_log (machine_id, day, hours)
+            SELECT id, %s, %s FROM hr_machinery WHERE id=%s AND project_id=%s
+            ON CONFLICT (machine_id, day) DO UPDATE SET hours=EXCLUDED.hours""",
+            (_day(b.get("day")), hours, _int(b.get("id")), pid))
+    return {"ok": True}
+
+HR_ACTIONS.update({
+    "employee_save": _extra_save(hr_employee_save, "hr_employees", "per_diem"),
+    "employees": _extra_list(hr_employees, "hr_employees", "per_diem"),
+    "machine_save": _extra_save(hr_machine_save, "hr_machinery", "day_rate"),
+    "machines": _extra_list(hr_machines, "hr_machinery", "day_rate"),
+    "summary": _pay_summary, "mach_day": hr_mach_day, "mach_mark": hr_mach_mark})
+
 def hr_dispatch(uid, action, body):
     fn = HR_ACTIONS.get(action)
     if not fn:
@@ -2536,7 +2623,7 @@ async def api_hr(request):
 
 async def serve_app(request):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
-    return web.FileResponse(path)
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 
 async def serve_health(request):
     return web.Response(text="ok")

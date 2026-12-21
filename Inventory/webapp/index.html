@@ -1,949 +1,2784 @@
-<!DOCTYPE html>
-<html lang="am">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>ፕሮጀክት ማኔጀር</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-  :root {
-    --bg: var(--tg-theme-bg-color, #ffffff);
-    --fg: var(--tg-theme-text-color, #111111);
-    --hint: var(--tg-theme-hint-color, #7a7a7a);
-    --btn: var(--tg-theme-button-color, #2a7de1);
-    --btnfg: var(--tg-theme-button-text-color, #ffffff);
-    --card: var(--tg-theme-secondary-bg-color, #f2f4f7);
-    --ok: #1f9d55; --warn: #e08a00; --bad: #d64545;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, "Nyala", "Noto Sans Ethiopic", sans-serif;
-         background: var(--bg); color: var(--fg); padding-bottom: 90px; }
-  header { padding: 14px 16px 6px; }
-  h1 { font-size: 19px; margin: 0 0 8px; }
-  select, input { width: 100%; padding: 11px; font-size: 16px; border-radius: 10px;
-                  border: 1px solid #c9ced6; background: var(--bg); color: var(--fg); }
-  /* ከታች የተለጠፈ ምናሌ */
-  .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex;
-          background: var(--bg); border-top: 1px solid #c9ced6; overflow-x: auto;
-          padding: 4px 0 calc(6px + env(safe-area-inset-bottom)); }
-  .tab { flex: 1 0 auto; min-width: 64px; text-align: center; padding: 4px 6px;
-         font-size: 11px; color: var(--hint); cursor: pointer; white-space: nowrap; }
-  .tab .ic { display: block; font-size: 21px; line-height: 1.2; }
-  .tab.on { color: var(--btn); font-weight: 700; }
-  .chips { display: flex; gap: 6px; padding: 0 16px 6px; overflow-x: auto; }
-  .chip { padding: 5px 12px; border-radius: 14px; border: 1px solid #c9ced6; font-size: 13px;
-          white-space: nowrap; cursor: pointer; }
-  .chip.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 16px; }
-  .card { background: var(--card); border-radius: 12px; padding: 12px; }
-  .card .n { font-size: 20px; font-weight: 700; }
-  .card .l { font-size: 12px; color: var(--hint); margin-top: 2px; }
-  .list { padding: 4px 16px; }
-  .row { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 8px;
-         display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .row .nm { font-weight: 600; font-size: 15px; }
-  .row .sub { font-size: 12px; color: var(--hint); margin-top: 2px; }
-  .bal { font-size: 18px; font-weight: 700; text-align: right; }
-  .low { color: var(--warn); } .zero { color: var(--bad); }
-  .btn { background: var(--btn); color: var(--btnfg); border: 0; border-radius: 10px;
-         padding: 11px 16px; font-size: 15px; cursor: pointer; }
-  .btn.ghost { background: var(--card); color: var(--fg); }
-  .btn.ok { background: var(--ok); } .btn.bad { background: var(--bad); }
-  .btn.sm { padding: 8px 12px; font-size: 14px; }
-  /* የፍለጋ ሳጥን: ሲያሸብልሉ ከላይ ተለጥፎ ይቆያል */
-  .bar { padding: 8px 16px; position: sticky; top: 0; z-index: 4; background: var(--bg); }
-  .cnt { font-size: 12px; color: var(--hint); padding: 0 16px 6px; }
-  .sheet { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg);
-           border-radius: 18px 18px 0 0; padding: 18px 16px 24px; max-height: 88vh; overflow-y: auto;
-           box-shadow: 0 -6px 24px rgba(0,0,0,.25); display: none; z-index: 10; }
-  .sheet.show { display: block; }
-  .sheet h3 { margin: 0 0 10px; }
-  .sheet .f { margin-bottom: 10px; }
-  .sheet label { display: block; font-size: 12px; color: var(--hint); margin: 0 0 4px; }
-  .seg { display: flex; gap: 8px; margin-bottom: 10px; }
-  .seg div { flex: 1; text-align: center; padding: 10px; border-radius: 10px;
-             background: var(--card); cursor: pointer; }
-  .seg div.on { background: var(--btn); color: var(--btnfg); }
-  .seg div.on.in { background: var(--ok); color: #fff; }
-  .seg div.on.out { background: var(--bad); color: #fff; }
-  .extra { border-top: 1px solid #c9ced6; margin-top: 14px; padding-top: 12px; }
-  .extra .inl { display: flex; gap: 8px; }
-  .empty { text-align: center; color: var(--hint); padding: 30px 0; }
-  .note { font-size: 12px; color: var(--hint); padding: 4px 0 10px; }
-  .rsel { width: auto; padding: 8px; font-size: 14px; }
-  /* ሰው ኃይል (HR) */
-  .st { display: flex; gap: 6px; margin-top: 8px; }
-  .st div { flex: 1; text-align: center; padding: 7px 2px; border-radius: 8px; background: var(--bg);
-            border: 1px solid #c9ced6; font-size: 12px; cursor: pointer; line-height: 1.3; }
-  .st div.on.present { background: var(--ok);   color: #fff; border-color: var(--ok); }
-  .st div.on.late    { background: var(--warn); color: #fff; border-color: var(--warn); }
-  .st div.on.absent  { background: var(--bad);  color: #fff; border-color: var(--bad); }
-  .st div.on.leave   { background: var(--btn);  color: var(--btnfg); border-color: var(--btn); }
-  .hrsec { font-weight: 700; font-size: 14px; margin: 14px 0 6px; }
-  .mini { font-size: 12px; color: var(--hint); }
-  .tabs { flex-wrap: wrap; }
-.tab { flex: 1 0 16.6%; min-width: 0; padding: 4px 2px; }
-body { padding-bottom: 130px; }
-.tabs{flex-wrap:wrap}.tab{flex:1 0 16.6%;min-width:0;padding:4px 2px}body{padding-bottom:130px}
-</style>
-</head>
-<body>
-<header>
-  <h1>🏗 ፕሮጀክት ማኔጀር</h1>
-  <div style="display:flex;gap:8px">
-    <select id="store"></select>
-    <button class="btn ghost" id="newproj" style="display:none;white-space:nowrap">➕</button>
-  </div>
-  <div class="seg" id="secseg" style="display:none;margin:8px 0 0"></div>
-</header>
-<div class="cards" id="cards"></div>
-<div class="bar" id="searchbar"><input id="q" placeholder="🔎 ዕቃ ፈልግ... (ለምሳሌ: ሴመንት፣ cement፣ ሬንፎርስመንት)" autocomplete="off"></div>
-<div class="chips" id="chips"></div>
-<div class="cnt" id="cnt"></div>
-<div class="list" id="list"></div>
+# -*- coding: utf-8 -*-
+"""
+ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.3)
+ባለ ብዙ ስቶር፣ ባለ ሚና፣ ማዕከላዊ ቋት + ብራንች ዝውውር
 
-<!-- ከታች ምናሌ -->
-<div class="tabs" id="tabs"></div>
+በ2.1 የተስተካከሉ:
+  1. ቶክን በኮድ ውስጥ አይጻፍም (Environment ብቻ)
+  2. አዲስ ስቶር ሲፈጠር ሁሉም ዕቃዎች ይመዘገቡለታል (ቀድሞ የነበሩትም በ init_db ይስተካከላሉ)
+  3. ኤክሴል ሁለት ጊዜ ቢገባ እንቅስቃሴ አይደገምም
+  4. የሚኒ አፕ initData ጊዜ ገደብ (24 ሰዓት)
+  5. «ያለቀ» ማለት ቀድሞ ክምችት የነበረው አሁን 0 የሆነ ብቻ
 
-<!-- ገቢ/ወጪ መመዝገቢያ -->
-<div class="sheet" id="sheet">
-  <h3 id="sh_title">እንቅስቃሴ</h3>
-  <div id="sh_info" class="note"></div>
-  <div class="seg">
-    <div class="in on" id="k_in">📥 ገቢ</div>
-    <div class="out" id="k_out">📤 ወጪ</div>
-  </div>
-  <div class="f"><input id="qty" type="number" inputmode="decimal" placeholder="ብዛት"></div>
-  <div class="f"><input id="note" placeholder="ማስታወሻ (አማራጭ)"></div>
-  <div style="display:flex;gap:8px">
-    <button class="btn ghost" style="flex:1" id="cancel">ዝጋ</button>
-    <button class="btn" style="flex:2" id="save">መዝግብ</button>
-  </div>
-  <div class="extra" id="x_box">
-    <div class="f" id="x_reorder">
-      <label>የሪ-ኦርደር ደረጃ (0 = ማስጠንቀቂያ የለም)</label>
-      <div class="inl"><input id="rl" type="number" inputmode="decimal">
-        <button class="btn ghost" id="rl_save">አስቀምጥ</button></div>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn ghost sm" id="x_req">🔄 ከቋት ጠይቅ (ብዛቱን ከላይ ይጻፉ)</button>
-      <button class="btn ghost sm" id="x_edit">✏️ ዕቃ አስተካክል</button>
-    </div>
-  </div>
-</div>
+በ2.2 የተጨመሩ:
+  6. ብልህ ፍለጋ (የፊደል ቤተሰብ ማመሳሰያ + ተለዋጭ ስሞች /alias)
+  7. ሰው ኃይል አስተዳደር (HR): ፕሮጀክት → ስቶር + ሰራተኞች + ዕለታዊ ክትትል
 
-<!-- ከቋት ዕቃ መጠየቂያ -->
-<div class="sheet" id="rsheet">
-  <h3 id="r_title">ከቋት ጠይቅ</h3>
-  <div class="note" id="r_info"></div>
-  <div class="f"><input id="r_qty" type="number" inputmode="decimal" placeholder="የሚጠየቀው ብዛት"></div>
-  <div style="display:flex;gap:8px">
-    <button class="btn ghost" style="flex:1" id="r_cancel">ዝጋ</button>
-    <button class="btn" style="flex:2" id="r_send">🔄 ጥያቄ ላክ</button>
-  </div>
-</div>
+በ2.3 የተጨመሩ:
+  8. ሰራተኛ ላይ ደሞዝ እና አበል (አሎዋንስ) - ለአስተዳዳሪ/ሥራ አስኪያጅ ብቻ ይታያል
+  9. ማሽነሪ ክፍል (በፕሮጀክት ስር): ስም፣ ዓይነት፣ ሰሌዳ፣ ሁኔታ፣ ኦፕሬተር
+ 10. ኤክሴል ሪፖርት ላይ «HR» እና «Machinery» ሉሆች ተጨመሩ
 
-<!-- ዕቃ ማስተካከያ (ለድርጅት አስተዳዳሪ) -->
-<div class="sheet" id="esheet">
-  <h3 id="e_title">ዕቃ አስተካክል</h3>
-  <div class="f"><label>መለኪያ</label><select id="e_unit"></select></div>
-  <div class="f"><label>ምድብ</label><select id="e_cat"></select></div>
-  <div class="f"><label>አቅራቢ</label><select id="e_sup"></select></div>
-  <div class="f"><label>ኮስት (Cost Per Unit)</label><input id="e_cost" type="number" inputmode="decimal"></div>
-  <div class="f"><label>ዋጋ (Price Per Unit)</label><input id="e_price" type="number" inputmode="decimal"></div>
-  <div style="display:flex;gap:8px">
-    <button class="btn ghost" style="flex:1" id="e_cancel">ዝጋ</button>
-    <button class="btn" style="flex:2" id="e_save">አስቀምጥ</button>
-  </div>
-</div>
+ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
+Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
+"""
+import os, io, re, json, hmac, time, hashlib, logging, asyncio, urllib.parse
+from datetime import datetime, date, timedelta, timezone
+from contextlib import contextmanager
+from decimal import Decimal
 
-<!-- ሰው ኃይል: ፕሮጀክት / ሰራተኛ መመዝገቢያ -->
-<div class="sheet" id="hsheet">
-  <h3 id="h_title"></h3>
-  <div id="h_body"></div>
-  <div style="display:flex;gap:8px;margin-top:6px">
-    <button class="btn ghost" style="flex:1" id="h_cancel">ዝጋ</button>
-    <button class="btn" style="flex:2" id="h_save">አስቀምጥ</button>
-  </div>
-</div>
+import psycopg2
+import psycopg2.extras
+from aiohttp import web
+from telegram import (Update, InlineKeyboardButton, InlineKeyboardMarkup,
+                      WebAppInfo)
+from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
+                          MessageHandler, ContextTypes, filters,
+                          ConversationHandler)
 
-<script>
-const tg = window.Telegram.WebApp;
-tg.ready(); tg.expand();
-const H = { "X-Init-Data": tg.initData, "Content-Type": "application/json" };
-const $ = id => document.getElementById(id);
-const fmt = n => Number(n).toLocaleString("en", { maximumFractionDigits: 2 });
-const esc = s => String(s ?? "").replace(/[&<>"']/g,
-  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+# ============================== ማዋቀሪያ ==============================
+# ⚠️ ቶክኑንና የዳታቤዝ የይለፍ ቃሉን በኮድ ውስጥ በፍጹም አይጻፉ፤ በ Render → Environment ብቻ ያስገቡ።
+BOT_TOKEN    = os.environ.get("BOT_TOKEN", "")
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
+PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
+PORT         = int(os.environ.get("PORT", "8080"))
+BRAND        = "ፕሮጀክት ማኔጀር"
 
-// ---------- ብልህ ፍለጋ: የፊደል ቤተሰብ ማመሳሰያ (ሴ፣ ሲ፣ ሰ፣ ሱ... ሁሉም = ሰ) ----------
-const HOMO = { "ሐ": "ሀ", "ኀ": "ሀ", "ሠ": "ሰ", "ዐ": "አ", "ፀ": "ጸ" };
-function norm(s) {
-  let o = "";
-  for (const ch of String(s ?? "").toLowerCase()) {
-    const c = ch.codePointAt(0);
-    if (c >= 0x1200 && c <= 0x137F) {
-      const b = String.fromCodePoint(0x1200 + Math.floor((c - 0x1200) / 8) * 8);
-      o += HOMO[b] || b;
-    } else if (/[a-z0-9.]/.test(ch)) o += ch;
-    else o += " ";
-  }
-  return o.replace(/\s+/g, " ").trim();
+ADDIS_OFFSET = timedelta(hours=3)     # የኢትዮጵያ ሰዓት = UTC+3
+REPORT_HOUR  = 8                      # ሪፖርት የሚላክበት ሰዓት (ጠዋት 8:00)
+INIT_DATA_MAX_AGE = 86400             # የሚኒ አፕ ፊርማ ዕድሜ (ሰከንድ)
+UNITS = ["ቁጥር", "ኪ.ግ", "ሊትር", "ሜትር", "ሣጥን", "ፓኮ", "ጥቅል", "ከረጢት"]
+IMPORT_NOTE = "ከኤክሴል የገባ"
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+log = logging.getLogger("inv")
+
+# ሚናዎች (ከታች ወደ ላይ የሚጨምር ሥልጣን)
+ROLE_VIEWER  = "viewer"     # ማየት ብቻ
+ROLE_KEEPER  = "keeper"     # ገቢ እና ወጪ መመዝገብ
+ROLE_MANAGER = "manager"    # የስቶር አስተዳዳሪ
+ROLE_RANK = {ROLE_VIEWER: 1, ROLE_KEEPER: 2, ROLE_MANAGER: 3}
+ROLE_LABEL = {ROLE_VIEWER: "ተመልካች", ROLE_KEEPER: "ስቶር ጠባቂ",
+              ROLE_MANAGER: "የስቶር አስተዳዳሪ"}
+
+KIND_LABEL = {"in": "ገቢ", "out": "ወጪ", "opening": "መነሻ ቀሪ",
+              "transfer_in": "ዝውውር ገቢ", "transfer_out": "ዝውውር ወጪ"}
+ACTION_LABEL = {
+    "in": "ገቢ መዘገበ", "out": "ወጪ መዘገበ", "opening": "መነሻ ቀሪ መዘገበ",
+    "product_add": "ዕቃ ጨመረ", "product_edit": "ዕቃ አስተካከለ",
+    "store_create": "ስቶር ፈጠረ", "role_grant": "ሚና ሰጠ",
+    "role_revoke": "ሚና ሰረዘ", "reorder_set": "ሪ-ኦርደር ደረጃ ቀየረ",
+    "transfer_request": "ዝውውር ጠየቀ", "transfer_approve": "ዝውውር አጸደቀ",
+    "transfer_reject": "ዝውውር ከለከለ", "movement_undo": "ምዝገባ ሰረዘ",
+    "import": "ከኤክሴል አስገባ", "category_add": "ምድብ ጨመረ",
+    "supplier_add": "አቅራቢ ጨመረ", "report_sub": "የሪፖርት ምዝገባ ቀየረ",
+}
+FREQ_LABEL = {"daily": "በየቀኑ", "weekly": "በየሳምንቱ (በየ7 ቀኑ)", "off": "አልፈልግም"}
+
+# ለኤክሴል ሪፖርት የሚሆኑ የአማርኛ ስሞች
+EDU_LABEL = {"phd": "ዶክትሬት (PhD)", "masters": "ማስተርስ", "degree": "ዲግሪ",
+             "diploma": "ዲፕሎማ", "tvet": "ሌቭል (TVET)",
+             "highschool": "12ኛ ክፍልና በታች", "other": "ሌላ"}
+MACH_LABEL = {"working": "እየሰራ", "idle": "ቆሟል", "repair": "ጥገና ላይ"}
+
+def utc_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+def local_now():
+    return utc_now() + ADDIS_OFFSET
+
+def local_ts(ts):
+    return (ts + ADDIS_OFFSET).strftime("%d/%m %H:%M") if ts else ""
+
+# ============================== ዳታቤዝ ==============================
+@contextmanager
+def db():
+    conn = psycopg2.connect(DATABASE_URL,
+                            cursor_factory=psycopg2.extras.RealDictCursor)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    tg_id      BIGINT PRIMARY KEY,
+    name       TEXT,
+    username   TEXT,
+    is_admin   BOOLEAN DEFAULT FALSE,   -- የድርጅት አስተዳዳሪ
+    created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS stores (
+    id         SERIAL PRIMARY KEY,
+    name       TEXT UNIQUE NOT NULL,
+    is_hub     BOOLEAN DEFAULT FALSE,   -- ማዕከላዊ ቋት
+    location   TEXT,
+    active     BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS memberships (
+    user_id  BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
+    store_id INT REFERENCES stores(id) ON DELETE CASCADE,
+    role     TEXT NOT NULL,
+    PRIMARY KEY (user_id, store_id)
+);
+CREATE TABLE IF NOT EXISTS products (
+    id         SERIAL PRIMARY KEY,
+    name       TEXT UNIQUE NOT NULL,
+    unit       TEXT DEFAULT 'ቁጥር',
+    cost       NUMERIC(14,2) DEFAULT 0,   -- Cost Per Unit
+    price      NUMERIC(14,2) DEFAULT 0,   -- Price Per Unit
+    item_no    TEXT,
+    category   TEXT,
+    active     BOOLEAN DEFAULT TRUE
+);
+CREATE TABLE IF NOT EXISTS categories (
+    id   SERIAL PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS suppliers (
+    id     SERIAL PRIMARY KEY,
+    name   TEXT UNIQUE NOT NULL,
+    phone  TEXT,
+    note   TEXT,
+    active BOOLEAN DEFAULT TRUE
+);
+ALTER TABLE products ADD COLUMN IF NOT EXISTS supplier_id INT REFERENCES suppliers(id);
+CREATE TABLE IF NOT EXISTS store_products (
+    store_id   INT REFERENCES stores(id) ON DELETE CASCADE,
+    product_id INT REFERENCES products(id) ON DELETE CASCADE,
+    reorder_level NUMERIC(14,2) DEFAULT 0,
+    PRIMARY KEY (store_id, product_id)
+);
+CREATE TABLE IF NOT EXISTS movements (
+    id         SERIAL PRIMARY KEY,
+    store_id   INT REFERENCES stores(id),
+    product_id INT REFERENCES products(id),
+    kind       TEXT NOT NULL,          -- opening | in | out | transfer_in | transfer_out
+    qty        NUMERIC(14,2) NOT NULL,
+    mv_date    DATE DEFAULT CURRENT_DATE,
+    note       TEXT,
+    by_user    BIGINT,
+    transfer_id INT,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_mv_store_prod ON movements(store_id, product_id);
+CREATE TABLE IF NOT EXISTS transfers (
+    id         SERIAL PRIMARY KEY,
+    from_store INT REFERENCES stores(id),   -- ሁል ጊዜ ቋቱ
+    to_store   INT REFERENCES stores(id),   -- ብራንቹ
+    product_id INT REFERENCES products(id),
+    qty        NUMERIC(14,2) NOT NULL,
+    status     TEXT DEFAULT 'pending',      -- pending | approved | rejected
+    requested_by BIGINT,
+    decided_by BIGINT,
+    note       TEXT,
+    created_at TIMESTAMP DEFAULT NOW(),
+    decided_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id       SERIAL PRIMARY KEY,
+    ts       TIMESTAMP DEFAULT NOW(),
+    user_id  BIGINT,
+    store_id INT,
+    action   TEXT NOT NULL,
+    detail   TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_audit_store ON audit_log(store_id, id DESC);
+CREATE TABLE IF NOT EXISTS report_subs (
+    user_id   BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
+    store_id  INT REFERENCES stores(id) ON DELETE CASCADE,
+    freq      TEXT NOT NULL,               -- daily | weekly
+    last_sent DATE,
+    PRIMARY KEY (user_id, store_id)
+);
+CREATE TABLE IF NOT EXISTS product_aliases (
+    id         SERIAL PRIMARY KEY,
+    product_id INT REFERENCES products(id) ON DELETE CASCADE,
+    alias      TEXT NOT NULL,
+    UNIQUE (product_id, alias)
+);
+"""
+
+def init_db():
+    with db() as c:
+        cur = c.cursor()
+        cur.execute(SCHEMA)
+        cur.execute(HR_SCHEMA)        # ሰው ኃይል (HR) + ማሽነሪ ሰንጠረዦች
+        # ቀድሞ በ INT የተፈጠረ ከሆነ ወደ TEXT ይቀየራል (ለምሳሌ 1.1.1 ያለ ቁጥር ለመቀበል)
+        cur.execute("ALTER TABLE products ALTER COLUMN item_no TYPE TEXT USING item_no::TEXT")
+        # ቀድሞ የተፈጠሩ ስቶሮች ሁሉንም ዕቃዎች እንዲያዩ (አንድ ጊዜ ይስተካከላል፣ ደጋግሞ ቢሰራም ጉዳት የለውም)
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       SELECT s.id, p.id FROM stores s CROSS JOIN products p
+                       WHERE s.active AND p.active
+                       ON CONFLICT DO NOTHING""")
+    log.info("ዳታቤዝ ተዘጋጅቷል")
+
+def audit(cur, uid, action, store_id=None, detail=None):
+    """ማንኛውንም ለውጥ በምዝግብ ውስጥ መመዝገብ (ከሌላው ለውጥ ጋር በአንድ transaction)"""
+    cur.execute("""INSERT INTO audit_log (user_id, store_id, action, detail)
+                   VALUES (%s,%s,%s,%s)""", (uid, store_id, action, detail))
+
+# ============================== ረዳት ተግባራት ==============================
+def upsert_user(tg_user):
+    with db() as c:
+        cur = c.cursor()
+        is_adm = (tg_user.id == SUPER_ADMIN)
+        cur.execute("""
+            INSERT INTO users (tg_id, name, username, is_admin)
+            VALUES (%s,%s,%s,%s)
+            ON CONFLICT (tg_id) DO UPDATE
+            SET name=EXCLUDED.name, username=EXCLUDED.username,
+                is_admin = users.is_admin OR EXCLUDED.is_admin
+        """, (tg_user.id, tg_user.full_name, tg_user.username, is_adm))
+
+def is_admin(uid):
+    if uid == SUPER_ADMIN:
+        return True
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT is_admin FROM users WHERE tg_id=%s", (uid,))
+        r = cur.fetchone()
+        return bool(r and r["is_admin"])
+
+def role_in(uid, store_id):
+    """የተጠቃሚው ሚና በአንድ ስቶር ውስጥ። የድርጅት አስተዳዳሪ ሁሉን ያደርጋል።"""
+    if is_admin(uid):
+        return ROLE_MANAGER
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT role FROM memberships WHERE user_id=%s AND store_id=%s",
+                    (uid, store_id))
+        r = cur.fetchone()
+        return r["role"] if r else None
+
+def can(uid, store_id, need):
+    r = role_in(uid, store_id)
+    return bool(r and ROLE_RANK[r] >= ROLE_RANK[need])
+
+def is_manager_anywhere(uid):
+    if is_admin(uid):
+        return True
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT 1 FROM memberships WHERE user_id=%s AND role=%s LIMIT 1",
+                    (uid, ROLE_MANAGER))
+        return cur.fetchone() is not None
+
+def my_stores(uid):
+    with db() as c:
+        cur = c.cursor()
+        if is_admin(uid):
+            cur.execute("SELECT id,name,is_hub,%s AS role FROM stores "
+                        "WHERE active ORDER BY is_hub DESC, name", (ROLE_MANAGER,))
+        else:
+            cur.execute("""SELECT s.id,s.name,s.is_hub,m.role FROM stores s
+                           JOIN memberships m ON m.store_id=s.id
+                           WHERE m.user_id=%s AND s.active
+                           ORDER BY s.is_hub DESC, s.name""", (uid,))
+        return cur.fetchall()
+
+def get_hub():
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT * FROM stores WHERE is_hub AND active LIMIT 1")
+        return cur.fetchone()
+
+def store_name(sid):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM stores WHERE id=%s", (sid,))
+        r = cur.fetchone()
+        return r["name"] if r else "?"
+
+def user_name(tid):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM users WHERE tg_id=%s", (tid,))
+        r = cur.fetchone()
+        return r["name"] if r else str(tid)
+
+def alert_recipients(store_id):
+    """ማስጠንቀቂያ የሚደርሳቸው: የስቶሩ አስተዳዳሪዎች + የድርጅት አስተዳዳሪዎች"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT user_id FROM memberships WHERE store_id=%s AND role=%s",
+                    (store_id, ROLE_MANAGER))
+        ids = {r["user_id"] for r in cur.fetchall()}
+        cur.execute("SELECT tg_id FROM users WHERE is_admin")
+        ids |= {r["tg_id"] for r in cur.fetchall()}
+    if SUPER_ADMIN:
+        ids.add(SUPER_ADMIN)
+    return ids
+
+def stock_balance(store_id, product_id, cur=None):
+    """ቀሪ = opening + in + transfer_in - out - transfer_out"""
+    sql = """SELECT COALESCE(SUM(CASE WHEN kind IN ('opening','in','transfer_in')
+                                      THEN qty ELSE -qty END),0) AS bal
+             FROM movements WHERE store_id=%s AND product_id=%s"""
+    if cur is not None:
+        cur.execute(sql, (store_id, product_id))
+        return cur.fetchone()["bal"]
+    with db() as c:
+        cc = c.cursor()
+        cc.execute(sql, (store_id, product_id))
+        return cc.fetchone()["bal"]
+
+def store_report(store_id):
+    """ገቢ፣ ወጪ፣ ቀሪ፣ ዋጋ፣ ኮስት፣ ሪ-ኦርደር፣ ምድብ፣ አቅራቢ"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""
+            SELECT p.id, p.name, p.unit, p.cost, p.price, p.item_no, p.category,
+                   su.name AS supplier, su.phone AS supplier_phone,
+                   COALESCE((SELECT string_agg(a.alias, ' ')
+                             FROM product_aliases a WHERE a.product_id=p.id),'') AS aliases,
+                   COALESCE(sp.reorder_level,0) AS reorder_level,
+                   COALESCE(SUM(CASE WHEN m.kind='opening' THEN m.qty END),0) AS opening,
+                   COALESCE(SUM(CASE WHEN m.kind IN ('in','transfer_in') THEN m.qty END),0) AS qin,
+                   COALESCE(SUM(CASE WHEN m.kind IN ('out','transfer_out') THEN m.qty END),0) AS qout
+            FROM products p
+            JOIN store_products sp ON sp.product_id=p.id AND sp.store_id=%s
+            LEFT JOIN suppliers su ON su.id=p.supplier_id
+            LEFT JOIN movements m ON m.product_id=p.id AND m.store_id=%s
+            WHERE p.active
+            GROUP BY p.id, sp.reorder_level, su.name, su.phone
+            ORDER BY p.name
+        """, (store_id, store_id))
+        rows = cur.fetchall()
+    out = []
+    for r in rows:
+        bal = r["opening"] + r["qin"] - r["qout"]
+        r = dict(r)
+        r["balance"] = bal
+        r["stock_value"] = bal * r["price"]
+        r["stock_cost"] = bal * r["cost"]
+        r["reorder"] = bal <= r["reorder_level"] and r["reorder_level"] > 0
+        # «ያለቀ» = ቀድሞ ክምችት የነበረው አሁን 0 የሆነ (ገና ያልተነካ ዕቃ አይቆጠርም)
+        r["sold_out"] = bal == 0 and (r["opening"] + r["qin"]) > 0
+        out.append(r)
+    return out
+
+def store_summary(store_id):
+    rows = store_report(store_id)
+    return {
+        "items": len(rows),
+        "current_stock": float(sum(r["balance"] for r in rows)),
+        "stock_value": float(sum(r["stock_value"] for r in rows)),
+        "stock_cost": float(sum(r["stock_cost"] for r in rows)),
+        "reorder": sum(1 for r in rows if r["reorder"]),
+        "out_of_stock": sum(1 for r in rows if r["sold_out"]),
+    }
+
+def period_activity(store_id, since):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT kind, COUNT(*) AS n, COALESCE(SUM(qty),0) AS q
+                       FROM movements
+                       WHERE store_id=%s AND created_at>=%s AND kind IN ('in','out')
+                       GROUP BY kind""", (store_id, since))
+        return {r["kind"]: (r["n"], float(r["q"])) for r in cur.fetchall()}
+
+def recent_movements(store_id, limit=50):
+    """የእንቅስቃሴ ታሪክ: ማን፣ መቼ፣ ምን"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT m.id, m.kind, m.qty, m.mv_date, m.created_at, m.note,
+                              m.transfer_id, p.name AS product, u.name AS by_name
+                       FROM movements m
+                       JOIN products p ON p.id=m.product_id
+                       LEFT JOIN users u ON u.tg_id=m.by_user
+                       WHERE m.store_id=%s ORDER BY m.id DESC LIMIT %s""",
+                    (store_id, limit))
+        rows = cur.fetchall()
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["when"] = local_ts(r["created_at"])
+        r["kind_label"] = KIND_LABEL.get(r["kind"], r["kind"])
+        r.pop("created_at", None)
+        out.append(r)
+    return out
+
+def audit_rows(uid, store_id, limit=40):
+    """የለውጥ ምዝግብ - ለስቶር አስተዳዳሪ ብቻ"""
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ምዝግቡን ማየት የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+    adm = is_admin(uid)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT a.id, a.ts, a.action, a.detail, u.name AS by_name
+                       FROM audit_log a LEFT JOIN users u ON u.tg_id=a.user_id
+                       WHERE a.store_id=%s OR (a.store_id IS NULL AND %s)
+                       ORDER BY a.id DESC LIMIT %s""", (store_id, adm, limit))
+        rows = cur.fetchall()
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["when"] = local_ts(r["ts"])
+        r["label"] = ACTION_LABEL.get(r["action"], r["action"])
+        r.pop("ts", None)
+        out.append(r)
+    return out
+
+# ============================== እንቅስቃሴ መመዝገብ ==============================
+class BizError(Exception):
+    pass
+
+def crossed_low(level, old, new):
+    """ቀሪው አሁን ከሪ-ኦርደር ደረጃ በታች ወርዷል? (ከዚህ በፊት ከላይ ነበር)"""
+    level = float(level or 0)
+    if new <= 0 < old:
+        return True
+    return level > 0 and old > level >= new
+
+def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=None):
+    """ገቢ ወይም ወጪ መመዝገብ። ወጪ ከቀሪው ሲበልጥ ይከለክላል።
+    ይመልሳል: (ምዝገባ ቁጥር, አዲስ ቀሪ, የድሮ ቀሪ)"""
+    if kind not in ("in", "out", "opening"):
+        raise BizError("ልክ ያልሆነ የእንቅስቃሴ አይነት")
+    if not can(uid, store_id, ROLE_KEEPER):
+        raise BizError("በዚህ ስቶር ላይ መመዝገብ አይፈቀድልዎትም")
+    try:
+        qty = float(qty)
+    except Exception:
+        raise BizError("ብዛቱ ቁጥር መሆን አለበት")
+    if qty <= 0:
+        raise BizError("ብዛቱ ከዜሮ መብለጥ አለበት")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM products WHERE id=%s AND active", (product_id,))
+        p = cur.fetchone()
+        if not p:
+            raise BizError("ዕቃው አልተገኘም")
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       VALUES (%s,%s) ON CONFLICT DO NOTHING""",
+                    (store_id, product_id))
+        oldbal = float(stock_balance(store_id, product_id, cur))
+        if kind == "out" and oldbal < qty:
+            raise BizError(f"ቀሪው {oldbal:g} ብቻ ነው፣ ከዚህ በላይ ማውጣት አይቻልም")
+        cur.execute("""INSERT INTO movements
+                       (store_id, product_id, kind, qty, mv_date, note, by_user)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (store_id, product_id, kind, qty,
+                     mv_date or local_now().date(), note, uid))
+        mid = cur.fetchone()["id"]
+        newbal = float(stock_balance(store_id, product_id, cur))
+        audit(cur, uid, kind, store_id,
+              f"{p['name']} × {qty:g}" + (f" — {note}" if note else ""))
+    return mid, newbal, oldbal
+
+def undo_movement(uid, movement_id):
+    """የተሳሳተ ምዝገባን መሰረዝ - ለስቶር አስተዳዳሪ ብቻ። ሁሉም በምዝግብ ይቀራል።"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT * FROM movements WHERE id=%s FOR UPDATE", (movement_id,))
+        m = cur.fetchone()
+        if not m:
+            raise BizError("ምዝገባው አልተገኘም")
+        if m["transfer_id"]:
+            raise BizError("የዝውውር ምዝገባ በቀጥታ አይሰረዝም")
+        if not can(uid, m["store_id"], ROLE_MANAGER):
+            raise BizError("መሰረዝ የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+        cur.execute("SELECT name FROM products WHERE id=%s", (m["product_id"],))
+        pname = cur.fetchone()["name"]
+        cur.execute("DELETE FROM movements WHERE id=%s", (movement_id,))
+        bal = stock_balance(m["store_id"], m["product_id"], cur)
+        if float(bal) < 0:
+            raise BizError("መሰረዝ አይቻልም፤ ቀሪው ከዜሮ በታች ይወርዳል")
+        audit(cur, uid, "movement_undo", m["store_id"],
+              f"#{movement_id} {pname} {KIND_LABEL.get(m['kind'], m['kind'])} {float(m['qty']):g}")
+        return m
+
+def set_reorder_level(uid, store_id, product_id, level):
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ደረጃ መቀየር የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+    level = float(level)
+    if level < 0:
+        raise BizError("ደረጃው አሉታዊ ሊሆን አይችልም")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM products WHERE id=%s", (product_id,))
+        p = cur.fetchone()
+        if not p:
+            raise BizError("ዕቃው አልተገኘም")
+        cur.execute("""INSERT INTO store_products (store_id, product_id, reorder_level)
+                       VALUES (%s,%s,%s)
+                       ON CONFLICT (store_id, product_id)
+                       DO UPDATE SET reorder_level=EXCLUDED.reorder_level""",
+                    (store_id, product_id, level))
+        audit(cur, uid, "reorder_set", store_id, f"{p['name']}: ደረጃ {level:g}")
+
+# ============================== ዕቃ፣ ምድብ፣ አቅራቢ ==============================
+def list_categories():
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT id, name FROM categories ORDER BY name")
+        return cur.fetchall()
+
+def list_suppliers():
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT id, name, phone FROM suppliers WHERE active ORDER BY name")
+        return cur.fetchall()
+
+def add_category(uid, name):
+    if not is_admin(uid):
+        raise BizError("ምድብ መጨመር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    name = name.strip()
+    if not name:
+        raise BizError("ስሙ ባዶ ነው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO categories (name) VALUES (%s)
+                       ON CONFLICT (name) DO NOTHING RETURNING id""", (name,))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ይህ ምድብ አስቀድሞ አለ")
+        audit(cur, uid, "category_add", None, name)
+        return r["id"]
+
+def add_supplier(uid, name, phone=None):
+    if not is_admin(uid):
+        raise BizError("አቅራቢ መጨመር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    name = name.strip()
+    if not name:
+        raise BizError("ስሙ ባዶ ነው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO suppliers (name, phone) VALUES (%s,%s)
+                       ON CONFLICT (name) DO NOTHING RETURNING id""", (name, phone))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ይህ አቅራቢ አስቀድሞ አለ")
+        audit(cur, uid, "supplier_add", None, name + (f" ({phone})" if phone else ""))
+        return r["id"]
+
+def add_product(uid, name, unit, cost, price, category=None, supplier_id=None):
+    if not is_admin(uid):
+        raise BizError("አዲስ ዕቃ መጨመር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    name = name.strip()
+    if not name:
+        raise BizError("የዕቃ ስም ባዶ ነው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO products (name, unit, cost, price, category, supplier_id, item_no)
+                       VALUES (%s,%s,%s,%s,%s,%s,
+                       (SELECT (COALESCE(MAX(id),0)+1)::TEXT FROM products))
+                       ON CONFLICT (name) DO NOTHING RETURNING id""",
+                    (name, unit, cost, price, category, supplier_id))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ይህ ስም አስቀድሞ አለ (ድርብ ስም አይፈቀድም)")
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""",
+                    (r["id"],))
+        audit(cur, uid, "product_add", None,
+              f"{name} ({unit}) ኮስት {cost:g} ዋጋ {price:g}")
+        return r["id"]
+
+def update_product(uid, product_id, unit, category, supplier_id, cost, price):
+    """የድርጅት አስተዳዳሪ የዕቃ መለኪያ፣ ምድብ፣ አቅራቢ፣ ዋጋ ይቀይራል"""
+    if not is_admin(uid):
+        raise BizError("ዕቃ ማስተካከል የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    cost, price = float(cost), float(price)
+    if cost < 0 or price < 0:
+        raise BizError("ዋጋ አሉታዊ ሊሆን አይችልም")
+    category = (category or "").strip() or None
+    supplier_id = int(supplier_id) if supplier_id else None
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""UPDATE products SET unit=%s, category=%s, supplier_id=%s,
+                       cost=%s, price=%s WHERE id=%s RETURNING name""",
+                    (unit or "ቁጥር", category, supplier_id, cost, price, product_id))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ዕቃው አልተገኘም")
+        audit(cur, uid, "product_edit", None,
+              f"{r['name']}: {unit}, {category or '—'}, ኮስት {cost:g}, ዋጋ {price:g}")
+
+# የፊደል ቤተሰብ ማመሳሰያ: ሴ፣ ሲ፣ ሰ፣ ሱ፣ ሳ፣ ሼ፣ ስ፣ ሶ ሁሉም እንደ «ሰ» ይታያሉ
+# ስለዚህ «ሴመንት» ብለው ሲጽፉ «ሲሚንቶ» ይመጣል። ሐ/ኀ=ሀ፣ ሠ=ሰ፣ ዐ=አ፣ ፀ=ጸ ተመሳሳይ ናቸው።
+_HOMOPHONES = {"ሐ": "ሀ", "ኀ": "ሀ", "ሠ": "ሰ", "ዐ": "አ", "ፀ": "ጸ"}
+
+def norm_text(s):
+    """ጽሑፍን ለማመሳሰል ያዘጋጃል: ትንሽ ፊደል፣ የፊደል ቤተሰብ ወደ መሠረታዊ ፊደል፣ ምልክት ማስወገድ"""
+    out = []
+    for ch in str(s or "").lower():
+        o = ord(ch)
+        if 0x1200 <= o <= 0x137F:                    # የኢትዮጵያ ፊደል (ፊደላት በ8 ቤተሰብ የተደረደሩ ናቸው)
+            ch = chr(0x1200 + ((o - 0x1200) // 8) * 8)
+            ch = _HOMOPHONES.get(ch, ch)
+            out.append(ch)
+        elif ch.isalnum() or ch in " .":
+            out.append(ch)
+        else:
+            out.append(" ")
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+def search_products(store_id, text="", limit=60):
+    """በስም፣ በ Item No፣ በምድብ እና በተለዋጭ ስሞች (aliases) ይፈልጋል።
+    ብዙ ቃል ከጻፉ ሁሉም ቃላት መገኘት አለባቸው። ውጤቱ ከመጀመሪያው ፊደል የሚስማማው ቀድሞ ይመጣል።"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT p.id, p.name, p.unit, p.item_no, p.category,
+                   COALESCE((SELECT SUM(CASE WHEN m.kind IN ('opening','in','transfer_in')
+                                             THEN m.qty ELSE -m.qty END)
+                             FROM movements m
+                             WHERE m.store_id=%s AND m.product_id=p.id),0) AS bal,
+                   COALESCE((SELECT string_agg(a.alias, ' ')
+                             FROM product_aliases a WHERE a.product_id=p.id),'') AS aliases
+                   FROM products p
+                   JOIN store_products sp ON sp.product_id=p.id AND sp.store_id=%s
+                   WHERE p.active
+                   ORDER BY p.name""", (store_id, store_id))
+        rows = cur.fetchall()
+    q = norm_text(text)
+    if not q:
+        return rows[:limit]
+    tokens = q.split()
+    scored = []
+    for r in rows:
+        name_n = norm_text(r["name"])
+        hay = " ".join([name_n, norm_text(r["item_no"]), norm_text(r["category"]),
+                        norm_text(r["aliases"])])
+        if all(t in hay for t in tokens):
+            score = 0 if name_n.startswith(q) else (1 if q in name_n else 2)
+            scored.append((score, r["name"], r))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    return [x[2] for x in scored[:limit]]
+
+# ============================== ዝውውር (ቋት -> ብራንች) ==============================
+def request_transfer(uid, to_store, product_id, qty, note=None):
+    hub = get_hub()
+    if not hub:
+        raise BizError("ማዕከላዊ ቋት አልተገለጸም")
+    if to_store == hub["id"]:
+        raise BizError("ቋቱ ለራሱ መጠየቅ አይችልም")
+    if not can(uid, to_store, ROLE_KEEPER):
+        raise BizError("ለዚህ ስቶር መጠየቅ አይፈቀድልዎትም")
+    qty = float(qty)
+    if qty <= 0:
+        raise BizError("ብዛቱ ከዜሮ መብለጥ አለበት")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO transfers
+                       (from_store, to_store, product_id, qty, requested_by, note)
+                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (hub["id"], to_store, product_id, qty, uid, note))
+        tid = cur.fetchone()["id"]
+        cur.execute("SELECT name FROM products WHERE id=%s", (product_id,))
+        pn = cur.fetchone()["name"]
+        audit(cur, uid, "transfer_request", to_store, f"#{tid} {pn} × {qty:g}")
+        return tid, hub["id"]
+
+def decide_transfer(uid, transfer_id, approve):
+    """ቋቱ ላይ ባለ አስተዳዳሪ ማጽደቅ/መከልከል። ሲጸድቅ ሁለቱም ስቶር በአንድ ጊዜ ይመዘገባል።"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT * FROM transfers WHERE id=%s FOR UPDATE", (transfer_id,))
+        t = cur.fetchone()
+        if not t:
+            raise BizError("ጥያቄው አልተገኘም")
+        if t["status"] != "pending":
+            raise BizError("ይህ ጥያቄ አስቀድሞ ተወስኗል")
+        if not can(uid, t["from_store"], ROLE_MANAGER):
+            raise BizError("የቋቱ አስተዳዳሪ ብቻ ነው ማጽደቅ የሚችለው")
+        cur.execute("SELECT name FROM products WHERE id=%s", (t["product_id"],))
+        pn = cur.fetchone()["name"]
+        if not approve:
+            cur.execute("""UPDATE transfers SET status='rejected', decided_by=%s,
+                           decided_at=NOW() WHERE id=%s""", (uid, transfer_id))
+            audit(cur, uid, "transfer_reject", t["to_store"], f"#{transfer_id} {pn}")
+            return t, False
+        bal = stock_balance(t["from_store"], t["product_id"], cur)
+        if float(bal) < float(t["qty"]):
+            raise BizError(f"በቋቱ ያለው ቀሪ {float(bal):g} ብቻ ነው፣ ከተጠየቀው ያነሰ")
+        cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, note,
+                       by_user, transfer_id) VALUES (%s,%s,'transfer_out',%s,%s,%s,%s)""",
+                    (t["from_store"], t["product_id"], t["qty"],
+                     f"ዝውውር #{transfer_id}", uid, transfer_id))
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       VALUES (%s,%s) ON CONFLICT DO NOTHING""",
+                    (t["to_store"], t["product_id"]))
+        cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, note,
+                       by_user, transfer_id) VALUES (%s,%s,'transfer_in',%s,%s,%s,%s)""",
+                    (t["to_store"], t["product_id"], t["qty"],
+                     f"ዝውውር #{transfer_id}", uid, transfer_id))
+        cur.execute("""UPDATE transfers SET status='approved', decided_by=%s,
+                       decided_at=NOW() WHERE id=%s""", (uid, transfer_id))
+        audit(cur, uid, "transfer_approve", t["to_store"],
+              f"#{transfer_id} {pn} × {float(t['qty']):g}")
+        return t, True
+
+def pending_transfers(uid):
+    hub = get_hub()
+    if not hub or not can(uid, hub["id"], ROLE_MANAGER):
+        return []
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT t.*, p.name AS pname, s.name AS sname
+                       FROM transfers t
+                       JOIN products p ON p.id=t.product_id
+                       JOIN stores s ON s.id=t.to_store
+                       WHERE t.status='pending' ORDER BY t.id""")
+        return cur.fetchall()
+
+# ============================== ስቶር እና ተጠቃሚ አስተዳደር ==============================
+def create_store(uid, name, is_hub=False):
+    if not is_admin(uid):
+        raise BizError("ስቶር መፍጠር የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    with db() as c:
+        cur = c.cursor()
+        if is_hub:
+            cur.execute("SELECT id FROM stores WHERE is_hub AND active")
+            if cur.fetchone():
+                raise BizError("ማዕከላዊ ቋት አስቀድሞ አለ፣ አንድ ብቻ ነው የሚፈቀደው")
+        cur.execute("""INSERT INTO stores (name, is_hub) VALUES (%s,%s)
+                       ON CONFLICT (name) DO NOTHING RETURNING id""", (name.strip(), is_hub))
+        r = cur.fetchone()
+        if not r:
+            raise BizError("ይህ የስቶር ስም አስቀድሞ አለ")
+        # አዲሱ ስቶር ሁሉንም ነባር ዕቃዎች እንዲያይ
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       SELECT %s, id FROM products WHERE active
+                       ON CONFLICT DO NOTHING""", (r["id"],))
+        audit(cur, uid, "store_create", r["id"],
+              name.strip() + (" (ቋት)" if is_hub else ""))
+        return r["id"]
+
+def list_members(uid, store_id):
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ቡድኑን ማየት የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT u.tg_id, u.name, u.username, m.role
+                       FROM memberships m JOIN users u ON u.tg_id=m.user_id
+                       WHERE m.store_id=%s ORDER BY m.role, u.name""", (store_id,))
+        return cur.fetchall()
+
+def _guard_target(uid, target_id):
+    if target_id == uid:
+        raise BizError("የራስዎን ሚና መቀየር አይችሉም")
+    if is_admin(target_id):
+        raise BizError("ይህ የድርጅት አስተዳዳሪ ነው፣ ሚናው አይቀየርም")
+
+def grant_role(uid, target_id, store_id, role):
+    """የድርጅት አስተዳዳሪ ወይም የዚያ ስቶር አስተዳዳሪ ሚና መስጠት ይችላል።"""
+    if role not in ROLE_RANK:
+        raise BizError("ልክ ያልሆነ ሚና")
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ሚና መስጠት የሚችለው የስቶር አስተዳዳሪ ወይም የድርጅት አስተዳዳሪ ነው")
+    _guard_target(uid, target_id)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM users WHERE tg_id=%s", (target_id,))
+        u = cur.fetchone()
+        if not u:
+            raise BizError("ይህ ሰው ቦቱን ገና አልከፈተም፣ መጀመሪያ /start እንዲል ይንገሩት")
+        cur.execute("""INSERT INTO memberships (user_id, store_id, role)
+                       VALUES (%s,%s,%s)
+                       ON CONFLICT (user_id, store_id) DO UPDATE SET role=EXCLUDED.role""",
+                    (target_id, store_id, role))
+        audit(cur, uid, "role_grant", store_id, f"{u['name']} ({target_id}) → {ROLE_LABEL[role]}")
+
+def revoke_role(uid, target_id, store_id):
+    if not can(uid, store_id, ROLE_MANAGER):
+        raise BizError("ይህን ማድረግ አይፈቀድልዎትም")
+    _guard_target(uid, target_id)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("DELETE FROM memberships WHERE user_id=%s AND store_id=%s",
+                    (target_id, store_id))
+        audit(cur, uid, "role_revoke", store_id, f"{user_name(target_id)} ({target_id})")
+
+# ============================== የሪፖርት ምዝገባና ኤክሴል ==============================
+def get_report_sub(uid, store_id):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT freq FROM report_subs WHERE user_id=%s AND store_id=%s",
+                    (uid, store_id))
+        r = cur.fetchone()
+        return r["freq"] if r else "off"
+
+def set_report_sub(uid, store_id, freq):
+    if freq not in FREQ_LABEL:
+        raise BizError("ልክ ያልሆነ ምርጫ")
+    if not can(uid, store_id, ROLE_VIEWER):
+        raise BizError("ይህን ስቶር ለማየት አይፈቀድልዎትም")
+    with db() as c:
+        cur = c.cursor()
+        if freq == "off":
+            cur.execute("DELETE FROM report_subs WHERE user_id=%s AND store_id=%s",
+                        (uid, store_id))
+        else:
+            cur.execute("""INSERT INTO report_subs (user_id, store_id, freq, last_sent)
+                           VALUES (%s,%s,%s,%s)
+                           ON CONFLICT (user_id, store_id)
+                           DO UPDATE SET freq=EXCLUDED.freq, last_sent=EXCLUDED.last_sent""",
+                        (uid, store_id, freq, local_now().date()))
+        audit(cur, uid, "report_sub", store_id, FREQ_LABEL[freq])
+
+def _xl_fill(ws, header, data, widths):
+    from openpyxl.styles import Font, PatternFill
+    ws.append(header)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="2A7DE1")
+    for d in data:
+        ws.append(d)
+    ws.freeze_panes = "A2"
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[chr(64 + i)].width = w
+
+def _add_project_sheets(wb, project_id, uid):
+    """«HR» እና «Machinery» ሉሆችን ወደ ኤክሴል ይጨምራል።
+    ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለስቶር አስተዳዳሪ ብቻ ነው።"""
+    from openpyxl.styles import Font
+    role = _project_role(uid, project_id)
+    if role is None:
+        return
+    see_pay = role in EDIT_ROLES
+    m0 = _month_start(None)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT e.full_name, e.gender, e.education, e.field_of_study,
+                   e.job_position, e.phone, e.hired_on, e.salary, e.allowance,
+                   e.per_diem, e.emp_type,
+                   COUNT(a.id) FILTER (WHERE a.status='present') AS present,
+                   COUNT(a.id) FILTER (WHERE a.status='late')    AS late,
+                   COUNT(a.id) FILTER (WHERE a.status='absent')  AS absent,
+                   COUNT(a.id) FILTER (WHERE a.status='leave')   AS "leave"
+                   FROM hr_employees e
+                   LEFT JOIN hr_attendance a ON a.employee_id=e.id
+                        AND a.day >= %s::date AND a.day < (%s::date + interval '1 month')
+                   WHERE e.project_id=%s AND e.active
+                   GROUP BY e.id ORDER BY e.full_name""", (m0, m0, project_id))
+        emps = cur.fetchall()
+        cur.execute("""SELECT name, kind, plate_no, status, operator, note
+                   FROM hr_machinery WHERE project_id=%s AND active ORDER BY name""",
+                    (project_id,))
+        machines = cur.fetchall()
+
+    for etype, title in (("staff", "Staff"), ("daily", "Daily Workers")):
+        daily = etype == "daily"
+        header = ["No", "Full name", "Gender", "Education", "Field of study",
+                  "Position", "Phone", "Hired on", f"Present {m0[:7]}", "Late",
+                  "Absent", "Leave"]
+        widths = [5, 28, 9, 18, 22, 20, 15, 12, 14, 8, 8, 8]
+        if see_pay:
+            extra = (["Daily wage", "Total pay"] if daily
+                     else ["Salary", "Per diem", "Allowance", "Total pay"])
+            header += extra
+            widths += [12] * len(extra)
+        data, total = [], 0.0
+        for i, e in enumerate([x for x in emps if x["emp_type"] == etype], 1):
+            row = [i, e["full_name"], "ወንድ" if e["gender"] == "M" else "ሴት",
+                   EDU_LABEL.get(e["education"], e["education"] or ""),
+                   e["field_of_study"] or "", e["job_position"] or "", e["phone"] or "",
+                   e["hired_on"].isoformat() if e["hired_on"] else "",
+                   e["present"], e["late"], e["absent"], e["leave"]]
+            if see_pay:
+                s, d, a = (float(e[k] or 0) for k in ("salary", "per_diem", "allowance"))
+                pay = s + d * (e["present"] + e["late"]) + a
+                total += pay
+                row += [d, pay] if daily else [s, d, a, pay]
+            data.append(row)
+        ws = wb.create_sheet(title)
+        _xl_fill(ws, header, data, widths)
+        if see_pay and data:
+            ws.append(["", "TOTAL"] + [""] * (len(header) - 3) + [total])
+            for cell in ws[ws.max_row]:
+                cell.font = Font(bold=True)
+
+    ws2 = wb.create_sheet("Machinery")
+    _xl_fill(ws2, ["No", "Machine", "Type", "Plate / ID", "Status", "Operator", "Note"],
+             [[i, m["name"], m["kind"] or "", m["plate_no"] or "",
+               MACH_LABEL.get(m["status"], m["status"]), m["operator"] or "",
+               m["note"] or ""] for i, m in enumerate(machines, 1)],
+             [5, 26, 18, 16, 12, 20, 30])
+
+def build_xlsx(store_id, sname, move_days=30, uid=None, project_id=None):
+    """ሉሆች: Inventory፣ Re-order (ከአቅራቢ ስልክ ጋር)፣ Movements
+    + ስቶሩ ከፕሮጀክት ጋር ከተያያዘ: HR እና Machinery (uid ሲሰጥ፣ እንደ ሚናው)"""
+    from openpyxl import Workbook
+    wb = Workbook()
+    rows = store_report(store_id)
+
+    ws = wb.active
+    ws.title = "Inventory"
+    _xl_fill(ws, ["Item No", "Product name", "Category", "Supplier", "Unit",
+                  "Opening Stock", "In", "Out", "Stock Balance", "Cost", "Price",
+                  "Stock value", "Stock cost", "Re-Order Level", "Re-Order Require"],
+             [[r["item_no"], r["name"], r["category"] or "", r["supplier"] or "", r["unit"],
+               float(r["opening"]), float(r["qin"]), float(r["qout"]), float(r["balance"]),
+               float(r["cost"]), float(r["price"]), float(r["stock_value"]),
+               float(r["stock_cost"]), float(r["reorder_level"]),
+               "YES" if r["reorder"] else "NO"] for r in rows],
+             [9, 30, 16, 20, 9, 13, 10, 10, 14, 10, 10, 13, 13, 14, 16])
+
+    ws2 = wb.create_sheet("Re-order")
+    _xl_fill(ws2, ["Product name", "Category", "Balance", "Re-Order Level", "Unit",
+                   "Supplier", "Supplier phone"],
+             [[r["name"], r["category"] or "", float(r["balance"]), float(r["reorder_level"]),
+               r["unit"], r["supplier"] or "", r["supplier_phone"] or ""]
+              for r in rows if r["reorder"] or (r["balance"] == 0 and r["reorder_level"] > 0)],
+             [30, 16, 12, 14, 9, 20, 16])
+
+    since = utc_now() - timedelta(days=move_days)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT m.created_at, m.kind, m.qty, m.note, p.name AS product,
+                              u.name AS by_name
+                       FROM movements m JOIN products p ON p.id=m.product_id
+                       LEFT JOIN users u ON u.tg_id=m.by_user
+                       WHERE m.store_id=%s AND m.created_at>=%s
+                       ORDER BY m.id DESC""", (store_id, since))
+        mv = cur.fetchall()
+    ws3 = wb.create_sheet("Movements")
+    _xl_fill(ws3, ["Date/Time", "Product", "Type", "Qty", "By", "Note"],
+             [[local_ts(m["created_at"]), m["product"], KIND_LABEL.get(m["kind"], m["kind"]),
+               float(m["qty"]), m["by_name"] or "", m["note"] or ""] for m in mv],
+             [16, 30, 14, 10, 20, 30])
+
+    if uid is not None:
+        pid = project_id
+        if not pid:
+            with db() as c:
+                cur = c.cursor()
+                cur.execute("""SELECT id FROM hr_projects WHERE store_id=%s AND active
+                               ORDER BY id LIMIT 1""", (store_id,))
+                r = cur.fetchone()
+                pid = r["id"] if r else None
+        if pid:
+            _add_project_sheets(wb, pid, uid)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf, f"inventory_{sname}_{local_now().date()}.xlsx"
+
+def build_project_xlsx(project_id, uid):
+    """የአንድ ፕሮጀክት ሙሉ ሪፖርት: ስቶር (ካለ) + HR + Machinery"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name, store_id FROM hr_projects WHERE id=%s AND active",
+                    (project_id,))
+        p = cur.fetchone()
+    if not p:
+        raise BizError("ፕሮጀክቱ አልተገኘም")
+    if p["store_id"] and can(uid, p["store_id"], ROLE_VIEWER):
+        return build_xlsx(p["store_id"], store_name(p["store_id"]),
+                          uid=uid, project_id=project_id)
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.remove(wb.active)
+    _add_project_sheets(wb, project_id, uid)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf, f"project_{p['name']}_{local_now().date()}.xlsx"
+
+def summary_text(store_id, sname, days):
+    s = store_summary(store_id)
+    act = period_activity(store_id, utc_now() - timedelta(days=days))
+    n_in, q_in = act.get("in", (0, 0))
+    n_out, q_out = act.get("out", (0, 0))
+    title = "ዕለታዊ" if days == 1 else "ሳምንታዊ"
+    lines = [f"📈 {title} ማጠቃለያ — 🏪 {sname}",
+             f"📅 {local_now().strftime('%d/%m/%Y')}", "",
+             f"📥 ገቢ: {n_in} ምዝገባ ({fmt(q_in)})",
+             f"📤 ወጪ: {n_out} ምዝገባ ({fmt(q_out)})", "",
+             f"📦 የዕቃ ዋጋ: {fmt(s['stock_value'])} ብር",
+             f"💰 ኮስት: {fmt(s['stock_cost'])} ብር",
+             f"⚠️ ሪ-ኦርደር: {s['reorder']}    ❌ ያለቀ: {s['out_of_stock']}"]
+    low = [r for r in store_report(store_id) if r["reorder"]]
+    if low:
+        lines += ["", "ለማዘዝ የሚያስፈልጉ:"]
+        for r in low[:15]:
+            sup = f" — 🚚 {r['supplier']}" if r["supplier"] else ""
+            lines.append(f"• {r['name']}: {fmt(r['balance'])} {r['unit']}{sup}")
+        if len(low) > 15:
+            lines.append(f"... እና ሌሎች {len(low) - 15} (ሙሉውን በኤክሴል ይመልከቱ)")
+    return "\n".join(lines)
+
+# ============================== ማሳወቂያዎች ==============================
+def fmt(n):
+    try:
+        return f"{float(n):,.2f}".rstrip("0").rstrip(".")
+    except Exception:
+        return str(n)
+
+async def safe_send(bot, chat_id, text, **kw):
+    try:
+        await bot.send_message(chat_id, text, **kw)
+    except Exception as e:
+        log.warning("መልእክት ወደ %s አልተላከም: %s", chat_id, e)
+
+async def notify_if_low(bot, store_id, product_id, old, new):
+    """ቀሪው የሪ-ኦርደር ደረጃን ሲያቋርጥ (ወይም ሲያልቅ) አንድ ጊዜ ማሳወቅ"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT sp.reorder_level, p.name, p.unit, s.name AS sname,
+                              su.name AS supplier, su.phone
+                       FROM store_products sp
+                       JOIN products p ON p.id=sp.product_id
+                       JOIN stores s ON s.id=sp.store_id
+                       LEFT JOIN suppliers su ON su.id=p.supplier_id
+                       WHERE sp.store_id=%s AND sp.product_id=%s""",
+                    (store_id, product_id))
+        r = cur.fetchone()
+    if not r or not crossed_low(r["reorder_level"], old, new):
+        return
+    head = "❌ አልቋል" if new <= 0 else "⚠️ ሪ-ኦርደር ያስፈልጋል"
+    text = (f"{head}\n🏪 {r['sname']}\n📦 {r['name']}\n"
+            f"ቀሪ: {fmt(new)} {r['unit']}  (ደረጃ: {fmt(r['reorder_level'])})")
+    if r["supplier"]:
+        text += f"\n🚚 {r['supplier']}" + (f"  📞 {r['phone']}" if r["phone"] else "")
+    for m in alert_recipients(store_id):
+        await safe_send(bot, m, text)
+
+async def notify_transfer_request(bot, tid, hub_id, to_store, product_id, qty):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT p.name pn, s.name sn FROM products p, stores s
+                       WHERE p.id=%s AND s.id=%s""", (product_id, to_store))
+        info = cur.fetchone()
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ አጽድቅ", callback_data=f"trd:ok:{tid}"),
+        InlineKeyboardButton("❌ ከልክል", callback_data=f"trd:no:{tid}")]])
+    for m in alert_recipients(hub_id):
+        await safe_send(bot, m,
+                        f"🔔 አዲስ የዕቃ ጥያቄ #{tid}\n🏪 {info['sn']}\n📦 {info['pn']}\n"
+                        f"ብዛት: {fmt(qty)}", reply_markup=markup)
+
+async def notify_transfer_decision(bot, t, ok):
+    tid = t["id"]
+    msg = (f"✅ ጥያቄዎ #{tid} ጸድቋል፣ ዕቃው ወደ ስቶርዎ ገብቷል።" if ok
+           else f"❌ ጥያቄዎ #{tid} ተከልክሏል።")
+    await safe_send(bot, t["requested_by"], msg)
+
+async def send_report(bot, chat_id, store_id, days):
+    sname = store_name(store_id)
+    await bot.send_message(chat_id, summary_text(store_id, sname, days)[:4000])
+    buf, fname = build_xlsx(store_id, sname, uid=chat_id)
+    await bot.send_document(chat_id, document=buf, filename=fname,
+                            caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+
+async def run_due_reports(bot):
+    now = local_now()
+    today = now.date()
+    if now.hour < REPORT_HOUR:
+        return
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT user_id, store_id, freq, last_sent FROM report_subs")
+        subs = cur.fetchall()
+    for s in subs:
+        last = s["last_sent"]
+        if s["freq"] == "daily":
+            due, days = (last is None or last < today), 1
+        else:
+            due, days = (last is None or (today - last).days >= 7), 7
+        if not due:
+            continue
+        try:
+            if can(s["user_id"], s["store_id"], ROLE_VIEWER):
+                await send_report(bot, s["user_id"], s["store_id"], days)
+        except Exception as e:
+            log.warning("ሪፖርት አልተላከም (%s): %s", s["user_id"], e)
+        with db() as c:      # አልተሳካም ቢሆንም ደጋግሞ እንዳይሞክር ምልክት ይደረጋል
+            cur = c.cursor()
+            cur.execute("""UPDATE report_subs SET last_sent=%s
+                           WHERE user_id=%s AND store_id=%s""",
+                        (today, s["user_id"], s["store_id"]))
+
+async def scheduler(bot):
+    """በየ10 ደቂቃው ጊዜው የደረሰ ሪፖርት ካለ ይልካል (ሰርቨሩ ከተኛ በኋላ ሲነቃም ይልካል)"""
+    while True:
+        try:
+            await run_due_reports(bot)
+        except Exception:
+            log.exception("የሪፖርት ሰዓት ቆጣሪ ስህተት")
+        await asyncio.sleep(600)
+
+# ============================== የቦት ትዕዛዞች ==============================
+(ST_PICK_STORE, ST_SEARCH, ST_PICK_PRODUCT, ST_QTY, ST_NOTE,
+ ST_NEWPROD_NAME, ST_NEWPROD_COST, ST_NEWPROD_PRICE,
+ ST_NEWSTORE_NAME, ST_GRANT_ID,
+ ST_NEWPROD_UNIT, ST_NEWPROD_CAT, ST_NEWPROD_SUP,
+ ST_NEWCAT_NAME, ST_NEWSUP_NAME, ST_NEWSUP_PHONE) = range(16)
+
+BACK = [InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]
+
+def main_menu(uid):
+    rows = [
+        [InlineKeyboardButton("📥 ገቢ መመዝገብ", callback_data="mv:in"),
+         InlineKeyboardButton("📤 ወጪ መመዝገብ", callback_data="mv:out")],
+        [InlineKeyboardButton("📦 ቀሪ ዕቃ ማየት", callback_data="rep:stock"),
+         InlineKeyboardButton("🔎 ዕቃ መፈለግ", callback_data="rep:search")],
+        [InlineKeyboardButton("⚠️ ሪ-ኦርደር", callback_data="rep:reorder"),
+         InlineKeyboardButton("❌ ያለቀ ዕቃ", callback_data="rep:out")],
+        [InlineKeyboardButton("🔄 ከቋት ዕቃ መጠየቅ", callback_data="tr:new"),
+         InlineKeyboardButton("📋 የዝውውር ጥያቄዎች", callback_data="tr:list")],
+        [InlineKeyboardButton("📈 ዕለታዊ ማጠቃለያ", callback_data="rep:daily"),
+         InlineKeyboardButton("🧾 ታሪክ", callback_data="hist:menu")],
+        [InlineKeyboardButton("📑 ኤክሴል አውርድ", callback_data="rep:xlsx"),
+         InlineKeyboardButton("🗓️ ሪፖርት ምዝገባ", callback_data="sub:menu")],
+    ]
+    app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
+    if app_url.startswith("https://"):
+        rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
+                                          web_app=WebAppInfo(url=app_url + "/app?v=3"))])
+    if is_manager_anywhere(uid):
+        rows.append([InlineKeyboardButton("👥 ቡድን", callback_data="team:menu"),
+                     InlineKeyboardButton("🎚️ ሪ-ኦርደር ደረጃ", callback_data="rl:start")])
+    if is_admin(uid):
+        rows.append([InlineKeyboardButton("⚙️ የፕሮጀክት አስተዳደር", callback_data="adm:menu")])
+    return InlineKeyboardMarkup(rows)
+
+async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    u = update.effective_user
+    upsert_user(u)
+    stores = my_stores(u.id)
+    if not stores and not is_admin(u.id):
+        await update.message.reply_text(
+            f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!! - Water Works Corporation\n\n"
+            f"{u.first_name}፣ ምን ማድረግ ይፈልጋሉ?",
+            reply_markup=main_menu(u.id))
+        return
+    await update.message.reply_text(
+        f"👋 እንኳን ወደ ውሃ ስራዎች ኮርፖሬሽን በሰላም መጣችሁ!!!/ Water Works Corporation {u.first_name}!\n"
+        f"ምን ማድረግ ይፈልጋሉ?",
+        reply_markup=main_menu(u.id))
+
+async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("ምን ማድረግ ይፈልጋሉ?:", reply_markup=main_menu(update.effective_user.id))
+
+async def cmd_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(f"🆔 የእርስዎ ቴሌግራም ቁጥር: {update.effective_user.id}")
+
+def store_keyboard(uid, prefix, min_role=ROLE_VIEWER):
+    btns = []
+    for s in my_stores(uid):
+        if ROLE_RANK[s["role"]] >= ROLE_RANK[min_role]:
+            tag = "🏭 " if s["is_hub"] else "🏪 "
+            btns.append([InlineKeyboardButton(tag + s["name"],
+                                              callback_data=f"{prefix}:{s['id']}")])
+    btns.append(BACK)
+    return InlineKeyboardMarkup(btns)
+
+async def cb_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data.clear()
+    await q.edit_message_text("ዋና ምናሌ:", reply_markup=main_menu(q.from_user.id))
+    return ConversationHandler.END
+
+# ---------- ገቢ / ወጪ / ፍለጋ / ሪ-ኦርደር ደረጃ: የጋራ ፍሰት ----------
+async def _ask_store(q, ctx, kind, min_role, title):
+    ctx.user_data["kind"] = kind
+    kb = store_keyboard(q.from_user.id, "mvs", min_role)
+    if len(kb.inline_keyboard) <= 1:
+        await q.edit_message_text("ለዚህ ሥራ የሚያስችል ስቶር የለዎትም።", reply_markup=kb)
+        return ConversationHandler.END
+    await q.edit_message_text(title, reply_markup=kb)
+    return ST_PICK_STORE
+
+async def mv_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    kind = q.data.split(":")[1]
+    label = "ገቢ" if kind == "in" else "ወጪ"
+    return await _ask_store(q, ctx, kind, ROLE_KEEPER, f"{label} የሚመዘገብበትን ስቶር ይምረጡ:")
+
+async def lk_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    return await _ask_store(q, ctx, "lookup", ROLE_VIEWER, "ዕቃው የሚፈለግበትን ስቶር ይምረጡ:")
+
+async def rl_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    return await _ask_store(q, ctx, "reorder", ROLE_MANAGER,
+                            "የሪ-ኦርደር ደረጃ የሚቀየርበትን ስቶር ይምረጡ:")
+
+async def mv_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["store_id"] = int(q.data.split(":")[1])
+    await q.edit_message_text("🔎 የዕቃውን ስም (ወይም የስሙን ከፊል) ይጻፉ:")
+    return ST_SEARCH
+
+async def mv_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.strip()
+    sid = ctx.user_data["store_id"]
+    found = search_products(sid, text, 60)
+    if not found:
+        await update.message.reply_text("ምንም ዕቃ አልተገኘም። ሌላ ስም ይሞክሩ:")
+        return ST_SEARCH
+    btns = [[InlineKeyboardButton(f"{p['name']}  (ቀሪ {fmt(p['bal'])})",
+                                  callback_data=f"mvp:{p['id']}")] for p in found]
+    btns.append(BACK)
+    more = "\n(ተጨማሪ ለማጥበብ ቃል ጨምረው ይጻፉ)" if len(found) >= 60 else ""
+    await update.message.reply_text(f"🔎 {len(found)} ዕቃዎች ተገኝተዋል — ወደ ታች ያሸብልሉ ⬇️{more}",
+                                    reply_markup=InlineKeyboardMarkup(btns))
+    return ST_PICK_PRODUCT
+
+# አጠቃቀም:  /alias ሲሚንቶ = cement, ሴመንት, dangote   (ለአስተዳዳሪ ብቻ)
+async def cmd_alias(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        await update.message.reply_text("❌ ለአስተዳዳሪ ብቻ")
+        return
+    raw = update.message.text.partition(" ")[2]
+    if "=" not in raw:
+        await update.message.reply_text("አጠቃቀም:\n/alias ሲሚንቶ = cement, ሴመንት")
+        return
+    left, _, right = raw.partition("=")
+    aliases = [a.strip() for a in right.split(",") if a.strip()]
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT id, name FROM products WHERE active AND name ILIKE %s ORDER BY name LIMIT 6",
+                    (f"%{left.strip()}%",))
+        found = cur.fetchall()
+        if len(found) != 1:
+            names = "\n".join("• " + f["name"] for f in found) or "ምንም አልተገኘም"
+            await update.message.reply_text(
+                f"አንድ ዕቃ ብቻ መለየት አልተቻለም፤ ስሙን ይበልጥ ያሳጥሩ/ያብራሩ:\n{names}")
+            return
+        p = found[0]
+        for a in aliases:
+            cur.execute("""INSERT INTO product_aliases (product_id, alias)
+                           VALUES (%s,%s) ON CONFLICT DO NOTHING""", (p["id"], a))
+        audit(cur, uid, "product_edit", None, f"{p['name']}: ተለዋጭ ስሞች + {', '.join(aliases)}")
+    await update.message.reply_text(f"✅ «{p['name']}» ላይ ተጨምሯል: {', '.join(aliases)}")
+
+async def mv_product(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    pid = int(q.data.split(":")[1])
+    ctx.user_data["product_id"] = pid
+    kind = ctx.user_data.get("kind")
+    if kind == "lookup":
+        r = next((x for x in store_report(ctx.user_data["store_id"]) if x["id"] == pid), None)
+        if not r:
+            text = "ዕቃው አልተገኘም።"
+        else:
+            text = (f"📦 {r['name']}\n"
+                    f"ምድብ: {r['category'] or '—'}\n"
+                    f"አቅራቢ: {r['supplier'] or '—'}"
+                    + (f"  📞 {r['supplier_phone']}" if r["supplier_phone"] else "") + "\n\n"
+                    f"ቀሪ: {fmt(r['balance'])} {r['unit']}\n"
+                    f"ገቢ: {fmt(r['qin'])}   ወጪ: {fmt(r['qout'])}\n"
+                    f"ሪ-ኦርደር ደረጃ: {fmt(r['reorder_level'])}"
+                    f"{'  ⚠️' if r['reorder'] else ''}\n"
+                    f"ኮስት: {fmt(r['cost'])}   ዋጋ: {fmt(r['price'])} ብር")
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([BACK]))
+        ctx.user_data.clear()
+        return ConversationHandler.END
+    if kind == "reorder":
+        await q.edit_message_text("አዲሱን የሪ-ኦርደር ደረጃ ይጻፉ (0 ከጻፉ ማስጠንቀቂያው ይዘጋል):")
+    else:
+        await q.edit_message_text("ብዛቱን ይጻፉ (ቁጥር ብቻ):")
+    return ST_QTY
+
+async def mv_qty_router(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    k = ctx.user_data.get("kind")
+    if k == "transfer":
+        return await tr_qty(update, ctx)
+    if k == "reorder":
+        return await rl_set(update, ctx)
+    return await mv_qty(update, ctx)
+
+async def mv_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        qty = float(update.message.text.replace(",", "").strip())
+        if qty <= 0:
+            raise ValueError
+    except Exception:
+        await update.message.reply_text("❗ ልክ ያልሆነ ብዛት። ከዜሮ የሚበልጥ ቁጥር ይጻፉ:")
+        return ST_QTY
+    ctx.user_data["qty"] = qty
+    await update.message.reply_text("📝 ማስታወሻ ካለ ይጻፉ (ለምሳሌ ለየትኛው ፕሮጀክት)፤ ከሌለ «-» ይላኩ:")
+    return ST_NOTE
+
+async def mv_note(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    note = update.message.text.strip()
+    note = None if note == "-" else note
+    d = ctx.user_data
+    uid = update.effective_user.id
+    try:
+        mid, newbal, oldbal = record_movement(uid, d["store_id"], d["product_id"],
+                                              d["kind"], d["qty"], note)
+        label = "ገቢ" if d["kind"] == "in" else "ወጪ"
+        await update.message.reply_text(
+            f"✅ {label} ተመዝግቧል (#{mid})\nአዲስ ቀሪ: {fmt(newbal)}",
+            reply_markup=main_menu(uid))
+        await notify_if_low(ctx.bot, d["store_id"], d["product_id"], oldbal, newbal)
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+async def rl_set(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        lvl = float(update.message.text.replace(",", "").strip())
+        if lvl < 0:
+            raise ValueError
+    except Exception:
+        await update.message.reply_text("❗ ልክ ያልሆነ ቁጥር። 0 ወይም ከዚያ በላይ ይጻፉ:")
+        return ST_QTY
+    d = ctx.user_data
+    uid = update.effective_user.id
+    try:
+        set_reorder_level(uid, d["store_id"], d["product_id"], lvl)
+        await update.message.reply_text(f"✅ የሪ-ኦርደር ደረጃ ወደ {fmt(lvl)} ተቀይሯል።",
+                                        reply_markup=main_menu(uid))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+# ---------- ሪፖርቶች ----------
+async def rep_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    kind = q.data.split(":")[1]
+    kb = store_keyboard(q.from_user.id, f"reps_{kind}")
+    await q.edit_message_text("ስቶር ይምረጡ:", reply_markup=kb)
+
+async def rep_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    head, sid = q.data.split(":")
+    kind = head.split("_")[1]
+    sid = int(sid)
+    uid = q.from_user.id
+    if not can(uid, sid, ROLE_VIEWER):
+        await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም")
+        return
+    sname = store_name(sid)
+    back = InlineKeyboardMarkup([BACK])
+    if kind == "xlsx":
+        buf, fname = build_xlsx(sid, sname, uid=uid)
+        await ctx.bot.send_document(q.message.chat_id, document=buf, filename=fname,
+                                    caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+        return
+    if kind == "daily":
+        await q.edit_message_text(summary_text(sid, sname, 1)[:4000], reply_markup=back)
+        return
+    rows = store_report(sid)
+    s = store_summary(sid)
+    if kind == "reorder":
+        rows = [r for r in rows if r["reorder"]]
+        title = "⚠️ ሪ-ኦርደር የሚያስፈልጋቸው"
+    elif kind == "out":
+        rows = [r for r in rows if r["sold_out"]]
+        title = "❌ ያለቁ ዕቃዎች"
+    else:
+        rows = [r for r in rows if r["balance"] != 0 or r["qin"] != 0]
+        title = "📦 ቀሪ ዕቃ"
+    lines = [f"{title} — 🏪 {sname}", ""]
+    for r in rows[:40]:
+        lines.append(f"• {r['name']}: {fmt(r['balance'])} {r['unit']}")
+    if len(rows) > 40:
+        lines.append(f"... እና ሌሎች {len(rows)-40} ዕቃዎች (ሙሉውን በሚኒ አፕ ወይም በኤክሴል ይመልከቱ)")
+    if not rows:
+        lines.append("ምንም የለም።")
+    lines += ["", f"ጠቅላላ ዕቃ ቆጠራ: {fmt(s['current_stock'])}",
+              f"የዕቃ ዋጋ: {fmt(s['stock_value'])} ብር",
+              f"ኮስት: {fmt(s['stock_cost'])} ብር",
+              f"ሪ-ኦርደር: {s['reorder']}   ያለቀ: {s['out_of_stock']}"]
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=back)
+
+# ---------- ታሪክ እና የለውጥ ምዝግብ ----------
+async def hist_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("ታሪኩ የሚታይበትን ስቶር ይምረጡ:",
+                              reply_markup=store_keyboard(q.from_user.id, "hs"))
+
+async def hist_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    uid = q.from_user.id
+    if not can(uid, sid, ROLE_VIEWER):
+        await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም")
+        return
+    rows = recent_movements(sid, 10)
+    lines = [f"🧾 የቅርብ ጊዜ እንቅስቃሴዎች — 🏪 {store_name(sid)}", ""]
+    for r in rows:
+        lines.append(f"#{r['id']} {r['when']} · {r['kind_label']} {fmt(r['qty'])} · "
+                     f"{r['product']} · {r['by_name'] or ''}")
+    if not rows:
+        lines.append("ምንም እንቅስቃሴ የለም።")
+    btns = []
+    if can(uid, sid, ROLE_MANAGER):
+        for r in rows:
+            if not r["transfer_id"]:
+                btns.append([InlineKeyboardButton(f"↩️ #{r['id']} ሰርዝ",
+                                                  callback_data=f"undo:{r['id']}")])
+        btns.append([InlineKeyboardButton("📜 የለውጥ ምዝግብ", callback_data=f"aud:{sid}")])
+    btns.append(BACK)
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup(btns))
+
+async def hist_undo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    try:
+        m = undo_movement(q.from_user.id, int(q.data.split(":")[1]))
+        await q.edit_message_text(f"✅ ምዝገባ #{m['id']} ተሰርዟል (በምዝግብ ውስጥ ይቀራል)።",
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
+
+async def audit_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    try:
+        rows = audit_rows(q.from_user.id, sid, 20)
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
+        return
+    lines = [f"📜 የለውጥ ምዝግብ — 🏪 {store_name(sid)}", ""]
+    for r in rows:
+        lines.append(f"{r['when']} · {r['by_name'] or '?'} · {r['label']}"
+                     + (f" · {r['detail']}" if r["detail"] else ""))
+    if not rows:
+        lines.append("ምንም የለም።")
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup([BACK]))
+
+# ---------- ቡድን (የተጠቃሚ ፈቃድ) ----------
+async def team_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("ቡድኑን የሚያዩበትን ስቶር ይምረጡ:",
+                              reply_markup=store_keyboard(q.from_user.id, "tm", ROLE_MANAGER))
+
+async def team_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    try:
+        members = list_members(q.from_user.id, sid)
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
+        return
+    lines = [f"👥 ቡድን — 🏪 {store_name(sid)}", ""]
+    btns = []
+    for m in members:
+        lines.append(f"• {m['name']} — {ROLE_LABEL.get(m['role'], m['role'])}")
+        btns.append([InlineKeyboardButton(f"✏️ {m['name']}",
+                                          callback_data=f"tmu:{sid}:{m['tg_id']}")])
+    if not members:
+        lines.append("እስካሁን አባል የለም።")
+    btns.append([InlineKeyboardButton("➕ አባል ጨምር", callback_data="adm:grant")])
+    btns.append(BACK)
+    await q.edit_message_text("\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup(btns))
+
+async def team_user(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, sid, tid = q.data.split(":")
+    btns = [[InlineKeyboardButton(ROLE_LABEL[r], callback_data=f"tmr:{sid}:{tid}:{r}")]
+            for r in (ROLE_MANAGER, ROLE_KEEPER, ROLE_VIEWER)]
+    btns.append([InlineKeyboardButton("🚫 ከስቶሩ አስወግድ", callback_data=f"tmr:{sid}:{tid}:none")])
+    btns.append(BACK)
+    await q.edit_message_text(f"👤 {user_name(int(tid))}\nአዲሱን ሚና ይምረጡ:",
+                              reply_markup=InlineKeyboardMarkup(btns))
+
+async def team_role(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, sid, tid, role = q.data.split(":")
+    sid, tid = int(sid), int(tid)
+    back = InlineKeyboardMarkup([BACK])
+    try:
+        if role == "none":
+            revoke_role(q.from_user.id, tid, sid)
+            await q.edit_message_text("✅ ከስቶሩ ተወግዷል", reply_markup=back)
+            await safe_send(ctx.bot, tid, f"ከ🏪 {store_name(sid)} ተወግደዋል።")
+        else:
+            grant_role(q.from_user.id, tid, sid, role)
+            await q.edit_message_text(f"✅ {ROLE_LABEL[role]} ተሰጥቷል", reply_markup=back)
+            await safe_send(ctx.bot, tid,
+                            f"🎉 በ🏪 {store_name(sid)} ሚናዎ ተቀይሯል: {ROLE_LABEL[role]}\n/start ይበሉ።")
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=back)
+
+# ---------- የሪፖርት ምዝገባ ----------
+async def sub_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("ሪፖርት የሚደርስዎትን ስቶር ይምረጡ:",
+                              reply_markup=store_keyboard(q.from_user.id, "sbs"))
+
+async def sub_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    sid = int(q.data.split(":")[1])
+    cur_f = get_report_sub(q.from_user.id, sid)
+    btns = [[InlineKeyboardButton(("✅ " if cur_f == f else "") + FREQ_LABEL[f],
+                                  callback_data=f"sbf:{sid}:{f}")]
+            for f in ("daily", "weekly", "off")]
+    btns.append(BACK)
+    await q.edit_message_text(
+        f"🗓️ {store_name(sid)}\nማጠቃለያ እና የኤክሴል ፋይል ጠዋት {REPORT_HOUR}:00 ላይ ይላክልዎታል።\n"
+        f"አሁን: {FREQ_LABEL[cur_f]}", reply_markup=InlineKeyboardMarkup(btns))
+
+async def sub_set(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, sid, f = q.data.split(":")
+    try:
+        set_report_sub(q.from_user.id, int(sid), f)
+        await q.edit_message_text(f"✅ የሪፖርት ምዝገባ: {FREQ_LABEL[f]}",
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=InlineKeyboardMarkup([BACK]))
+
+# ---------- ዝውውር ጥያቄ ----------
+async def tr_new(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    hub = get_hub()
+    btns = []
+    for s in my_stores(q.from_user.id):
+        if not s["is_hub"] and ROLE_RANK[s["role"]] >= ROLE_RANK[ROLE_KEEPER]:
+            btns.append([InlineKeyboardButton("🏪 " + s["name"], callback_data=f"trs:{s['id']}")])
+    if not hub or not btns:
+        await q.edit_message_text("ለማዘዝ የሚያስችል ብራንች ስቶር ወይም ማዕከላዊ ቋት የለም።",
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
+        return ConversationHandler.END
+    btns.append(BACK)
+    await q.edit_message_text(f"ከ🏭 {hub['name']} ዕቃ የሚጠይቀውን ብራንች ይምረጡ:",
+                              reply_markup=InlineKeyboardMarkup(btns))
+    ctx.user_data["kind"] = "transfer"
+    return ST_PICK_STORE
+
+async def tr_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["to_store"] = int(q.data.split(":")[1])
+    hub = get_hub()
+    ctx.user_data["store_id"] = hub["id"]     # ዕቃው የሚፈለገው ከቋቱ ዝርዝር ነው
+    await q.edit_message_text("🔎 የሚጠይቁትን ዕቃ ስም ይጻፉ:")
+    return ST_SEARCH
+
+async def tr_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        qty = float(update.message.text.replace(",", "").strip())
+        if qty <= 0:
+            raise ValueError
+    except Exception:
+        await update.message.reply_text("❗ ልክ ያልሆነ ብዛት። እንደገና ይጻፉ:")
+        return ST_QTY
+    d = ctx.user_data
+    uid = update.effective_user.id
+    try:
+        tid, hub_id = request_transfer(uid, d["to_store"], d["product_id"], qty)
+        await update.message.reply_text(f"✅ ጥያቄ #{tid} ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ያሳውቅዎታል።",
+                                        reply_markup=main_menu(uid))
+        await notify_transfer_request(ctx.bot, tid, hub_id, d["to_store"], d["product_id"], qty)
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+async def tr_decide(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, act, tid = q.data.split(":")
+    tid = int(tid)
+    try:
+        t, ok = decide_transfer(q.from_user.id, tid, act == "ok")
+        await q.edit_message_text(("✅ ጸድቋል" if ok else "❌ ተከልክሏል") + f" — ጥያቄ #{tid}")
+        await notify_transfer_decision(ctx.bot, t, ok)
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}")
+
+async def tr_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    rows = pending_transfers(q.from_user.id)
+    if not rows:
+        await q.edit_message_text("ለማጽደቅ የሚጠብቅ ጥያቄ የለም።",
+                                  reply_markup=InlineKeyboardMarkup([BACK]))
+        return
+    await q.edit_message_text(f"📋 {len(rows)} ጥያቄዎች ይጠብቃሉ:")
+    for t in rows[:10]:
+        await ctx.bot.send_message(
+            q.message.chat_id,
+            f"#{t['id']}  🏪 {t['sname']}\n📦 {t['pname']}\nብዛት: {fmt(t['qty'])}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ አጽድቅ", callback_data=f"trd:ok:{t['id']}"),
+                InlineKeyboardButton("❌ ከልክል", callback_data=f"trd:no:{t['id']}")]]))
+
+# ============================== የአስተዳደር ምናሌ (ለድርጅት አስተዳዳሪ) ==============================
+async def adm_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if not is_admin(q.from_user.id):
+        await q.edit_message_text("❌ ለአስተዳዳሪ ብቻ")
+        return
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🏗 አዲስ ፕሮጀክት", callback_data="adm:newstore"),
+         InlineKeyboardButton("🏭 ቋት ሰይም", callback_data="adm:newhub")],
+        [InlineKeyboardButton("📦 አዲስ ዕቃ", callback_data="adm:newprod"),
+         InlineKeyboardButton("👤 ሚና ስጥ", callback_data="adm:grant")],
+        [InlineKeyboardButton("🏷️ አዲስ ምድብ", callback_data="adm:newcat"),
+         InlineKeyboardButton("🚚 አዲስ አቅራቢ", callback_data="adm:newsup")],
+        [InlineKeyboardButton("📥 ከኤክሴል አስገባ", callback_data="adm:import")],
+        BACK,
+    ])
+    await q.edit_message_text("⚙️ የፕሮጀክት አስተዳደር:", reply_markup=kb)
+
+async def adm_newstore(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["is_hub"] = (q.data == "adm:newhub")
+    await q.edit_message_text("የፕሮጀክት ስም ይጻፉ:")
+    return ST_NEWSTORE_NAME
+
+async def adm_newstore_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    try:
+        sid = create_store(uid, update.message.text, ctx.user_data.get("is_hub", False))
+        hr_project_save(uid, {"name": update.message.text.strip(), "store_id": sid})
+        await update.message.reply_text("✅ ፕሮጀክቱ ከነስቶሩ ተፈጥሯል።", reply_markup=main_menu(uid))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+# --- አዲስ ምድብ / አቅራቢ ---
+async def adm_newcat(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("የምድቡን ስም ይጻፉ (ለምሳሌ: ሲሚንቶ፣ ብረት፣ ቀለም):")
+    return ST_NEWCAT_NAME
+
+async def adm_newcat_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    try:
+        add_category(uid, update.message.text)
+        await update.message.reply_text("✅ ምድቡ ተጨምሯል።", reply_markup=main_menu(uid))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+async def adm_newsup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("የአቅራቢውን ስም ይጻፉ:")
+    return ST_NEWSUP_NAME
+
+async def adm_newsup_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    ctx.user_data["supname"] = update.message.text.strip()
+    await update.message.reply_text("📞 ስልክ ቁጥር ይጻፉ፤ ከሌለ «-» ይላኩ:")
+    return ST_NEWSUP_PHONE
+
+async def adm_newsup_phone(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    phone = update.message.text.strip()
+    phone = None if phone == "-" else phone
+    try:
+        add_supplier(uid, ctx.user_data["supname"], phone)
+        await update.message.reply_text("✅ አቅራቢው ተጨምሯል።", reply_markup=main_menu(uid))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+# --- አዲስ ዕቃ: ስም → ኮስት → ዋጋ → መለኪያ → ምድብ → አቅራቢ ---
+async def adm_newprod(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text("የዕቃውን ስም ይጻፉ:")
+    return ST_NEWPROD_NAME
+
+async def adm_newprod_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    ctx.user_data["pname"] = update.message.text.strip()
+    await update.message.reply_text("የአንዱ ዋጋ (Cost Per Unit) በብር ይጻፉ:")
+    return ST_NEWPROD_COST
+
+async def adm_newprod_cost(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        v = float(update.message.text.replace(",", ""))
+        if v < 0:
+            raise ValueError
+        ctx.user_data["pcost"] = v
+    except Exception:
+        await update.message.reply_text("❗ ቁጥር ይጻፉ:")
+        return ST_NEWPROD_COST
+    await update.message.reply_text("የመሸጫ ዋጋ (Price Per Unit) ይጻፉ:")
+    return ST_NEWPROD_PRICE
+
+async def adm_newprod_price(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        v = float(update.message.text.replace(",", ""))
+        if v < 0:
+            raise ValueError
+        ctx.user_data["pprice"] = v
+    except Exception:
+        await update.message.reply_text("❗ ልክ ያልሆነ ዋጋ። ቁጥር ይጻፉ:")
+        return ST_NEWPROD_PRICE
+    btns = [[InlineKeyboardButton(u, callback_data=f"pu:{i}")] for i, u in enumerate(UNITS)]
+    await update.message.reply_text("መለኪያ (ክፍል) ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
+    return ST_NEWPROD_UNIT
+
+async def adm_np_unit(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["punit"] = UNITS[int(q.data.split(":")[1])]
+    btns = [[InlineKeyboardButton(c["name"], callback_data=f"pc:{c['id']}")]
+            for c in list_categories()]
+    btns.append([InlineKeyboardButton("— ምድብ የለም —", callback_data="pc:0")])
+    await q.edit_message_text("ምድብ ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
+    return ST_NEWPROD_CAT
+
+async def adm_np_cat(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    cid = int(q.data.split(":")[1])
+    cats = {c["id"]: c["name"] for c in list_categories()}
+    ctx.user_data["pcat"] = cats.get(cid)
+    btns = [[InlineKeyboardButton(s["name"], callback_data=f"ps:{s['id']}")]
+            for s in list_suppliers()]
+    btns.append([InlineKeyboardButton("— አቅራቢ የለም —", callback_data="ps:0")])
+    await q.edit_message_text("አቅራቢ ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
+    return ST_NEWPROD_SUP
+
+async def adm_np_sup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    sid = int(q.data.split(":")[1]) or None
+    d = ctx.user_data
+    try:
+        add_product(uid, d["pname"], d["punit"], d["pcost"], d["pprice"], d.get("pcat"), sid)
+        await q.edit_message_text("✅ ዕቃው ተጨምሯል (በሁሉም ስቶር)።", reply_markup=main_menu(uid))
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=main_menu(uid))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+# --- ሚና መስጠት: ደረጃ 1 ስቶር፣ 2 ሰውየው፣ 3 ሚና ---
+async def adm_grant(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    kb = store_keyboard(q.from_user.id, "grs", ROLE_MANAGER)
+    await q.edit_message_text("ሚና የሚሰጡበትን ስቶር ይምረጡ:", reply_markup=kb)
+    return ST_PICK_STORE
+
+async def adm_grant_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["gstore"] = int(q.data.split(":")[1])
+    await q.edit_message_text("የሰውየውን ቴሌግራም ቁጥር ይጻፉ (ሰውየው /myid ብሎ ያገኘዋል):")
+    return ST_GRANT_ID
+
+async def adm_grant_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        ctx.user_data["gtarget"] = int(update.message.text.strip())
+    except Exception:
+        await update.message.reply_text("❗ ቁጥር ብቻ ይጻፉ:")
+        return ST_GRANT_ID
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(ROLE_LABEL[ROLE_MANAGER], callback_data=f"grr:{ROLE_MANAGER}")],
+        [InlineKeyboardButton(ROLE_LABEL[ROLE_KEEPER], callback_data=f"grr:{ROLE_KEEPER}")],
+        [InlineKeyboardButton(ROLE_LABEL[ROLE_VIEWER], callback_data=f"grr:{ROLE_VIEWER}")],
+        [InlineKeyboardButton("🚫 ሚና ሰርዝ", callback_data="grr:none")],
+    ])
+    await update.message.reply_text("ሚናውን ይምረጡ:", reply_markup=kb)
+    return ST_NOTE
+
+async def adm_grant_role(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    role = q.data.split(":")[1]
+    d = ctx.user_data
+    try:
+        if role == "none":
+            revoke_role(q.from_user.id, d["gtarget"], d["gstore"])
+            msg = "✅ ሚናው ተሰርዟል"
+        else:
+            grant_role(q.from_user.id, d["gtarget"], d["gstore"], role)
+            msg = f"✅ {ROLE_LABEL[role]} ተሰጥቷል"
+            await safe_send(ctx.bot, d["gtarget"],
+                            f"🎉 አዲስ ሚና ተሰጥቶዎታል: {ROLE_LABEL[role]}\n/start ይበሉ።")
+        await q.edit_message_text(msg, reply_markup=main_menu(q.from_user.id))
+    except BizError as e:
+        await q.edit_message_text(f"❌ {e}", reply_markup=main_menu(q.from_user.id))
+    ctx.user_data.clear()
+    return ConversationHandler.END
+
+# --- ከአሮጌው ኤክሴል ማስገባት ---
+async def adm_import(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["await_xlsx"] = True
+    await q.edit_message_text(
+        "📥 የኤክሴል ፋይሉን (.xlsx ወይም .xlsm) እዚህ ይላኩ።\n"
+        "«Product Master» ሉህ ዕቃዎችን፣ «STOCK In- Out» ሉህ ደግሞ እንቅስቃሴዎችን ወደ ቋቱ ያስገባል።\n"
+        "⚠️ እንቅስቃሴዎች አንድ ጊዜ ብቻ ነው የሚገቡት።")
+
+async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        return
+    fname = (update.message.document.file_name or "").lower()
+    # ሰርቨሩ እንደገና ቢነሳም (ማህደረ ትውስታ ቢጠፋም) የኤክሴል ፋይል ከአስተዳዳሪ ሲላክ ይሰራል
+    if not (ctx.user_data.get("await_xlsx") or fname.endswith((".xlsx", ".xlsm"))):
+        await update.message.reply_text(
+            "ፋይሉ የኤክሴል (.xlsx ወይም .xlsm) አይደለም። ለማስገባት ኤክሴል ፋይል ይላኩ።")
+        return
+    hub = get_hub()
+    if not hub:
+        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (⚙️ አስተዳደር → 🏭 ቋት ሰይም)።")
+        return
+    await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... እባክዎ ይጠብቁ (ደግመው አይላኩ)።")
+    try:
+        await _do_import(update, ctx, uid, hub)
+    except Exception as e:
+        log.exception("ኤክሴል ማስገባት አልተሳካም")
+        await update.message.reply_text(f"❌ ማስገባት አልተሳካም: {type(e).__name__}: {e}"[:500])
+
+async def _do_import(update, ctx, uid, hub):
+    f = await update.message.document.get_file()
+    buf = io.BytesIO()
+    await f.download_to_memory(buf)
+    buf.seek(0)
+    from openpyxl import load_workbook
+    wb = load_workbook(buf, data_only=True)
+    n_prod = n_mv = 0
+    skipped_mv = False
+    with db() as c:
+        cur = c.cursor()
+        # እንቅስቃሴዎች ከዚህ በፊት ገብተው ከሆነ እንደገና አይገቡም (ድርብ ቀሪ እንዳይፈጠር)
+        cur.execute("SELECT 1 FROM movements WHERE store_id=%s AND note=%s LIMIT 1",
+                    (hub["id"], IMPORT_NOTE))
+        already = cur.fetchone() is not None
+        if "Product Master" in wb.sheetnames:
+            for r in wb["Product Master"].iter_rows(min_row=2, values_only=True):
+                if not r or not r[0]:
+                    continue
+                name = str(r[0]).strip()
+                cost = r[1] or 0
+                price = r[2] or 0
+                item_no = r[3] if len(r) > 3 else None
+                if isinstance(item_no, float) and item_no.is_integer():
+                    item_no = int(item_no)
+                item_no = str(item_no).strip() if item_no not in (None, "") else None
+                rl = r[4] if len(r) > 4 and r[4] else 0
+                cur.execute("""INSERT INTO products (name, cost, price, item_no)
+                               VALUES (%s,%s,%s,%s) ON CONFLICT (name) DO NOTHING RETURNING id""",
+                            (name, cost, price, item_no))
+                got = cur.fetchone()
+                if got:
+                    n_prod += 1
+                cur.execute("SELECT id FROM products WHERE name=%s", (name,))
+                pid = cur.fetchone()["id"]
+                cur.execute("""INSERT INTO store_products (store_id, product_id, reorder_level)
+                               VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""", (hub["id"], pid, rl))
+                # ለሌሎቹ ስቶሮችም ዕቃው እንዲታይ
+                cur.execute("""INSERT INTO store_products (store_id, product_id)
+                               SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""",
+                            (pid,))
+        if "STOCK In- Out" in wb.sheetnames:
+            if already:
+                skipped_mv = True
+            else:
+                for r in wb["STOCK In- Out"].iter_rows(min_row=2, values_only=True):
+                    if not r or not r[0] or not r[1] or not r[3]:
+                        continue
+                    kind = {"in": "in", "out": "out", "opening stock": "opening"}.get(str(r[1]).strip().lower())
+                    if not kind:
+                        continue
+                    cur.execute("SELECT id FROM products WHERE name=%s", (str(r[0]).strip(),))
+                    p = cur.fetchone()
+                    if not p:
+                        continue
+                    d = r[2].date() if hasattr(r[2], "date") else local_now().date()
+                    cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, mv_date, note, by_user)
+                                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                                (hub["id"], p["id"], kind, r[3], d, IMPORT_NOTE, uid))
+                    n_mv += 1
+        audit(cur, uid, "import", hub["id"], f"{n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች")
+    ctx.user_data.clear()
+    msg = f"✅ ገብቷል: {n_prod} አዳዲስ ዕቃዎች፣ {n_mv} እንቅስቃሴዎች (ወደ ማዕከላዊ ቋት)"
+    if skipped_mv:
+        msg += "\n⚠️ እንቅስቃሴዎች ከዚህ በፊት ስለገቡ አልተደገሙም።"
+    await update.message.reply_text(msg, reply_markup=main_menu(uid))
+
+# ============================== ሰው ኃይል አስተዳደር (HR) + ማሽነሪ ==============================
+# ፕሮጀክት → (ስቶር + ሰራተኞች + ማሽነሪ) → ዕለታዊ ክትትል → ማጠቃለያ
+# ፕሮጀክቱ ከአንድ ስቶር ጋር ይያያዛል፤ በዚያ ስቶር ውስጥ ያለው ሚና (አስተዳዳሪ/ጠባቂ/ተመልካች) HR እና ማሽነሪ ላይም ይሰራል።
+# ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለስቶር አስተዳዳሪ (manager) ብቻ ነው።
+HR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hr_projects (
+    id         SERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    store_id   INT REFERENCES stores(id) ON DELETE SET NULL,
+    active     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS hr_employees (
+    id             SERIAL PRIMARY KEY,
+    project_id     INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    full_name      TEXT NOT NULL,
+    gender         CHAR(1) NOT NULL CHECK (gender IN ('M','F')),
+    education      TEXT NOT NULL DEFAULT 'other',
+    field_of_study TEXT,
+    job_position   TEXT,
+    phone          TEXT,
+    hired_on       DATE,
+    active         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS salary    NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS allowance NUMERIC(14,2) NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS hr_attendance (
+    id          SERIAL PRIMARY KEY,
+    employee_id INT NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
+    day         DATE NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('present','absent','late','leave')),
+    note        TEXT,
+    marked_by   BIGINT,
+    UNIQUE (employee_id, day)
+);
+CREATE INDEX IF NOT EXISTS hr_emp_project_idx ON hr_employees(project_id) WHERE active;
+CREATE INDEX IF NOT EXISTS hr_att_day_idx ON hr_attendance(day);
+CREATE TABLE IF NOT EXISTS hr_machinery (
+    id         SERIAL PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    kind       TEXT,
+    plate_no   TEXT,
+    status     TEXT NOT NULL DEFAULT 'working' CHECK (status IN ('working','idle','repair')),
+    operator   TEXT,
+    note       TEXT,
+    active     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS hr_mach_project_idx ON hr_machinery(project_id) WHERE active;
+"""
+
+class HRError(BizError):
+    pass
+
+
+EDU_LEVELS = ("phd", "masters", "degree", "diploma", "tvet", "highschool", "other")
+ATT_STATUS = ("present", "absent", "late", "leave")
+MACH_STATUS = ("working", "idle", "repair")
+
+
+def _today():
+    return local_now().date()   # የኢትዮጵያ ሰዓት
+
+
+def _val(v):
+    if hasattr(v, "isoformat"):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return int(v) if v == v.to_integral_value() else float(v)
+    return v
+
+
+def _clean(row):
+    return {k: _val(v) for k, v in dict(row).items()}
+
+
+def _day(s):
+    try:
+        return date.fromisoformat(str(s)).isoformat()
+    except Exception:
+        return _today().isoformat()
+
+
+def _month_start(s):
+    s = str(s or "")
+    if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", s):
+        return s + "-01"
+    return _today().replace(day=1).isoformat()
+
+
+def _int(v, what="መታወቂያ"):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise HRError(f"ልክ ያልሆነ {what}")
+
+
+def _types(b):
+    t = (b or {}).get("emp_type")
+    return [t] if t in ("staff", "daily") else ["staff", "daily"]
+
+
+def _money(v, what):
+    """ደሞዝ / አበል: ባዶ ከሆነ 0፤ አሉታዊ አይፈቀድም"""
+    if v in (None, ""):
+        return 0.0
+    try:
+        x = float(str(v).replace(",", ""))
+    except ValueError:
+        raise HRError(f"ልክ ያልሆነ {what}")
+    if x < 0:
+        raise HRError(f"{what} አሉታዊ ሊሆን አይችልም")
+    return x
+
+
+def _project_role(uid, project_id):
+    """'admin' | 'manager' | 'keeper' | 'viewer' | None"""
+    if is_admin(uid):
+        return "admin"
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT store_id FROM hr_projects WHERE id=%s AND active", (project_id,))
+        r = cur.fetchone()
+    if not r or not r["store_id"]:
+        return None
+    return role_in(uid, r["store_id"])
+
+
+def _need(uid, project_id, allowed):
+    role = _project_role(uid, _int(project_id, "ፕሮጀክት"))
+    if role not in allowed:
+        raise HRError("ይህን ለማድረግ ፈቃድ የለዎትም")
+    return role
+
+
+ALL_ROLES = ("admin", "manager", "keeper", "viewer")
+WRITE_ROLES = ("admin", "manager", "keeper")
+EDIT_ROLES = ("admin", "manager")
+
+
+# ---------------- ፕሮጀክቶች ----------------
+def hr_projects(uid, b):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT p.id, p.name, p.store_id, s.name AS store_name,
+                   COUNT(e.id) AS total,
+                   COUNT(e.id) FILTER (WHERE e.gender='M') AS male,
+                   COUNT(e.id) FILTER (WHERE e.gender='F') AS female
+                   FROM hr_projects p
+                   LEFT JOIN stores s ON s.id = p.store_id
+                   LEFT JOIN hr_employees e ON e.project_id = p.id AND e.active
+                   WHERE p.active
+                   GROUP BY p.id, s.name
+                   ORDER BY p.name""")
+        rows = [_clean(r) for r in cur.fetchall()]
+    out = []
+    for r in rows:
+        role = _project_role(uid, r["id"])
+        if role:
+            r["my_role"] = role
+            out.append(r)
+    return out
+
+
+def hr_project_save(uid, b):
+    if not is_admin(uid):
+        raise HRError("ለአስተዳዳሪ ብቻ")
+    name = (b.get("name") or "").strip()
+    if not name:
+        raise HRError("የፕሮጀክት ስም ያስፈልጋል")
+    store_id = _int(b["store_id"], "ስቶር") if b.get("store_id") else None
+    pid = _int(b["id"]) if b.get("id") else 0
+    with db() as c:
+        cur = c.cursor()
+        if not store_id:      # ፕሮጀክቱ የራሱ ስቶር ያገኛል
+            cur.execute("""INSERT INTO stores (name) VALUES (%s)
+                           ON CONFLICT (name) DO NOTHING RETURNING id""", (name,))
+            r = cur.fetchone()
+            if r:
+                audit(cur, uid, "store_create", r["id"], name)
+            else:
+                cur.execute("SELECT id FROM stores WHERE name=%s AND active AND NOT is_hub", (name,))
+                r = cur.fetchone()
+                if not r:
+                    raise HRError("ይህ ስም በቋት ወይም በተዘጋ ስቶር ተይዟል፣ ሌላ ስም ይጻፉ")
+            store_id = r["id"]
+            cur.execute("""INSERT INTO store_products (store_id, product_id)
+                           SELECT %s, id FROM products WHERE active
+                           ON CONFLICT DO NOTHING""", (store_id,))
+        cur.execute("SELECT name FROM hr_projects WHERE store_id=%s AND active AND id<>%s",
+                    (store_id, pid))
+        other = cur.fetchone()
+        if other:
+            raise HRError(f"ይህ ስቶር የ«{other['name']}» ፕሮጀክት ነው")
+        if b.get("id"):
+            cur.execute("UPDATE hr_projects SET name=%s, store_id=%s WHERE id=%s AND active",
+                        (name, store_id, _int(b["id"])))
+        else:
+            cur.execute("INSERT INTO hr_projects (name, store_id) VALUES (%s,%s)", (name, store_id))
+    return {"ok": True}
+
+
+def hr_project_delete(uid, b):
+    if not is_admin(uid):
+        raise HRError("ለአስተዳዳሪ ብቻ")
+    with db() as c:
+        c.cursor().execute("UPDATE hr_projects SET active=FALSE WHERE id=%s", (_int(b.get("id")),))
+    return {"ok": True}
+
+
+# ---------------- ሰራተኞች ----------------
+def hr_employees(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT id, full_name, gender, education, field_of_study,
+                   job_position AS position, phone, hired_on, salary, allowance, emp_type
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)
+                   ORDER BY full_name""", (pid, _types(b)))
+        rows = [_clean(r) for r in cur.fetchall()]
+    if role not in EDIT_ROLES:          # ደሞዝና አበል ለአስተዳዳሪ ብቻ
+        for r in rows:
+            r.pop("salary", None)
+            r.pop("allowance", None)
+    return rows
+
+
+def hr_employee_save(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    name = (b.get("full_name") or "").strip()
+    if not name:
+        raise HRError("ስም ያስፈልጋል")
+    if b.get("gender") not in ("M", "F"):
+        raise HRError("ጾታ ይምረጡ")
+    edu = b.get("education") if b.get("education") in EDU_LEVELS else "other"
+    hired = b.get("hired_on") or None
+    if hired:
+        try:
+            date.fromisoformat(str(hired))
+        except ValueError:
+            raise HRError("ልክ ያልሆነ የቅጥር ቀን")
+    daily = b.get("emp_type") == "daily"
+    vals = (name, b["gender"], edu,
+            (b.get("field_of_study") or "").strip() or None,
+            (b.get("position") or "").strip() or None,
+            (b.get("phone") or "").strip() or None,
+            hired,
+            0 if daily else _money(b.get("salary"), "ደሞዝ"),
+            0 if daily else _money(b.get("allowance"), "አበል"),
+            "daily" if daily else "staff")
+    with db() as c:
+        cur = c.cursor()
+        if b.get("id"):
+            cur.execute("""UPDATE hr_employees SET full_name=%s, gender=%s, education=%s,
+                       field_of_study=%s, job_position=%s, phone=%s, hired_on=%s,
+                       salary=%s, allowance=%s, emp_type=%s
+                       WHERE id=%s AND project_id=%s AND active""",
+                        vals + (_int(b["id"]), pid))
+        else:
+            cur.execute("""INSERT INTO hr_employees
+                       (full_name, gender, education, field_of_study, job_position, phone,
+                        hired_on, salary, allowance, emp_type, project_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
+    return {"ok": True}
+
+
+def hr_employee_delete(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("UPDATE hr_employees SET active=FALSE WHERE id=%s AND project_id=%s",
+                           (_int(b.get("id")), pid))
+    return {"ok": True}
+
+
+# ---------------- ዕለታዊ ክትትል ----------------
+def hr_att_day(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT e.id, e.full_name, e.gender, e.job_position AS position,
+                   a.status, a.note
+                   FROM hr_employees e
+                   LEFT JOIN hr_attendance a ON a.employee_id=e.id AND a.day=%s
+                   WHERE e.project_id=%s AND e.active AND e.emp_type=ANY(%s)
+                   ORDER BY e.full_name""", (_day(b.get("day")), pid, _types(b)))
+        return [_clean(r) for r in cur.fetchall()]
+
+
+def hr_att_mark(uid, b):
+    eid = _int(b.get("employee_id"), "ሰራተኛ")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT project_id FROM hr_employees WHERE id=%s AND active", (eid,))
+        e = cur.fetchone()
+    if not e:
+        raise HRError("ሰራተኛው አልተገኘም")
+    _need(uid, e["project_id"], WRITE_ROLES)
+    day, status = _day(b.get("day")), b.get("status")
+    if status != "clear" and status not in ATT_STATUS:
+        raise HRError("ልክ ያልሆነ ሁኔታ")
+    with db() as c:
+        cur = c.cursor()
+        if status == "clear":
+            cur.execute("DELETE FROM hr_attendance WHERE employee_id=%s AND day=%s", (eid, day))
+        else:
+            cur.execute("""INSERT INTO hr_attendance (employee_id, day, status, note, marked_by)
+                       VALUES (%s,%s,%s,%s,%s)
+                       ON CONFLICT (employee_id, day) DO UPDATE
+                       SET status=EXCLUDED.status, note=EXCLUDED.note, marked_by=EXCLUDED.marked_by""",
+                        (eid, day, status, b.get("note") or None, uid))
+    return {"ok": True}
+
+
+def hr_att_all(uid, b):
+    """ገና ያልተመዘገቡትን ሁሉ «ተገኝቷል» ያደርጋል"""
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, WRITE_ROLES)
+    with db() as c:
+        c.cursor().execute("""INSERT INTO hr_attendance (employee_id, day, status, marked_by)
+                   SELECT e.id, %s, 'present', %s FROM hr_employees e
+                   WHERE e.project_id=%s AND e.active AND e.emp_type=ANY(%s)
+                   ON CONFLICT (employee_id, day) DO NOTHING""", (_day(b.get("day")), uid, pid, _types(b)))
+    return {"ok": True}
+
+
+# ---------------- ማጠቃለያ ----------------
+def hr_summary(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, ALL_ROLES)
+    m0 = _month_start(b.get("month"))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE gender='M') AS male,
+                   COUNT(*) FILTER (WHERE gender='F') AS female
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)""", (pid, _types(b)))
+        tot = _clean(cur.fetchone())
+        if role in EDIT_ROLES:          # ጠቅላላ ደሞዝና አበል ለአስተዳዳሪ ብቻ
+            cur.execute("""SELECT COALESCE(SUM(salary),0) AS total_salary,
+                       COALESCE(SUM(allowance),0) AS total_allowance
+                       FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)""", (pid, _types(b)))
+            tot.update(_clean(cur.fetchone()))
+        cur.execute("""SELECT education,
+                   COUNT(*) FILTER (WHERE gender='M') AS male,
+                   COUNT(*) FILTER (WHERE gender='F') AS female
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)
+                   GROUP BY education ORDER BY COUNT(*) DESC""", (pid, _types(b)))
+        edu = [_clean(r) for r in cur.fetchall()]
+        cur.execute("""SELECT COALESCE(NULLIF(TRIM(job_position),''),'—') AS position,
+                   COUNT(*) FILTER (WHERE gender='M') AS male,
+                   COUNT(*) FILTER (WHERE gender='F') AS female
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)
+                   GROUP BY 1 ORDER BY COUNT(*) DESC, 1""", (pid, _types(b)))
+        pos = [_clean(r) for r in cur.fetchall()]
+        cur.execute("""SELECT e.id, e.full_name, e.job_position AS position,
+                   COUNT(a.id) FILTER (WHERE a.status='present') AS present,
+                   COUNT(a.id) FILTER (WHERE a.status='late')    AS late,
+                   COUNT(a.id) FILTER (WHERE a.status='absent')  AS absent,
+                   COUNT(a.id) FILTER (WHERE a.status='leave')   AS "leave"
+                   FROM hr_employees e
+                   LEFT JOIN hr_attendance a ON a.employee_id=e.id
+                        AND a.day >= %s::date AND a.day < (%s::date + interval '1 month')
+                   WHERE e.project_id=%s AND e.active AND e.emp_type=ANY(%s)
+                   GROUP BY e.id ORDER BY e.full_name""", (m0, m0, pid, _types(b)))
+        att = [_clean(r) for r in cur.fetchall()]
+    return {**tot, "education": edu, "positions": pos, "attendance": att, "month": m0[:7]}
+
+
+# ---------------- ማሽነሪ ----------------
+def hr_machines(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT id, name, kind, plate_no, status, operator, note
+                   FROM hr_machinery WHERE project_id=%s AND active
+                   ORDER BY name""", (pid,))
+        return [_clean(r) for r in cur.fetchall()]
+
+
+def hr_machine_save(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, WRITE_ROLES)
+    name = (b.get("name") or "").strip()
+    if not name:
+        raise HRError("የማሽኑ ስም ያስፈልጋል")
+    status = b.get("status") if b.get("status") in MACH_STATUS else "working"
+    vals = (name,
+            (b.get("kind") or "").strip() or None,
+            (b.get("plate_no") or "").strip() or None,
+            status,
+            (b.get("operator") or "").strip() or None,
+            (b.get("note") or "").strip() or None)
+    with db() as c:
+        cur = c.cursor()
+        if b.get("id"):
+            cur.execute("""UPDATE hr_machinery SET name=%s, kind=%s, plate_no=%s, status=%s,
+                       operator=%s, note=%s
+                       WHERE id=%s AND project_id=%s AND active""",
+                        vals + (_int(b["id"]), pid))
+        else:
+            cur.execute("""INSERT INTO hr_machinery
+                       (name, kind, plate_no, status, operator, note, project_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
+    return {"ok": True}
+
+
+def hr_machine_delete(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("UPDATE hr_machinery SET active=FALSE WHERE id=%s AND project_id=%s",
+                           (_int(b.get("id")), pid))
+    return {"ok": True}
+
+
+# ---------------- አንድ መግቢያ ----------------
+HR_ACTIONS = {
+    "projects": hr_projects, "project_save": hr_project_save, "project_delete": hr_project_delete,
+    "employees": hr_employees, "employee_save": hr_employee_save, "employee_delete": hr_employee_delete,
+    "att_day": hr_att_day, "att_mark": hr_att_mark, "att_all": hr_att_all,
+    "summary": hr_summary,
+    "machines": hr_machines, "machine_save": hr_machine_save, "machine_delete": hr_machine_delete,
 }
 
-// [ቁልፍ, አዶ, ጽሑፍ, የሚያየው ሚና]
-const TABS = [
-  ["stock",   "📦", "ቀሪ"],
-  ["reorder", "⚠️", "ሪ-ኦርደር"],
-  ["out",     "❌", "ያለቀ"],
-  ["req",     "🔄", "ከቋት ጠይቅ", "branch"],
-  ["hist",    "🧾", "ታሪክ"],
-  ["pend",    "🔄", "ጥያቄዎች", "manager"],
-  ["team",    "👥", "ቡድን", "manager"],
-  ["audit",   "📜", "ምዝግብ", "manager"],
-  ["rep",     "📑", "ሪፖርት"],
-  ["hr",      "👷", "ሰው ኃይል"],      // ← ከሪፖርት ጎን፤ ለሁሉም ሁልጊዜ ይታያል
-  ["mach",    "🚜", "ማሽነሪ"],
-];
-const ROLES = { manager: "የስቶር አስተዳዳሪ", keeper: "ስቶር ጠባቂ", viewer: "ተመልካች" };
-const FREQ = { daily: "በየቀኑ", weekly: "በየሳምንቱ", off: "አልፈልግም" };
-// የሰው ኃይል ክፍል ታችኛ ምናሌ
-const HR_TABS = [["emp", "👥", "ሰራተኞች"], ["att", "📋", "ክትትል"], ["sum", "📊", "ማጠቃለያ"]];
-const MACH_TABS = [["mlist", "🚜", "ማሽኖች"], ["msum", "📊", "ማጠቃለያ"]];
-const MST = { working: ["🟢", "እየሰራ"], idle: ["🟡", "ቆሟል"], repair: ["🔴", "ጥገና ላይ"] };
-const LIST_TABS = ["stock", "reorder", "out"];
-const SEARCH_TABS = [...LIST_TABS, "req"];   // የፍለጋ ሳጥን የሚታይባቸው
 
-let stores = [], cur = null, data = null, meta = { is_admin: false, units: [], categories: [], suppliers: [] };
-let tab = "stock", kind = "in", picked = null, catF = "";
-let projects = [], section = "store";   // section: "store" | "hr" | "mach"
-let machView = "mlist", machCache = [];
-let hrErr = "";                          // የሰው ኃይል ባክኤንድ ስህተት ካለ እዚህ ይቀመጣል
+# UPDATE-V3
+HR_SCHEMA += """
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS emp_type TEXT NOT NULL DEFAULT 'staff';
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS per_diem NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE hr_machinery ADD COLUMN IF NOT EXISTS day_rate NUMERIC(14,2) NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS hr_mach_log (
+    machine_id INT NOT NULL REFERENCES hr_machinery(id) ON DELETE CASCADE,
+    day DATE NOT NULL, hours NUMERIC(4,1) NOT NULL, PRIMARY KEY (machine_id, day));
+"""
 
-async function api(path, opt = {}) {
-  const r = await fetch(path, { headers: H, ...opt });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j;
-}
-const isManager = () => data && data.role === "manager";
-const canWrite = () => data && ["keeper", "manager"].includes(data.role);
-const isHub = () => { const s = stores.find(x => x.id === cur); return !!(s && s.is_hub); };
+def _extra_save(old, table, col):
+    def f(uid, b):
+        res = old(uid, b)
+        pid = int(b["project_id"])
+        if col in b and _project_role(uid, pid) in EDIT_ROLES:
+            val = _money(b[col], "ዋጋ")
+            with db() as c:
+                c.cursor().execute(f"UPDATE {table} SET {col}=%s WHERE project_id=%s AND id="
+                    f"COALESCE(%s,(SELECT MAX(id) FROM {table} WHERE project_id=%s))",
+                    (val, pid, b.get("id"), pid))
+        return res
+    return f
 
-async function reloadProjects() {
-  hrErr = "";
-  try { projects = await hr("projects"); }
-  catch (e) { projects = []; hrErr = e.message || "unknown error"; }   // አሁን ስህተቱ በሰው ኃይል ገጽ ላይ ይታያል
-  projects.sort((a, b) => a.name.localeCompare(b.name));
-}
-// ምርጫ: ፕሮጀክቶች (🏗) + ከየትኛውም ፕሮጀክት ጋር ያልተያያዙ ስቶሮች
-function buildSelect(keep) {
-  const linked = new Set(projects.map(p => p.store_id).filter(Boolean));
-  $("store").innerHTML = projects.map(p => `<option value="p:${p.id}">🏗 ${esc(p.name)}</option>`)
-    .concat(stores.filter(s => !linked.has(s.id)).map(s =>
-      `<option value="s:${s.id}">${s.is_hub ? "🏭" : "🏪"} ${esc(s.name)}</option>`)).join("");
-  if (keep && [...$("store").options].some(o => o.value === keep)) $("store").value = keep;
-  return $("store").value;
-}
-function showEmpty() {
-  hrP = null; cur = null; data = null;
-  $("cards").innerHTML = ""; $("tabs").innerHTML = ""; $("secseg").style.display = "none";
-  $("searchbar").style.display = "none"; $("chips").innerHTML = ""; $("cnt").textContent = "";
-  $("list").innerHTML = '<div class="empty">ምንም ፕሮጀክት ወይም ስቶር አልተመደበልዎትም።<br>ቁጥርዎን ለአስተዳዳሪው ይላኩ።</div>';
-}
-async function init() {
-  [stores, meta] = await Promise.all([api("/api/stores"), api("/api/meta")]);
-  await reloadProjects();
-  $("newproj").style.display = meta.is_admin ? "block" : "none";
-  $("newproj").onclick = () => projForm();
-  $("store").onchange = e => choose(e.target.value);
-  const v = buildSelect();
-  if (!v) return showEmpty();
-  await choose(v);
-}
-async function reselect(v) {
-  const val = buildSelect(v);
-  if (!val) return showEmpty();
-  await choose(val);
-}
-async function choose(v) {
-  const t = v[0], id = +v.slice(2);
-  catF = ""; hrView = "emp"; machView = "mlist";
-  if (t === "p") {
-    const p = projects.find(x => x.id === id) || {};
-    hrP = id; hrPName = p.name || "";
-    cur = p.store_id && stores.some(s => s.id === p.store_id) ? p.store_id : null;
-    section = cur ? "store" : "hr";
-  } else { hrP = null; cur = id; section = "store"; }
-  await load();
-}
+def _extra_list(old, table, col):
+    def f(uid, b):
+        rows = old(uid, b)
+        pid = int(b["project_id"])
+        if _project_role(uid, pid) in EDIT_ROLES:
+            with db() as c:
+                cur = c.cursor()
+                cur.execute(f"SELECT id, {col} FROM {table} WHERE project_id=%s", (pid,))
+                m = {r["id"]: float(r[col]) for r in cur.fetchall()}
+            for r in rows:
+                r[col] = m.get(r["id"], 0)
+        return rows
+    return f
 
-async function load() {
-  paintSections();
-  if (cur) {
-    data = await api("/api/report/" + cur);
-    // ለፍለጋ የተዘጋጀ ጽሑፍ (ስም + Item No + ምድብ + ተለዋጭ ስሞች)
-    data.rows.forEach(r => {
-      r._n = norm(r.name);
-      r._h = [r._n, norm(r.item_no), norm(r.category), norm(r.aliases)].join(" ");
-    });
-    const s = data.summary;
-    $("cards").innerHTML = [
-      [fmt(s.current_stock), "ጠቅላላ ዕቃ"],
-      [fmt(s.stock_value) + " ብር", "የዕቃ ዋጋ"],
-      [fmt(s.reorder), "ሪ-ኦርደር"],
-      [fmt(s.out_of_stock), "ያለቀ"],
-    ].map(c => `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("");
-  } else { data = null; $("cards").innerHTML = ""; }
-  paintBottom();
-  render();
-}
+def _pay_summary(uid, b):
+    s = hr_summary(uid, b)
+    if "total_salary" in s:
+        emps = {e["id"]: e for e in HR_ACTIONS["employees"](uid, b)}
+        for a in s["attendance"]:
+            e = emps[a["id"]]
+            days = a["present"] + a["late"]
+            a.update(days=days, salary=e["salary"], per_diem=e["per_diem"], allowance=e["allowance"],
+                     pay=e["salary"] + e["per_diem"] * days + e["allowance"])
+        s["total_pay"] = sum(a["pay"] for a in s["attendance"])
+    return s
 
-// ፕሮጀክት ሲመረጥ: 📦 ስቶር | 👷 ሰው ኃይል | 🚜 ማሽነሪ
-function paintSections() {
-  const seg = $("secseg");
-  if (hrP) {
-    seg.style.display = "flex";
-    seg.innerHTML = [["store", "📦 ስቶር"], ["hr", "👷 ሰው ኃይል"], ["mach", "🚜 ማሽነሪ"]].map(([k, l]) =>
-      `<div class="${section === k ? "on" : ""}" data-s="${k}">${l}</div>`).join("");
-    seg.querySelectorAll("div").forEach(d => d.onclick = () => setSection(d.dataset.s));
-  } else seg.style.display = "none";
-  $("cards").style.display = section === "store" ? "grid" : "none";
-}
-function setSection(s) {
-  if (s === "store" && !cur) { tg.showAlert("ለዚህ ፕሮጀክት ስቶር አልተያያዘም ወይም መዳረሻ የለዎትም"); return; }
-  section = s;
-  if (s === "hr") hrView = "emp";
-  if (s === "mach") machView = "mlist";
-  paintSections(); paintBottom(); render();
-}
-// ከታችኛው ምናሌ «👷 ሰው ኃይል» / «🚜 ማሽነሪ» ሲነካ: አሁን ካለው ስቶር ጋር የተያያዘውን ፕሮጀክት ፈልጎ ይከፍታል
-function openSec(sec) {
-  if (!hrP && cur) {
-    const p = projects.find(x => x.store_id === cur);
-    if (p) { hrP = p.id; hrPName = p.name; }
-  }
-  section = sec; hrView = "emp"; machView = "mlist";
-  paintSections(); paintBottom(); render();
-}
-function openHR() { openSec("hr"); }
-function paintBottom() {
-  let items;
-  if (section === "hr") {
-    items = cur ? [["store", "📦", "ስቶር"], ...HR_TABS] : HR_TABS;
-    if (!HR_TABS.some(t => t[0] === hrView)) hrView = "emp";
-  } else if (section === "mach") {
-    items = cur ? [["store", "📦", "ስቶር"], ...MACH_TABS] : MACH_TABS;
-    if (!MACH_TABS.some(t => t[0] === machView)) machView = "mlist";
-  } else {
-    // "branch" = ከቋት ጥያቄ መላክ የሚችሉ (ብራንች ስቶር + ጠባቂ/አስተዳዳሪ ብቻ)
-    // ፕሮጀክት ከተመረጠ ሰው ኃይልና ማሽነሪ በላይኛው ምርጫ ስለሚገኙ እዚህ አይደገሙም
-    items = data ? TABS.filter(t =>
-      (t[0] === "hr" || t[0] === "mach") ? !hrP :
-      t[3] === "branch" ? (!isHub() && canWrite()) : (!t[3] || data.role === t[3])) : [];
-    if (!items.some(t => t[0] === tab)) tab = "stock";
-  }
-  const key = section === "hr" ? hrView : section === "mach" ? machView : tab;
-  $("tabs").innerHTML = items.map(t =>
-    `<div class="tab ${t[0] === key ? "on" : ""}" data-t="${t[0]}"><span class="ic">${t[1]}</span>${t[2]}</div>`).join("");
-  document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
-    const k = t.dataset.t;
-    if (section !== "store" && k === "store") { setSection("store"); return; }
-    if (section === "store" && (k === "hr" || k === "mach")) { openSec(k); return; }
-    if (section === "hr") hrView = k;
-    else if (section === "mach") machView = k;
-    else { tab = k; catF = ""; }
-    paintBottom(); render();
-  });
-}
+def hr_mach_day(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, ALL_ROLES)
+    day = _day(b.get("day"))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT m.id, m.name, m.day_rate, t.hours,
+            (SELECT COALESCE(SUM(l.hours),0) FROM hr_mach_log l WHERE l.machine_id=m.id
+             AND date_trunc('month', l.day)=date_trunc('month', %s::date)) AS month_hours
+            FROM hr_machinery m LEFT JOIN hr_mach_log t ON t.machine_id=m.id AND t.day=%s
+            WHERE m.project_id=%s AND m.active ORDER BY m.name""", (day, day, pid))
+        rows = [_clean(r) for r in cur.fetchall()]
+    for r in rows:
+        rate = r.pop("day_rate")
+        if role in EDIT_ROLES:
+            r["cost"] = rate * r["month_hours"] / 8
+    return rows
 
-function renderChips() {
-  const cats = [...new Set(data.rows.map(r => r.category).filter(Boolean))].sort();
-  if (!cats.length || !LIST_TABS.includes(tab)) { $("chips").innerHTML = ""; return; }
-  $("chips").innerHTML = [["", "ሁሉም"], ...cats.map(c => [c, c])].map(([v, l]) =>
-    `<div class="chip ${catF === v ? "on" : ""}" data-v="${esc(v)}">${esc(l)}</div>`).join("");
-  document.querySelectorAll("#chips .chip").forEach(el => el.onclick = () => { catF = el.dataset.v; render(); });
-}
+def hr_mach_mark(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, WRITE_ROLES)
+    hours = _int(b.get("hours"), "ሰዓት")
+    if hours not in (0, 4, 8):
+        raise HRError("ልክ ያልሆነ ሰዓት")
+    with db() as c:
+        c.cursor().execute("""INSERT INTO hr_mach_log (machine_id, day, hours)
+            SELECT id, %s, %s FROM hr_machinery WHERE id=%s AND project_id=%s
+            ON CONFLICT (machine_id, day) DO UPDATE SET hours=EXCLUDED.hours""",
+            (_day(b.get("day")), hours, _int(b.get("id")), pid))
+    return {"ok": True}
 
-async function render() {
-  const el = $("list");
-  $("searchbar").style.display = section === "store" && SEARCH_TABS.includes(tab) ? "block" : "none";
-  $("cnt").textContent = "";
-  if (section === "hr" || section === "mach") {
-    $("chips").innerHTML = "";
-    try { return await (section === "hr" ? renderHR(el) : renderMach(el)); }
-    catch (e) { el.innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; return; }
-  }
-  if (!data) { $("chips").innerHTML = ""; el.innerHTML = '<div class="empty">ለዚህ ፕሮጀክት ስቶር አልተያያዘም</div>'; return; }
-  renderChips();
-  try {
-    if (tab === "hist") return await renderHist(el);
-    if (tab === "pend") return await renderPend(el);
-    if (tab === "team") return await renderTeam(el);
-    if (tab === "audit") return await renderAudit(el);
-    if (tab === "rep") return await renderRep(el);
-  } catch (e) { el.innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; return; }
+HR_ACTIONS.update({
+    "employee_save": _extra_save(hr_employee_save, "hr_employees", "per_diem"),
+    "employees": _extra_list(hr_employees, "hr_employees", "per_diem"),
+    "machine_save": _extra_save(hr_machine_save, "hr_machinery", "day_rate"),
+    "machines": _extra_list(hr_machines, "hr_machinery", "day_rate"),
+    "summary": _pay_summary, "mach_day": hr_mach_day, "mach_mark": hr_mach_mark})
 
-  const q = norm($("q").value);
-  const toks = q ? q.split(" ") : [];
-  let rows = data.rows;
-  if (toks.length) {
-    // ሁሉም ቃላት መገኘት አለባቸው፤ በስም መጀመሪያ የሚስማሙ ቀድመው ይመጣሉ
-    rows = rows.filter(r => toks.every(t => r._h.includes(t)))
-               .map(r => [r._n.startsWith(q) ? 0 : r._n.includes(q) ? 1 : 2, r])
-               .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name))
-               .map(x => x[1]);
-  }
-  if (catF) rows = rows.filter(r => r.category === catF);
-  if (tab === "req") {
-    $("cnt").textContent = rows.length ? `${rows.length} ዕቃዎች — ለመጠየቅ ዕቃውን ይንኩ` : "";
-    el.innerHTML = rows.length ? rows.slice(0, 500).map(r => `
-      <div class="row" onclick="openReq(${r.id})">
-        <div><div class="nm">${esc(r.name)}</div>
-        <div class="sub">${r.item_no ? "#" + esc(r.item_no) + " · " : ""}${r.category ? esc(r.category) + " · " : ""}${esc(r.unit)}</div></div>
-        <div class="bal">${fmt(r.balance)}<div class="sub">የእኔ ቀሪ</div></div>
-      </div>`).join("") : '<div class="empty">ምንም አልተገኘም</div>';
-    return;
-  }
-  if (tab === "reorder") rows = rows.filter(r => r.reorder);
-  else if (tab === "out") rows = rows.filter(r => r.sold_out);
-  else if (!toks.length) rows = rows.filter(r => r.balance !== 0 || r.qin !== 0);
-  $("cnt").textContent = rows.length ? `${rows.length} ዕቃዎች` : "";
-  el.innerHTML = rows.length ? rows.slice(0, 500).map(r => `
-    <div class="row" ${canWrite() ? `onclick="openSheet(${r.id})"` : ""}>
-      <div><div class="nm">${esc(r.name)}</div>
-      <div class="sub">${r.item_no ? "#" + esc(r.item_no) + " · " : ""}${r.category ? esc(r.category) + " · " : ""}ገቢ ${fmt(r.qin)} · ወጪ ${fmt(r.qout)}
-        ${r.reorder ? ' · <span class="low">⚠️ ሪ-ኦርደር</span>' : ""}
-        ${r.supplier && (tab === "reorder" || r.reorder) ? " · 🚚 " + esc(r.supplier) : ""}</div></div>
-      <div class="bal ${r.balance === 0 ? "zero" : r.reorder ? "low" : ""}">${fmt(r.balance)}<div class="sub">${esc(r.unit)}</div></div>
-    </div>`).join("") : '<div class="empty">ምንም አልተገኘም</div>';
-}
+def hr_dispatch(uid, action, body):
+    fn = HR_ACTIONS.get(action)
+    if not fn:
+        raise HRError("ያልታወቀ ድርጊት")
+    return fn(uid, body or {})
 
-async function renderHist(el) {
-  const h = await api("/api/history/" + cur);
-  el.innerHTML = h.length ? h.map(m => {
-    const out = m.kind.includes("out");
-    const undoBtn = isManager() && !m.transfer_id
-      ? `<button class="btn ghost sm" onclick="undo(${m.id})">↩️</button>` : "";
-    return `<div class="row"><div><div class="nm">${esc(m.product)}</div>
-      <div class="sub">${esc(m.when)} · ${esc(m.by_name || "")} · ${esc(m.kind_label)}${m.note ? " · " + esc(m.note) : ""}</div></div>
-      <div style="display:flex;align-items:center;gap:8px">
-        <div class="bal ${out ? "zero" : ""}">${out ? "−" : "+"}${fmt(m.qty)}</div>${undoBtn}</div></div>`;
-  }).join("") : '<div class="empty">ምንም እንቅስቃሴ የለም</div>';
-}
+# ============================== ሚኒ አፕ ኤፒአይ ==============================
+def verify_init_data(init_data: str):
+    """የቴሌግራም WebApp initData ፊርማ ማረጋገጥ። ትክክል ከሆነ user dict ይመልሳል።"""
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+        their_hash = parsed.pop("hash", "")
+        check = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        mine = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(mine, their_hash):
+            return None
+        if time.time() - int(parsed.get("auth_date", "0")) > INIT_DATA_MAX_AGE:
+            return None            # ፊርማው በጣም ያረጀ ነው
+        return json.loads(parsed["user"])
+    except Exception:
+        return None
 
-async function renderPend(el) {
-  const p = await api("/api/pending");
-  el.innerHTML = p.length ? p.map(t => `
-    <div class="row"><div><div class="nm">#${t.id} ${esc(t.pname)}</div>
-    <div class="sub">🏪 ${esc(t.sname)} · ብዛት ${fmt(t.qty)}</div></div>
-    <div style="display:flex;gap:6px">
-      <button class="btn ok sm" onclick="decide(${t.id},true)">✅</button>
-      <button class="btn bad sm" onclick="decide(${t.id},false)">❌</button></div></div>`).join("")
-    : '<div class="empty">የሚጠብቅ ጥያቄ የለም</div>';
-}
+def auth(request):
+    u = verify_init_data(request.headers.get("X-Init-Data", ""))
+    if not u:
+        raise web.HTTPUnauthorized(text="unauthorized")
+    return u["id"]
 
-async function renderTeam(el) {
-  const m = await api("/api/members/" + cur);
-  el.innerHTML = (m.length ? m.map(u => `
-    <div class="row"><div><div class="nm">${esc(u.name)}</div>
-    <div class="sub">${u.username ? "@" + esc(u.username) + " · " : ""}${u.tg_id}</div></div>
-    <div style="display:flex;gap:6px;align-items:center">
-      <select class="rsel" onchange="changeRole(${u.tg_id}, this.value)">
-        ${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${u.role === k ? "selected" : ""}>${v}</option>`).join("")}
-      </select>
-      <button class="btn ghost sm" onclick="removeMember(${u.tg_id})">🗑</button></div></div>`).join("")
-    : '<div class="empty">እስካሁን አባል የለም</div>')
-    + '<div class="note">አዲስ አባል ለመጨመር በቦቱ ውስጥ «👥 ቡድን → ➕ አባል ጨምር» ይጠቀሙ።</div>';
-}
+def jsonable(o):
+    if isinstance(o, list):
+        return [jsonable(x) for x in o]
+    if isinstance(o, dict):
+        return {k: jsonable(v) for k, v in o.items()}
+    if hasattr(o, "as_tuple") or o.__class__.__name__ == "Decimal":
+        return float(o)
+    if isinstance(o, (date, datetime)):
+        return o.isoformat()
+    return o
 
-async function renderAudit(el) {
-  const a = await api("/api/audit/" + cur);
-  el.innerHTML = a.length ? a.map(r => `
-    <div class="row"><div><div class="nm">${esc(r.label)}</div>
-    <div class="sub">${esc(r.when)} · ${esc(r.by_name || "?")}${r.detail ? " · " + esc(r.detail) : ""}</div></div></div>`).join("")
-    : '<div class="empty">ምንም ምዝግብ የለም</div>';
-}
+def api(handler):
+    """BizError ን ወደ 400 JSON ይለውጣል"""
+    async def wrapper(request):
+        try:
+            return await handler(request)
+        except BizError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        except (KeyError, ValueError, TypeError):
+            return web.json_response({"ok": False, "error": "ልክ ያልሆነ ጥያቄ"}, status=400)
+    return wrapper
 
-async function renderRep(el) {
-  const { freq } = await api("/api/sub/" + cur);
-  el.innerHTML = `
-    <div class="note">ማጠቃለያና የኤክሴል ፋይል ጠዋት 8:00 ላይ በቴሌግራም ይላክልዎታል። ስቶሩ ከፕሮጀክት ጋር ከተያያዘ ፋይሉ «HR» እና «Machinery» ሉሆችንም ይይዛል።</div>
-    <div class="seg">${Object.entries(FREQ).map(([k, v]) =>
-      `<div class="${freq === k ? "on" : ""}" onclick="setFreq('${k}')">${v}</div>`).join("")}</div>
-    <button class="btn" style="width:100%" onclick="sendXlsx()">📑 ኤክሴል አሁን ላክልኝ</button>`;
-}
+def need_viewer(uid, sid):
+    if not can(uid, sid, ROLE_VIEWER):
+        raise web.HTTPForbidden(text="forbidden")
 
-$("q").oninput = render;
+@api
+async def api_meta(request):
+    uid = auth(request)
+    return web.json_response({
+        "is_admin": is_admin(uid), "units": UNITS,
+        "categories": [c["name"] for c in list_categories()],
+        "suppliers": jsonable(list_suppliers())})
 
-// ---------- ገቢ / ወጪ ----------
-function openSheet(pid) {
-  picked = data.rows.find(r => r.id === pid);
-  $("sh_title").textContent = picked.name + " (ቀሪ " + fmt(picked.balance) + " " + picked.unit + ")";
-  $("sh_info").textContent = [picked.category, picked.supplier ? "🚚 " + picked.supplier : ""].filter(Boolean).join(" · ");
-  $("qty").value = ""; $("note").value = "";
-  $("rl").value = picked.reorder_level;
-  $("x_reorder").style.display = isManager() ? "block" : "none";
-  $("x_req").style.display = (!isHub() && canWrite()) ? "inline-block" : "none";
-  $("x_edit").style.display = meta.is_admin ? "inline-block" : "none";
-  $("x_box").style.display = (isManager() || !isHub() || meta.is_admin) ? "block" : "none";
-  setKind("in");
-  $("sheet").classList.add("show");
-}
-function setKind(k) {
-  kind = k;
-  $("k_in").classList.toggle("on", k === "in");
-  $("k_out").classList.toggle("on", k === "out");
-}
-$("k_in").onclick = () => setKind("in");
-$("k_out").onclick = () => setKind("out");
-$("cancel").onclick = () => $("sheet").classList.remove("show");
+@api
+async def api_stores(request):
+    uid = auth(request)
+    return web.json_response(jsonable([dict(s) for s in my_stores(uid)]))
 
-$("save").onclick = async () => {
-  const qty = parseFloat($("qty").value);
-  if (!(qty > 0)) { tg.showAlert("ብዛቱ ከዜሮ መብለጥ አለበት"); return; }
-  try {
-    const r = await post("/api/move", { store_id: cur, product_id: picked.id, kind, qty, note: $("note").value || null });
-    tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("success");
-    $("sheet").classList.remove("show");
-    tg.showAlert("✅ ተመዝግቧል። አዲስ ቀሪ: " + fmt(r.balance));
-    load();
-  } catch (e) { tg.showAlert("❌ " + e.message); }
-};
+@api
+async def api_report(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    need_viewer(uid, sid)
+    return web.json_response(jsonable({"summary": store_summary(sid),
+                                       "rows": store_report(sid),
+                                       "role": role_in(uid, sid)}))
 
-$("rl_save").onclick = async () => {
-  const level = parseFloat($("rl").value);
-  if (!(level >= 0)) { tg.showAlert("ልክ ያልሆነ ቁጥር"); return; }
-  try {
-    await post("/api/reorder", { store_id: cur, product_id: picked.id, level });
-    $("sheet").classList.remove("show");
-    tg.showAlert("✅ የሪ-ኦርደር ደረጃ ተቀምጧል");
-    load();
-  } catch (e) { tg.showAlert("❌ " + e.message); }
-};
+@api
+async def api_move(request):
+    uid = auth(request)
+    b = await request.json()
+    sid, pid = int(b["store_id"]), int(b["product_id"])
+    mid, bal, old = record_movement(uid, sid, pid, b["kind"], b["qty"], b.get("note"))
+    asyncio.create_task(notify_if_low(request.app["bot"], sid, pid, old, bal))
+    return web.json_response({"ok": True, "id": mid, "balance": bal})
 
-$("x_req").onclick = async () => {
-  const qty = parseFloat($("qty").value);
-  if (!(qty > 0)) { tg.showAlert("መጀመሪያ ከላይ ብዛቱን ይጻፉ"); return; }
-  try {
-    const r = await post("/api/transfer", { to_store: cur, product_id: picked.id, qty });
-    $("sheet").classList.remove("show");
-    tg.showAlert("✅ ጥያቄ #" + r.id + " ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ይገባል።");
-  } catch (e) { tg.showAlert("❌ " + e.message); }
-};
+@api
+async def api_history(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    need_viewer(uid, sid)
+    return web.json_response(jsonable(recent_movements(sid, 100)))
 
-// ---------- ከቋት ዕቃ መጠየቅ (ከፍለጋ ሳጥን) ----------
-function openReq(pid) {
-  picked = data.rows.find(r => r.id === pid);
-  $("r_title").textContent = "🔄 " + picked.name;
-  $("r_info").textContent = "ከማዕከላዊ ቋት የሚጠየቅ ዕቃ (" + picked.unit + ")። የቋቱ አስተዳዳሪ ሲያጸድቅ ወደ ስቶርዎ ይገባል።";
-  $("r_qty").value = "";
-  $("rsheet").classList.add("show");
-  setTimeout(() => $("r_qty").focus(), 100);
-}
-$("r_cancel").onclick = () => $("rsheet").classList.remove("show");
-$("r_send").onclick = async () => {
-  const qty = parseFloat($("r_qty").value);
-  if (!(qty > 0)) { tg.showAlert("ብዛቱ ከዜሮ መብለጥ አለበት"); return; }
-  try {
-    const r = await post("/api/transfer", { to_store: cur, product_id: picked.id, qty });
-    $("rsheet").classList.remove("show");
-    tg.showAlert("✅ ጥያቄ #" + r.id + " ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ይገባል።");
-  } catch (e) { tg.showAlert("❌ " + e.message); }
-};
+@api
+async def api_undo(request):
+    uid = auth(request)
+    b = await request.json()
+    undo_movement(uid, int(b["id"]))
+    return web.json_response({"ok": True})
 
-// ---------- ዕቃ ማስተካከያ ----------
-const opts = (arr, sel, none) => (none ? [`<option value="">— የለም —</option>`] : [])
-  .concat(arr.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? "selected" : ""}>${esc(l)}</option>`)).join("");
+@api
+async def api_audit(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    return web.json_response(jsonable(audit_rows(uid, sid, 60)))
 
-$("x_edit").onclick = () => {
-  $("sheet").classList.remove("show");
-  $("e_title").textContent = "✏️ " + picked.name;
-  $("e_unit").innerHTML = opts(meta.units.map(u => [u, u]), picked.unit, false);
-  $("e_cat").innerHTML = opts(meta.categories.map(c => [c, c]), picked.category, true);
-  const sup = meta.suppliers.find(s => s.name === picked.supplier);
-  $("e_sup").innerHTML = opts(meta.suppliers.map(s => [s.id, s.name]), sup ? sup.id : "", true);
-  $("e_cost").value = picked.cost; $("e_price").value = picked.price;
-  $("esheet").classList.add("show");
-};
-$("e_cancel").onclick = () => $("esheet").classList.remove("show");
-$("e_save").onclick = async () => {
-  try {
-    await post("/api/product/update", {
-      product_id: picked.id, unit: $("e_unit").value, category: $("e_cat").value,
-      supplier_id: $("e_sup").value || null, cost: $("e_cost").value || 0, price: $("e_price").value || 0 });
-    $("esheet").classList.remove("show");
-    tg.showAlert("✅ ተቀምጧል");
-    load();
-  } catch (e) { tg.showAlert("❌ " + e.message); }
-};
+@api
+async def api_members(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    return web.json_response(jsonable(list_members(uid, sid)))
 
-// ---------- ሌሎች ድርጊቶች ----------
-function undo(id) {
-  tg.showConfirm("ምዝገባ #" + id + " ይሰረዝ? (በምዝግብ ውስጥ ይቀራል)", async ok => {
-    if (!ok) return;
-    try { await post("/api/undo", { id }); load(); } catch (e) { tg.showAlert("❌ " + e.message); }
-  });
-}
-async function decide(id, approve) {
-  try { await post("/api/decide", { id, approve }); render(); } catch (e) { tg.showAlert("❌ " + e.message); }
-}
-async function changeRole(target, role) {
-  try { await post("/api/role", { store_id: cur, target, role }); tg.showAlert("✅ ሚናው ተቀይሯል"); }
-  catch (e) { tg.showAlert("❌ " + e.message); render(); }
-}
-function removeMember(target) {
-  tg.showConfirm("ይህ ሰው ከስቶሩ ይወገድ?", async ok => {
-    if (!ok) return;
-    try { await post("/api/role", { store_id: cur, target, role: "none" }); render(); }
-    catch (e) { tg.showAlert("❌ " + e.message); }
-  });
-}
-async function setFreq(freq) {
-  try { await post("/api/sub", { store_id: cur, freq }); render(); } catch (e) { tg.showAlert("❌ " + e.message); }
-}
-async function sendXlsx() {
-  try { await post("/api/send_xlsx", { store_id: cur }); tg.showAlert("✅ ፋይሉ ወደ ቴሌግራምዎ ተልኳል"); }
-  catch (e) { tg.showAlert("❌ " + e.message); }
-}
+@api
+async def api_role(request):
+    uid = auth(request)
+    b = await request.json()
+    sid, target = int(b["store_id"]), int(b["target"])
+    if b["role"] == "none":
+        revoke_role(uid, target, sid)
+        await safe_send(request.app["bot"], target, f"ከ🏪 {store_name(sid)} ተወግደዋል።")
+    else:
+        grant_role(uid, target, sid, b["role"])
+        await safe_send(request.app["bot"], target,
+                        f"🎉 በ🏪 {store_name(sid)} ሚናዎ ተቀይሯል: {ROLE_LABEL[b['role']]}\n/start ይበሉ።")
+    return web.json_response({"ok": True})
 
-// ===================================================================
-// ሰው ኃይል አስተዳደር (HR): ፕሮጀክት → ሰራተኞች → ክትትል (Attendance) → ማጠቃለያ
-// ===================================================================
-const EDU = { phd: "ዶክትሬት (PhD)", masters: "ማስተርስ", degree: "ዲግሪ", diploma: "ዲፕሎማ",
-              tvet: "ሌቭል (TVET)", highschool: "12ኛ ክፍልና በታች", other: "ሌላ" };
-const ATT = { present: ["✅", "ተገኝቷል"], late: ["⏰", "አርፍዷል"], absent: ["❌", "ቀርቷል"], leave: ["🏖", "ፈቃድ"] };
-const hr = (a, b = {}) => post("/api/hr/" + a, b);
-function todayStr() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+@api
+async def api_reorder(request):
+    uid = auth(request)
+    b = await request.json()
+    set_reorder_level(uid, int(b["store_id"]), int(b["product_id"]), b["level"])
+    return web.json_response({"ok": True})
 
-let hrP = null, hrPName = "", hrView = "emp", hrDay = todayStr(), hrMonth = todayStr().slice(0, 7);
-let hrCache = { emps: [], att: [] }, hSave = null;
+@api
+async def api_product_update(request):
+    uid = auth(request)
+    b = await request.json()
+    update_product(uid, int(b["product_id"]), b.get("unit"), b.get("category"),
+                   b.get("supplier_id"), b["cost"], b["price"])
+    return web.json_response({"ok": True})
 
-const hrRole = () => (projects.find(x => x.id === hrP) || {}).my_role;
-const hrCanEdit = () => ["admin", "manager"].includes(hrRole());
-const hrCanMark = () => ["admin", "manager", "keeper"].includes(hrRole());
-const gcount = x => `👨 ${x.male} · 👩 ${x.female}`;
+@api
+async def api_sub_get(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    need_viewer(uid, sid)
+    return web.json_response({"freq": get_report_sub(uid, sid)})
 
-function noProject(el) {
-  // 1) ባክኤንድ የለም ወይም ስህተት አለ → ምክንያቱን በግልጽ አሳይ
-  if (hrErr) {
-    el.innerHTML = `<div class="empty">⚠️ የሰው ኃይል ክፍል ከሰርቨሩ ጋር አልተገናኘም።<br>
-      <span class="mini">${esc(hrErr)}</span><br><br>
-      በ bot.py ውስጥ <b>/api/hr/…</b> መንገዶች መኖራቸውንና በ Render ላይ አዲሱ ኮድ መዘርጋቱን ያረጋግጡ።</div>`;
-    return;
-  }
-  // 2) ባክኤንድ ይሰራል ግን ለዚህ ስቶር ፕሮጀክት አልተፈጠረም
-  el.innerHTML = meta.is_admin
-    ? `<div class="empty">ለዚህ ስቶር ፕሮጀክት ገና አልተፈጠረም።<br><br>
-       <button class="btn" onclick="projForm(null, ${cur || "null"})">➕ ፕሮጀክት ፍጠር</button></div>`
-    : '<div class="empty">ለዚህ ስቶር ፕሮጀክት ገና አልተፈጠረም።<br>አስተዳዳሪውን ይጠይቁ።</div>';
-}
+@api
+async def api_sub_set(request):
+    uid = auth(request)
+    b = await request.json()
+    set_report_sub(uid, int(b["store_id"]), b["freq"])
+    return web.json_response({"ok": True})
 
-async function renderHR(el) {
-  if (!hrP) return noProject(el);
-  const head = `
-    <div class="row" style="cursor:default"><div class="nm">👷 ${esc(hrPName)}</div>
-      ${meta.is_admin ? '<button class="btn ghost sm" onclick="projForm(hrP)">✏️</button>' : ""}</div>`;
-  const body = hrView === "emp" ? await hrEmp() : hrView === "att" ? await hrAtt() : await hrSum();
-  el.innerHTML = head + body;
-}
+@api
+async def api_send_xlsx(request):
+    uid = auth(request)
+    b = await request.json()
+    sid = int(b["store_id"])
+    need_viewer(uid, sid)
+    sname = store_name(sid)
+    buf, fname = build_xlsx(sid, sname, uid=uid)
+    await request.app["bot"].send_document(uid, document=buf, filename=fname,
+                                           caption=f"📑 {sname} — የኢንቬንቶሪ ሪፖርት")
+    return web.json_response({"ok": True})
 
-// ----- ሰራተኞች -----
-async function hrEmp() {
-  const e = await hr("employees", { project_id: hrP });
-  hrCache.emps = e;
-  return (hrCanEdit() ? '<div style="padding-bottom:10px"><button class="btn" style="width:100%" onclick="empForm()">➕ ሰራተኛ ጨምር</button></div>' : "")
-    + (e.length ? e.map(x => `
-      <div class="row" ${hrCanEdit() ? `onclick="empForm(${x.id})"` : ""}>
-        <div><div class="nm">${x.gender === "F" ? "👩" : "👨"} ${esc(x.full_name)}</div>
-        <div class="sub">${esc(x.position || "—")} · ${EDU[x.education] || ""}${x.field_of_study ? " (" + esc(x.field_of_study) + ")" : ""}${x.phone ? " · 📞 " + esc(x.phone) : ""}</div>
-        ${x.salary !== undefined ? `<div class="sub">💰 ደሞዝ ${fmt(x.salary)} · አበል ${fmt(x.allowance)} ብር</div>` : ""}</div>
-      </div>`).join("") : '<div class="empty">ሰራተኛ አልተመዘገበም</div>');
-}
+@api
+async def api_project_xlsx(request):
+    """የፕሮጀክት ሙሉ ሪፖርት (ስቶር + ሰው ኃይል + ማሽነሪ) ወደ ቴሌግራም ይላካል"""
+    uid = auth(request)
+    b = await request.json()
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, ALL_ROLES)
+    buf, fname = build_project_xlsx(pid, uid)
+    await request.app["bot"].send_document(
+        uid, document=buf, filename=fname,
+        caption="📑 የፕሮጀክት ሪፖርት (ስቶር + ሰው ኃይል + ማሽነሪ)")
+    return web.json_response({"ok": True})
 
-function empForm(id) {
-  const x = id ? hrCache.emps.find(e => e.id === id) : {};
-  $("h_title").textContent = id ? "✏️ " + x.full_name : "➕ አዲስ ሰራተኛ";
-  $("h_body").innerHTML = `
-    <div class="f"><label>ሙሉ ስም</label><input id="f_name" value="${esc(x.full_name)}"></div>
-    <div class="f"><label>ጾታ</label><select id="f_gender">
-      <option value="M" ${x.gender === "M" ? "selected" : ""}>ወንድ</option>
-      <option value="F" ${x.gender === "F" ? "selected" : ""}>ሴት</option></select></div>
-    <div class="f"><label>የትምህርት ደረጃ</label><select id="f_edu">
-      ${Object.entries(EDU).map(([k, v]) => `<option value="${k}" ${x.education === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
-    <div class="f"><label>የትምህርት ዘርፍ (ለምሳሌ: Civil Engineering)</label><input id="f_field" value="${esc(x.field_of_study)}"></div>
-    <div class="f"><label>አሁን ያለው የሥራ ፖዚሽን</label><input id="f_pos" value="${esc(x.position)}"></div>
-    <div class="f"><label>ስልክ</label><input id="f_phone" type="tel" value="${esc(x.phone)}"></div>
-    <div class="f"><label>የተቀጠረበት ቀን</label><input id="f_hired" type="date" value="${esc(x.hired_on)}"></div>
-    <div class="f"><label>💰 ደሞዝ (ወርሃዊ፣ ብር)</label><input id="f_salary" type="number" inputmode="decimal" value="${esc(x.salary)}"></div>
-    <div class="f"><label>አበል / አሎዋንስ (ብር)</label><input id="f_allow" type="number" inputmode="decimal" value="${esc(x.allowance)}"></div>
-    ${id ? `<button class="btn bad sm" onclick="empDel(${id})">🗑 ከፕሮጀክቱ አስወግድ</button>` : ""}`;
-  hSave = async () => {
-    try {
-      await hr("employee_save", { id: id || null, project_id: hrP, full_name: $("f_name").value,
-        gender: $("f_gender").value, education: $("f_edu").value, field_of_study: $("f_field").value,
-        position: $("f_pos").value, phone: $("f_phone").value, hired_on: $("f_hired").value || null,
-        salary: $("f_salary").value || 0, allowance: $("f_allow").value || 0 });
-      $("hsheet").classList.remove("show"); render();
-    } catch (e) { tg.showAlert("❌ " + e.message); }
-  };
-  $("hsheet").classList.add("show");
-}
-function empDel(id) {
-  tg.showConfirm("ይህ ሰራተኛ ከፕሮጀክቱ ይወገድ?", async ok => {
-    if (!ok) return;
-    try { await hr("employee_delete", { id, project_id: hrP }); $("hsheet").classList.remove("show"); render(); }
-    catch (e) { tg.showAlert("❌ " + e.message); }
-  });
-}
+@api
+async def api_request_transfer(request):
+    uid = auth(request)
+    b = await request.json()
+    to_store, pid = int(b["to_store"]), int(b["product_id"])
+    tid, hub_id = request_transfer(uid, to_store, pid, b["qty"])
+    asyncio.create_task(notify_transfer_request(request.app["bot"], tid, hub_id,
+                                                to_store, pid, float(b["qty"])))
+    return web.json_response({"ok": True, "id": tid})
 
-// ----- ፕሮጀክት መመዝገቢያ (ለአስተዳዳሪ) -----
-// preStore: አዲስ ፕሮጀክት ሲፈጠር አስቀድሞ የሚመረጥ ስቶር
-function projForm(id, preStore) {
-  const wantSec = section === "mach" ? "mach" : "hr";
-  const p = id ? projects.find(x => x.id === id) : {};
-  const selStore = p.store_id || preStore || null;
-  $("h_title").textContent = id ? "✏️ " + p.name : "➕ አዲስ ፕሮጀክት";
-  $("h_body").innerHTML = `
-    <div class="f"><label>የፕሮጀክት ስም</label><input id="f_pname" value="${esc(p.name)}"></div>
-    <div class="f"><label>የፕሮጀክቱ ስቶር</label><select id="f_pstore">
-      <option value="">— የለም —</option>
-      ${stores.map(s => `<option value="${s.id}" ${s.id === selStore ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
-    ${id ? `<button class="btn bad sm" onclick="projDel(${id})">🗑 ፕሮጀክቱን ሰርዝ</button>` : ""}`;
-  hSave = async () => {
-    try {
-      const before = new Set(projects.map(x => x.id));
-      await hr("project_save", { id: id || null, name: $("f_pname").value, store_id: $("f_pstore").value || null });
-      $("hsheet").classList.remove("show");
-      await reloadProjects();
-      const fresh = projects.find(x => !before.has(x.id));
-      await reselect(fresh ? "p:" + fresh.id : id ? "p:" + id : null);
-      // አዲስ ፕሮጀክት ከሰው ኃይል ገጽ ከተፈጠረ ወደዚያው ተመለስ
-      if (fresh && hrP) openSec(wantSec);
-    } catch (e) { tg.showAlert("❌ " + e.message); }
-  };
-  $("hsheet").classList.add("show");
-}
-function projDel(id) {
-  tg.showConfirm("ፕሮጀክቱ ይሰረዝ? (ሰራተኞቹም ከዝርዝር ይጠፋሉ)", async ok => {
-    if (!ok) return;
-    try {
-      await hr("project_delete", { id });
-      $("hsheet").classList.remove("show");
-      await reloadProjects(); await reselect(null);
-    } catch (e) { tg.showAlert("❌ " + e.message); }
-  });
-}
-$("h_save").onclick = () => hSave && hSave();
-$("h_cancel").onclick = () => $("hsheet").classList.remove("show");
+@api
+async def api_pending(request):
+    uid = auth(request)
+    return web.json_response(jsonable(pending_transfers(uid)))
 
-// ----- ዕለታዊ ክትትል (Attendance) -----
-async function hrAtt() {
-  const r = await hr("att_day", { project_id: hrP, day: hrDay });
-  hrCache.att = r;
-  const n = s => r.filter(x => x.status === s).length;
-  const un = r.filter(x => !x.status).length;
-  return `
-    <div style="padding-bottom:8px"><input type="date" value="${hrDay}" onchange="hrDay=this.value||todayStr();render()"></div>
-    <div class="mini" style="padding-bottom:8px">✅ ${n("present")} · ⏰ ${n("late")} · ❌ ${n("absent")} · 🏖 ${n("leave")} · ያልተመዘገበ ${un}</div>
-    ${hrCanMark() && un ? '<button class="btn ok" style="width:100%;margin-bottom:10px" onclick="attAll()">✅ ያልተመዘገቡትን ሁሉ «ተገኝቷል» አድርግ</button>' : ""}
-    ${r.length ? r.map(x => `
-      <div class="row" style="display:block">
-        <div class="nm">${x.gender === "F" ? "👩" : "👨"} ${esc(x.full_name)}</div>
-        <div class="sub">${esc(x.position || "—")}</div>
-        <div class="st">${Object.entries(ATT).map(([k, [ic, l]]) =>
-          `<div class="${x.status === k ? "on " + k : ""}" ${hrCanMark() ? `onclick="mark(${x.id},'${k}')"` : ""}>${ic}<br>${l}</div>`).join("")}</div>
-      </div>`).join("") : '<div class="empty">ሰራተኛ አልተመዘገበም</div>'}`;
-}
-async function mark(id, st) {
-  const row = hrCache.att.find(x => x.id === id);
-  try {
-    await hr("att_mark", { employee_id: id, day: hrDay, status: row.status === st ? "clear" : st });
-    tg.HapticFeedback && tg.HapticFeedback.selectionChanged();
-    render();
-  } catch (e) { tg.showAlert("❌ " + e.message); }
-}
-async function attAll() {
-  try { await hr("att_all", { project_id: hrP, day: hrDay }); render(); }
-  catch (e) { tg.showAlert("❌ " + e.message); }
-}
+@api
+async def api_decide(request):
+    uid = auth(request)
+    b = await request.json()
+    t, ok = decide_transfer(uid, int(b["id"]), bool(b["approve"]))
+    asyncio.create_task(notify_transfer_decision(request.app["bot"], t, ok))
+    return web.json_response({"ok": True})
 
-// ----- ማጠቃለያ -----
-async function hrSum() {
-  const s = await hr("summary", { project_id: hrP, month: hrMonth });
-  const line = (name, x) => `<div class="row"><div class="nm">${esc(name)}</div><div class="mini">${gcount(x)} · ${x.male + x.female}</div></div>`;
-  return `
-    <div class="cards" style="padding:0">
-      <div class="card"><div class="n">${s.total}</div><div class="l">ጠቅላላ ሰራተኛ</div></div>
-      <div class="card"><div class="n">👨 ${s.male} · 👩 ${s.female}</div><div class="l">ወንድ · ሴት</div></div>
-      ${s.total_salary !== undefined ? `
-      <div class="card"><div class="n">${fmt(s.total_salary)}</div><div class="l">ጠቅላላ ደሞዝ (ብር)</div></div>
-      <div class="card"><div class="n">${fmt(s.total_allowance)}</div><div class="l">ጠቅላላ አበል (ብር)</div></div>` : ""}
-    </div>
-    <div class="hrsec">🎓 በትምህርት ደረጃ</div>
-    ${s.education.length ? s.education.map(x => line(EDU[x.education] || x.education, x)).join("") : '<div class="empty">—</div>'}
-    <div class="hrsec">💼 በሥራ ፖዚሽን</div>
-    ${s.positions.length ? s.positions.map(x => line(x.position, x)).join("") : '<div class="empty">—</div>'}
-    <div class="hrsec">📋 የወሩ ክትትል</div>
-    <div style="padding-bottom:8px"><input type="month" value="${esc(hrMonth)}" onchange="hrMonth=this.value||hrMonth;render()"></div>
-    ${s.attendance.map(a => `
-      <div class="row"><div><div class="nm">${esc(a.full_name)}</div><div class="sub">${esc(a.position || "—")}</div></div>
-      <div class="mini" style="text-align:right">✅ ${a.present} · ⏰ ${a.late}<br>❌ ${a.absent} · 🏖 ${a.leave}</div></div>`).join("")}
-    ${xlsxBtn()}`;
-}
+@api
+async def api_hr(request):
+    uid = auth(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return web.json_response(jsonable(hr_dispatch(uid, request.match_info["action"], body)))
 
+async def serve_app(request):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 
-// ===================================================================
-// ማሽነሪ (በፕሮጀክት ስር)
-// ===================================================================
-const xlsxBtn = () => '<button class="btn" style="width:100%;margin-top:14px" onclick="sendProjXlsx()">📑 ኤክሴል ላክልኝ (ስቶር + ሰው ኃይል + ማሽነሪ)</button>';
-async function sendProjXlsx() {
-  try { await post("/api/project_xlsx", { project_id: hrP }); tg.showAlert("✅ ፋይሉ ወደ ቴሌግራምዎ ተልኳል"); }
-  catch (e) { tg.showAlert("❌ " + e.message); }
-}
+async def serve_health(request):
+    return web.Response(text="ok")
 
-async function renderMach(el) {
-  if (!hrP) return noProject(el);
-  const m = await hr("machines", { project_id: hrP });
-  machCache = m;
-  const head = `<div class="row" style="cursor:default"><div class="nm">🚜 ${esc(hrPName)}</div></div>`;
-  el.innerHTML = head + (machView === "msum" ? machSum(m) : machList(m));
-}
+# ============================== ማስጀመሪያ ==============================
+async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
+    log.error("ቦት ስህተት: %s", ctx.error, exc_info=ctx.error)
 
-function machList(m) {
-  return (hrCanMark() ? '<div style="padding-bottom:10px"><button class="btn" style="width:100%" onclick="machForm()">➕ ማሽን ጨምር</button></div>' : "")
-    + (m.length ? m.map(x => {
-      const st = MST[x.status] || MST.working;
-      return `
-      <div class="row" ${hrCanMark() ? `onclick="machForm(${x.id})"` : ""}>
-        <div><div class="nm">${st[0]} ${esc(x.name)}</div>
-        <div class="sub">${esc(x.kind || "—")}${x.plate_no ? " · " + esc(x.plate_no) : ""}${x.operator ? " · 👷 " + esc(x.operator) : ""}</div>
-        ${x.note ? `<div class="sub">${esc(x.note)}</div>` : ""}</div>
-        <div class="mini">${st[1]}</div>
-      </div>`;
-    }).join("") : '<div class="empty">ማሽን አልተመዘገበም</div>');
-}
+def build_bot():
+    app = Application.builder().token(BOT_TOKEN).build()
 
-function machSum(m) {
-  const cnt = k => m.filter(x => x.status === k).length;
-  const kinds = {};
-  m.forEach(x => { const k = (x.kind || "").trim() || "—"; kinds[k] = (kinds[k] || 0) + 1; });
-  const list = Object.entries(kinds).sort((a, b) => b[1] - a[1]);
-  return `
-    <div class="cards" style="padding:0">
-      <div class="card"><div class="n">${m.length}</div><div class="l">ጠቅላላ ማሽን</div></div>
-      <div class="card"><div class="n">🟢 ${cnt("working")}</div><div class="l">እየሰሩ</div></div>
-      <div class="card"><div class="n">🟡 ${cnt("idle")}</div><div class="l">የቆሙ</div></div>
-      <div class="card"><div class="n">🔴 ${cnt("repair")}</div><div class="l">ጥገና ላይ</div></div>
-    </div>
-    <div class="hrsec">🚜 በዓይነት</div>
-    ${list.length ? list.map(([k, n]) => `<div class="row"><div class="nm">${esc(k)}</div><div class="bal">${n}</div></div>`).join("") : '<div class="empty">—</div>'}
-    ${xlsxBtn()}`;
-}
+    conv = ConversationHandler(
+        entry_points=[
+            CallbackQueryHandler(mv_start, pattern=r"^mv:(in|out)$"),
+            CallbackQueryHandler(lk_start, pattern=r"^rep:search$"),
+            CallbackQueryHandler(rl_start, pattern=r"^rl:start$"),
+            CallbackQueryHandler(tr_new, pattern=r"^tr:new$"),
+            CallbackQueryHandler(adm_newstore, pattern=r"^adm:(newstore|newhub)$"),
+            CallbackQueryHandler(adm_newprod, pattern=r"^adm:newprod$"),
+            CallbackQueryHandler(adm_newcat, pattern=r"^adm:newcat$"),
+            CallbackQueryHandler(adm_newsup, pattern=r"^adm:newsup$"),
+            CallbackQueryHandler(adm_grant, pattern=r"^adm:grant$"),
+        ],
+        states={
+            ST_PICK_STORE: [
+                CallbackQueryHandler(mv_store, pattern=r"^mvs:"),
+                CallbackQueryHandler(tr_store, pattern=r"^trs:"),
+                CallbackQueryHandler(adm_grant_store, pattern=r"^grs:"),
+            ],
+            ST_SEARCH: [MessageHandler(filters.TEXT & ~filters.COMMAND, mv_search)],
+            ST_PICK_PRODUCT: [CallbackQueryHandler(mv_product, pattern=r"^mvp:")],
+            ST_QTY: [MessageHandler(filters.TEXT & ~filters.COMMAND, mv_qty_router)],
+            ST_NOTE: [MessageHandler(filters.TEXT & ~filters.COMMAND, mv_note),
+                      CallbackQueryHandler(adm_grant_role, pattern=r"^grr:")],
+            ST_NEWPROD_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newprod_name)],
+            ST_NEWPROD_COST: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newprod_cost)],
+            ST_NEWPROD_PRICE: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newprod_price)],
+            ST_NEWPROD_UNIT: [CallbackQueryHandler(adm_np_unit, pattern=r"^pu:")],
+            ST_NEWPROD_CAT: [CallbackQueryHandler(adm_np_cat, pattern=r"^pc:")],
+            ST_NEWPROD_SUP: [CallbackQueryHandler(adm_np_sup, pattern=r"^ps:")],
+            ST_NEWSTORE_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newstore_name)],
+            ST_NEWCAT_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newcat_name)],
+            ST_NEWSUP_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newsup_name)],
+            ST_NEWSUP_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_newsup_phone)],
+            ST_GRANT_ID: [MessageHandler(filters.TEXT & ~filters.COMMAND, adm_grant_id)],
+        },
+        fallbacks=[CallbackQueryHandler(cb_home, pattern=r"^home$"),
+                   CommandHandler("start", cmd_start), CommandHandler("menu", cmd_menu)],
+        allow_reentry=True, per_message=False,
+    )
+    app.add_handler(conv)
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("menu", cmd_menu))
+    app.add_handler(CommandHandler("myid", cmd_myid))
+    app.add_handler(CommandHandler("alias", cmd_alias))
+    app.add_handler(CallbackQueryHandler(cb_home, pattern=r"^home$"))
+    app.add_handler(CallbackQueryHandler(adm_menu, pattern=r"^adm:menu$"))
+    app.add_handler(CallbackQueryHandler(adm_import, pattern=r"^adm:import$"))
+    app.add_handler(CallbackQueryHandler(rep_start, pattern=r"^rep:(stock|reorder|out|xlsx|daily)$"))
+    app.add_handler(CallbackQueryHandler(rep_show, pattern=r"^reps_"))
+    app.add_handler(CallbackQueryHandler(hist_menu, pattern=r"^hist:menu$"))
+    app.add_handler(CallbackQueryHandler(hist_show, pattern=r"^hs:"))
+    app.add_handler(CallbackQueryHandler(hist_undo, pattern=r"^undo:"))
+    app.add_handler(CallbackQueryHandler(audit_show, pattern=r"^aud:"))
+    app.add_handler(CallbackQueryHandler(team_menu, pattern=r"^team:menu$"))
+    app.add_handler(CallbackQueryHandler(team_show, pattern=r"^tm:"))
+    app.add_handler(CallbackQueryHandler(team_user, pattern=r"^tmu:"))
+    app.add_handler(CallbackQueryHandler(team_role, pattern=r"^tmr:"))
+    app.add_handler(CallbackQueryHandler(sub_menu, pattern=r"^sub:menu$"))
+    app.add_handler(CallbackQueryHandler(sub_show, pattern=r"^sbs:"))
+    app.add_handler(CallbackQueryHandler(sub_set, pattern=r"^sbf:"))
+    app.add_handler(CallbackQueryHandler(tr_list, pattern=r"^tr:list$"))
+    app.add_handler(CallbackQueryHandler(tr_decide, pattern=r"^trd:"))
+    app.add_handler(MessageHandler(filters.Document.ALL, on_document))
+    app.add_error_handler(on_error)
+    return app
 
-function machForm(id) {
-  const x = id ? machCache.find(e => e.id === id) : {};
-  $("h_title").textContent = id ? "✏️ " + x.name : "➕ አዲስ ማሽን";
-  $("h_body").innerHTML = `
-    <div class="f"><label>የማሽኑ ስም</label><input id="m_name" value="${esc(x.name)}"></div>
-    <div class="f"><label>ዓይነት (ለምሳሌ: ኤክስካቫተር፣ ሎደር፣ ሚክሰር)</label><input id="m_kind" value="${esc(x.kind)}"></div>
-    <div class="f"><label>የሰሌዳ ወይም መለያ ቁጥር</label><input id="m_plate" value="${esc(x.plate_no)}"></div>
-    <div class="f"><label>ሁኔታ</label><select id="m_status">
-      ${Object.entries(MST).map(([k, v]) => `<option value="${k}" ${(x.status || "working") === k ? "selected" : ""}>${v[0]} ${v[1]}</option>`).join("")}</select></div>
-    <div class="f"><label>ኦፕሬተር</label><input id="m_op" value="${esc(x.operator)}"></div>
-    <div class="f"><label>ማስታወሻ</label><input id="m_note" value="${esc(x.note)}"></div>
-    ${id && hrCanEdit() ? `<button class="btn bad sm" onclick="machDel(${id})">🗑 አስወግድ</button>` : ""}`;
-  hSave = async () => {
-    try {
-      await hr("machine_save", { id: id || null, project_id: hrP, name: $("m_name").value,
-        kind: $("m_kind").value, plate_no: $("m_plate").value, status: $("m_status").value,
-        operator: $("m_op").value, note: $("m_note").value });
-      $("hsheet").classList.remove("show"); render();
-    } catch (e) { tg.showAlert("❌ " + e.message); }
-  };
-  $("hsheet").classList.add("show");
-}
-function machDel(id) {
-  tg.showConfirm("ይህ ማሽን ከፕሮጀክቱ ይወገድ?", async ok => {
-    if (!ok) return;
-    try { await hr("machine_delete", { id, project_id: hrP }); $("hsheet").classList.remove("show"); render(); }
-    catch (e) { tg.showAlert("❌ " + e.message); }
-  });
-}
+async def main():
+    init_db()
+    bot_app = build_bot()
+    await bot_app.initialize()
+    await bot_app.start()
+    await bot_app.updater.start_polling(drop_pending_updates=True)
 
-// UPDATE-V3
-const FIELDS = ("Civil Engineering|Hydraulic Engineering|Water Resources Engineering|Water Supply and Sanitary Engineering|Irrigation Engineering|Construction Technology and Management|Architecture|Urban Planning|Surveying|Geomatics|Geology|Hydrogeology|Geotechnical Engineering|Road and Transport Engineering|Structural Engineering|Environmental Engineering|Mechanical Engineering|Electrical Engineering|Electromechanical Engineering|Automotive Engineering|Industrial Engineering|Chemical Engineering|Computer Science|Information Technology|Information Systems|Software Engineering|Accounting and Finance|Economics|Management|Business Administration|Marketing|Human Resource Management|Public Administration|Purchasing and Supply Management|Logistics and Supply Chain|Project Management|Law|Sociology|Statistics|Mathematics|Physics|Chemistry|Biology|Secretarial Science|Library Science|Language and Literature|Journalism and Communication|Health and Safety|Nursing|Drilling Technology|Plumbing|Welding and Metal Work|Surveying Technology|Auto Mechanics|Building Electrical Installation|Driving and Machine Operation").split("|");
-let lastSum = null;
-const _api = api;
-api = async (path, opt = {}) => {
-  const x = path.endsWith("/employee_save") ? ["per_diem", "f_diem"] : path.endsWith("/machine_save") ? ["day_rate", "m_rate"] : null;
-  if (x && $(x[1])) opt = { ...opt, body: JSON.stringify({ ...JSON.parse(opt.body), [x[0]]: $(x[1]).value || 0 }) };
-  const r = await _api(path, opt);
-  if (path.endsWith("/summary")) lastSum = r;
-  return r;
-};
-const numField = (id, label, v) => `<div class="f"><label>${label}</label><input id="${id}" type="number" inputmode="decimal" value="${esc(v)}"></div>`;
-const _emp = empForm;
-empForm = id => {
-  _emp(id);
-  const x = id ? hrCache.emps.find(e => e.id === id) : {};
-  const a = $("f_allow").closest(".f");
-  a.querySelector("label").textContent = "አለዋንስ (አንድ ጊዜ በወር፣ ብር)";
-  a.insertAdjacentHTML("beforebegin", numField("f_diem", "የቀን አበል (ብር)", x.per_diem));
-  const old = x.field_of_study || "";
-  const list = old && !FIELDS.includes(old) ? [old, ...FIELDS] : FIELDS;
-  $("f_field").outerHTML = `<select id="f_field"><option value="">— ይምረጡ —</option>${list.map(f =>
-    `<option ${f === old ? "selected" : ""}>${esc(f)}</option>`).join("")}<option value="__other">✍️ ሌላ (ይጻፉ)</option></select>`;
-  $("f_field").onchange = e => { if (e.target.value === "__other") e.target.outerHTML = '<input id="f_field" placeholder="የትምህርት ዘርፍ ይጻፉ">'; };
-};
-const _sum = hrSum;
-hrSum = async () => {
-  const html = await _sum(), s = lastSum;
-  if (!s || s.total_pay === undefined) return html;
-  return html + `<div class="hrsec">💰 የወሩ ክፍያ — ጠቅላላ ${fmt(s.total_pay)} ብር</div>` + s.attendance.map(a => `
-    <div class="row"><div><div class="nm">${esc(a.full_name)}</div>
-    <div class="sub">ደሞዝ ${fmt(a.salary)} + አበል ${fmt(a.per_diem)} × ${a.days} ቀን + አለዋንስ ${fmt(a.allowance)}</div></div>
-    <div class="bal">${fmt(a.pay)}</div></div>`).join("");
-};
-const _mf = machForm;
-machForm = id => {
-  _mf(id);
-  if (!hrCanEdit()) return;
-  const x = id ? machCache.find(e => e.id === id) : {};
-  $("m_note").closest(".f").insertAdjacentHTML("beforebegin", numField("m_rate", "የቀን ኪራይ (8 ሰዓት፣ ብር)", x.day_rate));
-};
-MACH_TABS.splice(1, 0, ["mday", "📋", "የቀን ስራ"]);
-const _rm = renderMach;
-renderMach = async el => {
-  if (!hrP || machView !== "mday") return _rm(el);
-  const r = await hr("mach_day", { project_id: hrP, day: hrDay });
-  el.innerHTML = `<div style="padding-bottom:8px"><input type="date" value="${hrDay}" onchange="hrDay=this.value||todayStr();render()"></div>`
-    + (r.map(x => `<div class="row" style="display:block"><div class="nm">🚜 ${esc(x.name)}</div>
-      <div class="sub">በወሩ ${fmt(x.month_hours / 8)} ቀን${x.cost !== undefined ? " · ኪራይ " + fmt(x.cost) + " ብር" : ""}</div>
-      <div class="st">${[[8, "present", "ሙሉ ቀን (8 ሰዓት)"], [4, "late", "ግማሽ (4 ሰዓት)"], [0, "absent", "አልሰራም"]].map(([h, c, l]) =>
-        `<div class="${x.hours === h ? "on " + c : ""}" ${hrCanMark() ? `onclick="machMark(${x.id},${h})"` : ""}>${l}</div>`).join("")}</div></div>`).join("")
-      || '<div class="empty">ማሽን አልተመዘገበም</div>');
-};
-async function machMark(id, hours) {
-  try { await hr("mach_mark", { project_id: hrP, id, hours, day: hrDay }); render(); }
-  catch (e) { tg.showAlert("❌ " + e.message); }
-}
+    web_app = web.Application()
+    web_app["bot"] = bot_app.bot
+    web_app.add_routes([
+        web.get("/", serve_health),
+        web.get("/app", serve_app),
+        web.get("/api/meta", api_meta),
+        web.get("/api/stores", api_stores),
+        web.get("/api/report/{sid}", api_report),
+        web.get("/api/history/{sid}", api_history),
+        web.get("/api/audit/{sid}", api_audit),
+        web.get("/api/members/{sid}", api_members),
+        web.get("/api/sub/{sid}", api_sub_get),
+        web.post("/api/sub", api_sub_set),
+        web.post("/api/move", api_move),
+        web.post("/api/undo", api_undo),
+        web.post("/api/role", api_role),
+        web.post("/api/reorder", api_reorder),
+        web.post("/api/product/update", api_product_update),
+        web.post("/api/send_xlsx", api_send_xlsx),
+        web.post("/api/project_xlsx", api_project_xlsx),
+        web.post("/api/transfer", api_request_transfer),
+        web.get("/api/pending", api_pending),
+        web.post("/api/decide", api_decide),
+        web.post("/api/hr/{action}", api_hr),
+    ])
+    runner = web.AppRunner(web_app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    sched = asyncio.create_task(scheduler(bot_app.bot))
+    log.info("ቦቱ እና ሚኒ አፑ እየሰሩ ናቸው — port %s", PORT)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        sched.cancel()
 
-// UPDATE-ATT
-const _att = hrAtt;
-hrAtt = async () => {
-  const html = await _att();
-  if (!hrCanEdit()) return html;
-  const s = await hr("summary", { project_id: hrP, month: hrDay.slice(0, 7) });
-  const day = Object.fromEntries(hrCache.att.map(x => [x.id, x.status]));
-  return html + `<div class="hrsec">🍽 የቀን አበል (ከክትትሉ)</div>` + s.attendance.map(a => `
-    <div class="row"><div><div class="nm">${esc(a.full_name)}</div>
-    <div class="sub">በዚህ ቀን ${fmt(["present", "late"].includes(day[a.id]) ? a.per_diem : 0)} ብር · በወሩ ${a.days} ቀን × ${fmt(a.per_diem)}</div></div>
-    <div class="bal">${fmt(a.days * a.per_diem)}</div></div>`).join("");
-};
-
-init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
-</script>
-</body>
-</html>
+if __name__ == "__main__":
+    missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
+                              ("SUPER_ADMIN", SUPER_ADMIN)) if not v]
+    if missing:
+        raise SystemExit("እነዚህ በ Render → Environment ውስጥ አልገቡም: " + ", ".join(missing))
+    asyncio.run(main())

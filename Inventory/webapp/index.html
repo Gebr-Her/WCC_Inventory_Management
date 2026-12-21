@@ -81,6 +81,9 @@
   .st div.on.leave   { background: var(--btn);  color: var(--btnfg); border-color: var(--btn); }
   .hrsec { font-weight: 700; font-size: 14px; margin: 14px 0 6px; }
   .mini { font-size: 12px; color: var(--hint); }
+  .tabs { flex-wrap: wrap; }
+.tab { flex: 1 0 16.6%; min-width: 0; padding: 4px 2px; }
+body { padding-bottom: 130px; }
 </style>
 </head>
 <body>
@@ -92,7 +95,6 @@
   </div>
   <div class="seg" id="secseg" style="display:none;margin:8px 0 0"></div>
 </header>
-
 <div class="cards" id="cards"></div>
 <div class="bar" id="searchbar"><input id="q" placeholder="🔎 ዕቃ ፈልግ... (ለምሳሌ: ሴመንት፣ cement፣ ሬንፎርስመንት)" autocomplete="off"></div>
 <div class="chips" id="chips"></div>

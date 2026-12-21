@@ -60,10 +60,15 @@ log = logging.getLogger("inv")
 # ሚናዎች (ከታች ወደ ላይ የሚጨምር ሥልጣን)
 ROLE_VIEWER  = "viewer"     # ማየት ብቻ
 ROLE_KEEPER  = "keeper"     # ገቢ እና ወጪ መመዝገብ
-ROLE_MANAGER = "manager"    # የስቶር አስተዳዳሪ
-ROLE_RANK = {ROLE_VIEWER: 1, ROLE_KEEPER: 2, ROLE_MANAGER: 3}
-ROLE_LABEL = {ROLE_VIEWER: "ተመልካች", ROLE_KEEPER: "ስቶር ጠባቂ",
-              ROLE_MANAGER: "የስቶር አስተዳዳሪ"}
+ROLE_MANAGER = "manager"    # ፕሮጀክት ኃላፊ
+ROLE_OFFICE  = "office_eng" # ኦፊስ መሐንዲስ: ማሽነሪ + ዕቃ ጥያቄ
+ROLE_SITE    = "site_eng"   # ሳይት መሐንዲስ: ክትትል + ማሽነሪ + ዕቃ ጥያቄ
+ROLE_CASHIER = "cashier"    # ካሼር: ክፍያ ማየት ብቻ
+REQUEST_ROLES = ("manager", "keeper", "office_eng", "site_eng")
+ROLE_RANK = {ROLE_OFFICE: 1, ROLE_SITE: 1, ROLE_CASHIER: 1, ROLE_VIEWER: 1, ROLE_KEEPER: 2, ROLE_MANAGER: 3}
+ROLE_LABEL = {ROLE_MANAGER: "ፕሮጀክት ኃላፊ", ROLE_KEEPER: "ስቶር ማን",
+              ROLE_OFFICE: "ኦፊስ መሐንዲስ", ROLE_SITE: "ሳይት መሐንዲስ",
+              ROLE_CASHIER: "ካሼር", ROLE_VIEWER: "ተመልካች"}
 
 KIND_LABEL = {"in": "ገቢ", "out": "ወጪ", "opening": "መነሻ ቀሪ",
               "transfer_in": "ዝውውር ገቢ", "transfer_out": "ዝውውር ወጪ"}
@@ -409,9 +414,9 @@ def recent_movements(store_id, limit=50):
     return out
 
 def audit_rows(uid, store_id, limit=40):
-    """የለውጥ ምዝግብ - ለስቶር አስተዳዳሪ ብቻ"""
+    """የለውጥ ምዝግብ - ለፕሮጀክት ኃላፊ ብቻ"""
     if not can(uid, store_id, ROLE_MANAGER):
-        raise BizError("ምዝግቡን ማየት የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+        raise BizError("ምዝግቡን ማየት የሚችለው ፕሮጀክት ኃላፊ ብቻ ነው")
     adm = is_admin(uid)
     with db() as c:
         cur = c.cursor()
@@ -477,7 +482,7 @@ def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=Non
     return mid, newbal, oldbal
 
 def undo_movement(uid, movement_id):
-    """የተሳሳተ ምዝገባን መሰረዝ - ለስቶር አስተዳዳሪ ብቻ። ሁሉም በምዝግብ ይቀራል።"""
+    """የተሳሳተ ምዝገባን መሰረዝ - ለፕሮጀክት ኃላፊ ብቻ። ሁሉም በምዝግብ ይቀራል።"""
     with db() as c:
         cur = c.cursor()
         cur.execute("SELECT * FROM movements WHERE id=%s FOR UPDATE", (movement_id,))
@@ -487,7 +492,7 @@ def undo_movement(uid, movement_id):
         if m["transfer_id"]:
             raise BizError("የዝውውር ምዝገባ በቀጥታ አይሰረዝም")
         if not can(uid, m["store_id"], ROLE_MANAGER):
-            raise BizError("መሰረዝ የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+            raise BizError("መሰረዝ የሚችለው ፕሮጀክት ኃላፊ ብቻ ነው")
         cur.execute("SELECT name FROM products WHERE id=%s", (m["product_id"],))
         pname = cur.fetchone()["name"]
         cur.execute("DELETE FROM movements WHERE id=%s", (movement_id,))
@@ -500,7 +505,7 @@ def undo_movement(uid, movement_id):
 
 def set_reorder_level(uid, store_id, product_id, level):
     if not can(uid, store_id, ROLE_MANAGER):
-        raise BizError("ደረጃ መቀየር የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+        raise BizError("ደረጃ መቀየር የሚችለው ፕሮጀክት ኃላፊ ብቻ ነው")
     level = float(level)
     if level < 0:
         raise BizError("ደረጃው አሉታዊ ሊሆን አይችልም")
@@ -663,7 +668,7 @@ def request_transfer(uid, to_store, product_id, qty, note=None):
         raise BizError("ማዕከላዊ ቋት አልተገለጸም")
     if to_store == hub["id"]:
         raise BizError("ቋቱ ለራሱ መጠየቅ አይችልም")
-    if not can(uid, to_store, ROLE_KEEPER):
+    if role_in(uid, to_store) not in REQUEST_ROLES:
         raise BizError("ለዚህ ስቶር መጠየቅ አይፈቀድልዎትም")
     qty = float(qty)
     if qty <= 0:
@@ -691,7 +696,7 @@ def decide_transfer(uid, transfer_id, approve):
         if t["status"] != "pending":
             raise BizError("ይህ ጥያቄ አስቀድሞ ተወስኗል")
         if not can(uid, t["from_store"], ROLE_MANAGER):
-            raise BizError("የቋቱ አስተዳዳሪ ብቻ ነው ማጽደቅ የሚችለው")
+            raise BizError("የቋቱ ኃላፊ ብቻ ነው ማጽደቅ የሚችለው")
         cur.execute("SELECT name FROM products WHERE id=%s", (t["product_id"],))
         pn = cur.fetchone()["name"]
         if not approve:
@@ -757,7 +762,7 @@ def create_store(uid, name, is_hub=False):
 
 def list_members(uid, store_id):
     if not can(uid, store_id, ROLE_MANAGER):
-        raise BizError("ቡድኑን ማየት የሚችለው የስቶር አስተዳዳሪ ብቻ ነው")
+        raise BizError("ቡድኑን ማየት የሚችለው ፕሮጀክት ኃላፊ ብቻ ነው")
     with db() as c:
         cur = c.cursor()
         cur.execute("""SELECT u.tg_id, u.name, u.username, m.role
@@ -772,11 +777,11 @@ def _guard_target(uid, target_id):
         raise BizError("ይህ የድርጅት አስተዳዳሪ ነው፣ ሚናው አይቀየርም")
 
 def grant_role(uid, target_id, store_id, role):
-    """የድርጅት አስተዳዳሪ ወይም የዚያ ስቶር አስተዳዳሪ ሚና መስጠት ይችላል።"""
+    """የድርጅት አስተዳዳሪ ወይም የዚያ ፕሮጀክት ኃላፊ ሚና መስጠት ይችላል።"""
     if role not in ROLE_RANK:
         raise BizError("ልክ ያልሆነ ሚና")
     if not can(uid, store_id, ROLE_MANAGER):
-        raise BizError("ሚና መስጠት የሚችለው የስቶር አስተዳዳሪ ወይም የድርጅት አስተዳዳሪ ነው")
+        raise BizError("ሚና መስጠት የሚችለው ፕሮጀክት ኃላፊ ወይም የድርጅት አስተዳዳሪ ነው")
     _guard_target(uid, target_id)
     with db() as c:
         cur = c.cursor()
@@ -841,12 +846,12 @@ def _xl_fill(ws, header, data, widths):
 
 def _add_project_sheets(wb, project_id, uid):
     """«HR» እና «Machinery» ሉሆችን ወደ ኤክሴል ይጨምራል።
-    ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለስቶር አስተዳዳሪ ብቻ ነው።"""
+    ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለፕሮጀክት ኃላፊ ብቻ ነው።"""
     from openpyxl.styles import Font
     role = _project_role(uid, project_id)
     if role is None:
         return
-    see_pay = role in EDIT_ROLES
+    see_pay = role in PAY_ROLES
     m0 = _month_start(None)
     with db() as c:
         cur = c.cursor()
@@ -1119,31 +1124,56 @@ async def scheduler(bot):
 
 BACK = [InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]
 
+def _btn(text, data):
+    return InlineKeyboardButton(text, callback_data=data)
+
 def main_menu(uid):
+    """ዋና ምናሌ: ጥቂት ፎልደሮች ብቻ"""
     rows = [
-        [InlineKeyboardButton("📥 ገቢ መመዝገብ", callback_data="mv:in"),
-         InlineKeyboardButton("📤 ወጪ መመዝገብ", callback_data="mv:out")],
-        [InlineKeyboardButton("📦 ቀሪ ዕቃ ማየት", callback_data="rep:stock"),
-         InlineKeyboardButton("🔎 ዕቃ መፈለግ", callback_data="rep:search")],
-        [InlineKeyboardButton("⚠️ ሪ-ኦርደር", callback_data="rep:reorder"),
-         InlineKeyboardButton("❌ ያለቀ ዕቃ", callback_data="rep:out")],
-        [InlineKeyboardButton("🔄 ከቋት ዕቃ መጠየቅ", callback_data="tr:new"),
-         InlineKeyboardButton("📋 የዝውውር ጥያቄዎች", callback_data="tr:list")],
-        [InlineKeyboardButton("📈 ዕለታዊ ማጠቃለያ", callback_data="rep:daily"),
-         InlineKeyboardButton("🧾 ታሪክ", callback_data="hist:menu")],
-        [InlineKeyboardButton("📑 ኤክሴል አውርድ", callback_data="rep:xlsx"),
-         InlineKeyboardButton("🗓️ ሪፖርት ምዝገባ", callback_data="sub:menu")],
+        [_btn("📝 ገቢ / ወጪ", "grp:move"), _btn("📦 ዕቃዎች", "grp:items")],
+        [_btn("🔄 ከቋት", "grp:hub"), _btn("📈 ሪፖርት", "grp:report")],
     ]
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
                                           web_app=WebAppInfo(url=app_url + "/app?v=3"))])
     if is_manager_anywhere(uid):
-        rows.append([InlineKeyboardButton("👥 ቡድን", callback_data="team:menu"),
-                     InlineKeyboardButton("🎚️ ሪ-ኦርደር ደረጃ", callback_data="rl:start")])
-    if is_admin(uid):
-        rows.append([InlineKeyboardButton("⚙️ የፕሮጀክት አስተዳደር", callback_data="adm:menu")])
+        rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
     return InlineKeyboardMarkup(rows)
+
+def group_menu(uid, group):
+    """የአንድ ፎልደር ውስጥ አማራጮች"""
+    if group == "move":
+        title = "📝 ገቢ / ወጪ"
+        rows = [[_btn("📥 ገቢ መመዝገብ", "mv:in"), _btn("📤 ወጪ መመዝገብ", "mv:out")]]
+    elif group == "items":
+        title = "📦 ዕቃዎች"
+        rows = [[_btn("📦 ቀሪ ዕቃ ማየት", "rep:stock"), _btn("🔎 ዕቃ መፈለግ", "rep:search")],
+                [_btn("⚠️ ሪ-ኦርደር", "rep:reorder"), _btn("❌ ያለቀ ዕቃ", "rep:out")]]
+        if is_manager_anywhere(uid):
+            rows.append([_btn("🎚️ ሪ-ኦርደር ደረጃ", "rl:start")])
+    elif group == "hub":
+        title = "🔄 ከቋት"
+        rows = [[_btn("🔄 ዕቃ መጠየቅ", "tr:new"), _btn("📋 የዝውውር ጥያቄዎች", "tr:list")]]
+    elif group == "report":
+        title = "📈 ሪፖርት"
+        rows = [[_btn("📈 ዕለታዊ ማጠቃለያ", "rep:daily"), _btn("🧾 ታሪክ", "hist:menu")],
+                [_btn("📑 ኤክሴል አውርድ", "rep:xlsx"), _btn("🗓️ ሪፖርት ምዝገባ", "sub:menu")]]
+    else:
+        title = "⚙️ አስተዳደር"
+        rows = []
+        if is_manager_anywhere(uid):
+            rows.append([_btn("👥 ቡድን", "team:menu")])
+        if is_admin(uid):
+            rows.append([_btn("⚙️ የፕሮጀክት አስተዳደር", "adm:menu")])
+    rows.append(BACK)
+    return title, InlineKeyboardMarkup(rows)
+
+async def cb_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    title, markup = group_menu(q.from_user.id, q.data.split(":")[1])
+    await q.edit_message_text(title, reply_markup=markup)
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
@@ -1492,7 +1522,7 @@ async def team_user(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     _, sid, tid = q.data.split(":")
     btns = [[InlineKeyboardButton(ROLE_LABEL[r], callback_data=f"tmr:{sid}:{tid}:{r}")]
-            for r in (ROLE_MANAGER, ROLE_KEEPER, ROLE_VIEWER)]
+            for r in ROLE_LABEL]
     btns.append([InlineKeyboardButton("🚫 ከስቶሩ አስወግድ", callback_data=f"tmr:{sid}:{tid}:none")])
     btns.append(BACK)
     await q.edit_message_text(f"👤 {user_name(int(tid))}\nአዲሱን ሚና ይምረጡ:",
@@ -1555,7 +1585,7 @@ async def tr_new(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     hub = get_hub()
     btns = []
     for s in my_stores(q.from_user.id):
-        if not s["is_hub"] and ROLE_RANK[s["role"]] >= ROLE_RANK[ROLE_KEEPER]:
+        if not s["is_hub"] and s["role"] in REQUEST_ROLES:
             btns.append([InlineKeyboardButton("🏪 " + s["name"], callback_data=f"trs:{s['id']}")])
     if not hub or not btns:
         await q.edit_message_text("ለማዘዝ የሚያስችል ብራንች ስቶር ወይም ማዕከላዊ ቋት የለም።",
@@ -1588,7 +1618,7 @@ async def tr_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     try:
         tid, hub_id = request_transfer(uid, d["to_store"], d["product_id"], qty)
-        await update.message.reply_text(f"✅ ጥያቄ #{tid} ተልኳል። የቋቱ አስተዳዳሪ ሲያጸድቅ ያሳውቅዎታል።",
+        await update.message.reply_text(f"✅ ጥያቄ #{tid} ተልኳል። የቋቱ ኃላፊ ሲያጸድቅ ያሳውቅዎታል።",
                                         reply_markup=main_menu(uid))
         await notify_transfer_request(ctx.bot, tid, hub_id, d["to_store"], d["product_id"], qty)
     except BizError as e:
@@ -1797,9 +1827,7 @@ async def adm_grant_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❗ ቁጥር ብቻ ይጻፉ:")
         return ST_GRANT_ID
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(ROLE_LABEL[ROLE_MANAGER], callback_data=f"grr:{ROLE_MANAGER}")],
-        [InlineKeyboardButton(ROLE_LABEL[ROLE_KEEPER], callback_data=f"grr:{ROLE_KEEPER}")],
-        [InlineKeyboardButton(ROLE_LABEL[ROLE_VIEWER], callback_data=f"grr:{ROLE_VIEWER}")],
+        *[[InlineKeyboardButton(v, callback_data=f"grr:{k}")] for k, v in ROLE_LABEL.items()],
         [InlineKeyboardButton("🚫 ሚና ሰርዝ", callback_data="grr:none")],
     ])
     await update.message.reply_text("ሚናውን ይምረጡ:", reply_markup=kb)
@@ -1926,7 +1954,7 @@ async def _do_import(update, ctx, uid, hub):
 # ============================== ሰው ኃይል አስተዳደር (HR) + ማሽነሪ ==============================
 # ፕሮጀክት → (ስቶር + ሰራተኞች + ማሽነሪ) → ዕለታዊ ክትትል → ማጠቃለያ
 # ፕሮጀክቱ ከአንድ ስቶር ጋር ይያያዛል፤ በዚያ ስቶር ውስጥ ያለው ሚና (አስተዳዳሪ/ጠባቂ/ተመልካች) HR እና ማሽነሪ ላይም ይሰራል።
-# ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለስቶር አስተዳዳሪ (manager) ብቻ ነው።
+# ደሞዝና አበል የሚታየው ለድርጅት አስተዳዳሪና ለፕሮጀክት ኃላፊ (manager) ብቻ ነው።
 HR_SCHEMA = """
 CREATE TABLE IF NOT EXISTS hr_projects (
     id         SERIAL PRIMARY KEY,
@@ -2060,8 +2088,10 @@ def _need(uid, project_id, allowed):
     return role
 
 
-ALL_ROLES = ("admin", "manager", "keeper", "viewer")
-WRITE_ROLES = ("admin", "manager", "keeper")
+ALL_ROLES = ("admin", "manager", "keeper", "office_eng", "site_eng", "cashier", "viewer")
+ATT_ROLES = ("admin", "manager", "site_eng")                  # ክትትል መመዝገብ
+MACH_ROLES = ("admin", "manager", "site_eng", "office_eng")   # ማሽነሪ መመዝገብ
+PAY_ROLES = ("admin", "manager", "cashier")                   # ክፍያ ማየት
 EDIT_ROLES = ("admin", "manager")
 
 
@@ -2146,7 +2176,7 @@ def hr_employees(uid, b):
                    FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)
                    ORDER BY full_name""", (pid, _types(b)))
         rows = [_clean(r) for r in cur.fetchall()]
-    if role not in EDIT_ROLES:          # ደሞዝና አበል ለአስተዳዳሪ ብቻ
+    if role not in PAY_ROLES:          # ደሞዝና አበል ለአስተዳዳሪ ብቻ
         for r in rows:
             r.pop("salary", None)
             r.pop("allowance", None)
@@ -2225,7 +2255,7 @@ def hr_att_mark(uid, b):
         e = cur.fetchone()
     if not e:
         raise HRError("ሰራተኛው አልተገኘም")
-    _need(uid, e["project_id"], WRITE_ROLES)
+    _need(uid, e["project_id"], ATT_ROLES)
     day, status = _day(b.get("day")), b.get("status")
     if status != "clear" and status not in ATT_STATUS:
         raise HRError("ልክ ያልሆነ ሁኔታ")
@@ -2245,7 +2275,7 @@ def hr_att_mark(uid, b):
 def hr_att_all(uid, b):
     """ገና ያልተመዘገቡትን ሁሉ «ተገኝቷል» ያደርጋል"""
     pid = _int(b.get("project_id"), "ፕሮጀክት")
-    _need(uid, pid, WRITE_ROLES)
+    _need(uid, pid, ATT_ROLES)
     with db() as c:
         c.cursor().execute("""INSERT INTO hr_attendance (employee_id, day, status, marked_by)
                    SELECT e.id, %s, 'present', %s FROM hr_employees e
@@ -2266,7 +2296,7 @@ def hr_summary(uid, b):
                    COUNT(*) FILTER (WHERE gender='F') AS female
                    FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)""", (pid, _types(b)))
         tot = _clean(cur.fetchone())
-        if role in EDIT_ROLES:          # ጠቅላላ ደሞዝና አበል ለአስተዳዳሪ ብቻ
+        if role in PAY_ROLES:          # ጠቅላላ ደሞዝና አበል ለአስተዳዳሪ ብቻ
             cur.execute("""SELECT COALESCE(SUM(salary),0) AS total_salary,
                        COALESCE(SUM(allowance),0) AS total_allowance
                        FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)""", (pid, _types(b)))
@@ -2311,7 +2341,7 @@ def hr_machines(uid, b):
 
 def hr_machine_save(uid, b):
     pid = _int(b.get("project_id"), "ፕሮጀክት")
-    _need(uid, pid, WRITE_ROLES)
+    _need(uid, pid, MACH_ROLES)
     name = (b.get("name") or "").strip()
     if not name:
         raise HRError("የማሽኑ ስም ያስፈልጋል")
@@ -2382,7 +2412,7 @@ def _extra_list(old, table, col):
     def f(uid, b):
         rows = old(uid, b)
         pid = int(b["project_id"])
-        if _project_role(uid, pid) in EDIT_ROLES:
+        if _project_role(uid, pid) in PAY_ROLES:
             with db() as c:
                 cur = c.cursor()
                 cur.execute(f"SELECT id, {col} FROM {table} WHERE project_id=%s", (pid,))
@@ -2418,13 +2448,13 @@ def hr_mach_day(uid, b):
         rows = [_clean(r) for r in cur.fetchall()]
     for r in rows:
         rate = r.pop("day_rate")
-        if role in EDIT_ROLES:
+        if role in PAY_ROLES:
             r["cost"] = rate * r["month_hours"] / 8
     return rows
 
 def hr_mach_mark(uid, b):
     pid = _int(b.get("project_id"), "ፕሮጀክት")
-    _need(uid, pid, WRITE_ROLES)
+    _need(uid, pid, MACH_ROLES)
     hours = _int(b.get("hours"), "ሰዓት")
     if hours not in (0, 4, 8):
         raise HRError("ልክ ያልሆነ ሰዓት")
@@ -2713,6 +2743,7 @@ def build_bot():
     app.add_handler(CommandHandler("myid", cmd_myid))
     app.add_handler(CommandHandler("alias", cmd_alias))
     app.add_handler(CallbackQueryHandler(cb_home, pattern=r"^home$"))
+    app.add_handler(CallbackQueryHandler(cb_group, pattern=r"^grp:"))
     app.add_handler(CallbackQueryHandler(adm_menu, pattern=r"^adm:menu$"))
     app.add_handler(CallbackQueryHandler(adm_import, pattern=r"^adm:import$"))
     app.add_handler(CallbackQueryHandler(rep_start, pattern=r"^rep:(stock|reorder|out|xlsx|daily)$"))

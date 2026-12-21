@@ -852,6 +852,7 @@ def _add_project_sheets(wb, project_id, uid):
         cur = c.cursor()
         cur.execute("""SELECT e.full_name, e.gender, e.education, e.field_of_study,
                    e.job_position, e.phone, e.hired_on, e.salary, e.allowance,
+                   e.per_diem, e.emp_type,
                    COUNT(a.id) FILTER (WHERE a.status='present') AS present,
                    COUNT(a.id) FILTER (WHERE a.status='late')    AS late,
                    COUNT(a.id) FILTER (WHERE a.status='absent')  AS absent,
@@ -867,33 +868,36 @@ def _add_project_sheets(wb, project_id, uid):
                     (project_id,))
         machines = cur.fetchall()
 
-    header = ["No", "Full name", "Gender", "Education", "Field of study",
-              "Position", "Phone", "Hired on"]
-    widths = [5, 28, 9, 18, 22, 20, 15, 12]
-    if see_pay:
-        header += ["Salary", "Allowance", "Total"]
-        widths += [12, 12, 12]
-    header += [f"Present {m0[:7]}", "Late", "Absent", "Leave"]
-    widths += [14, 8, 8, 8]
-    data, tot_s, tot_a = [], 0.0, 0.0
-    for i, e in enumerate(emps, 1):
-        row = [i, e["full_name"], "ወንድ" if e["gender"] == "M" else "ሴት",
-               EDU_LABEL.get(e["education"], e["education"] or ""),
-               e["field_of_study"] or "", e["job_position"] or "", e["phone"] or "",
-               e["hired_on"].isoformat() if e["hired_on"] else ""]
+    for etype, title in (("staff", "Staff"), ("daily", "Daily Workers")):
+        daily = etype == "daily"
+        header = ["No", "Full name", "Gender", "Education", "Field of study",
+                  "Position", "Phone", "Hired on", f"Present {m0[:7]}", "Late",
+                  "Absent", "Leave"]
+        widths = [5, 28, 9, 18, 22, 20, 15, 12, 14, 8, 8, 8]
         if see_pay:
-            s, a = float(e["salary"] or 0), float(e["allowance"] or 0)
-            tot_s += s
-            tot_a += a
-            row += [s, a, s + a]
-        row += [e["present"], e["late"], e["absent"], e["leave"]]
-        data.append(row)
-    ws = wb.create_sheet("HR")
-    _xl_fill(ws, header, data, widths)
-    if see_pay and emps:
-        ws.append(["", "TOTAL"] + [""] * 6 + [tot_s, tot_a, tot_s + tot_a])
-        for cell in ws[ws.max_row]:
-            cell.font = Font(bold=True)
+            extra = (["Daily wage", "Total pay"] if daily
+                     else ["Salary", "Per diem", "Allowance", "Total pay"])
+            header += extra
+            widths += [12] * len(extra)
+        data, total = [], 0.0
+        for i, e in enumerate([x for x in emps if x["emp_type"] == etype], 1):
+            row = [i, e["full_name"], "ወንድ" if e["gender"] == "M" else "ሴት",
+                   EDU_LABEL.get(e["education"], e["education"] or ""),
+                   e["field_of_study"] or "", e["job_position"] or "", e["phone"] or "",
+                   e["hired_on"].isoformat() if e["hired_on"] else "",
+                   e["present"], e["late"], e["absent"], e["leave"]]
+            if see_pay:
+                s, d, a = (float(e[k] or 0) for k in ("salary", "per_diem", "allowance"))
+                pay = s + d * (e["present"] + e["late"]) + a
+                total += pay
+                row += [d, pay] if daily else [s, d, a, pay]
+            data.append(row)
+        ws = wb.create_sheet(title)
+        _xl_fill(ws, header, data, widths)
+        if see_pay and data:
+            ws.append(["", "TOTAL"] + [""] * (len(header) - 3) + [total])
+            for cell in ws[ws.max_row]:
+                cell.font = Font(bold=True)
 
     ws2 = wb.create_sheet("Machinery")
     _xl_fill(ws2, ["No", "Machine", "Type", "Plate / ID", "Status", "Operator", "Note"],
@@ -2018,6 +2022,11 @@ def _int(v, what="መታወቂያ"):
         raise HRError(f"ልክ ያልሆነ {what}")
 
 
+def _types(b):
+    t = (b or {}).get("emp_type")
+    return [t] if t in ("staff", "daily") else ["staff", "daily"]
+
+
 def _money(v, what):
     """ደሞዝ / አበል: ባዶ ከሆነ 0፤ አሉታዊ አይፈቀድም"""
     if v in (None, ""):
@@ -2087,8 +2096,29 @@ def hr_project_save(uid, b):
     if not name:
         raise HRError("የፕሮጀክት ስም ያስፈልጋል")
     store_id = _int(b["store_id"], "ስቶር") if b.get("store_id") else None
+    pid = _int(b["id"]) if b.get("id") else 0
     with db() as c:
         cur = c.cursor()
+        if not store_id:      # ፕሮጀክቱ የራሱ ስቶር ያገኛል
+            cur.execute("""INSERT INTO stores (name) VALUES (%s)
+                           ON CONFLICT (name) DO NOTHING RETURNING id""", (name,))
+            r = cur.fetchone()
+            if r:
+                audit(cur, uid, "store_create", r["id"], name)
+            else:
+                cur.execute("SELECT id FROM stores WHERE name=%s AND active AND NOT is_hub", (name,))
+                r = cur.fetchone()
+                if not r:
+                    raise HRError("ይህ ስም በቋት ወይም በተዘጋ ስቶር ተይዟል፣ ሌላ ስም ይጻፉ")
+            store_id = r["id"]
+            cur.execute("""INSERT INTO store_products (store_id, product_id)
+                           SELECT %s, id FROM products WHERE active
+                           ON CONFLICT DO NOTHING""", (store_id,))
+        cur.execute("SELECT name FROM hr_projects WHERE store_id=%s AND active AND id<>%s",
+                    (store_id, pid))
+        other = cur.fetchone()
+        if other:
+            raise HRError(f"ይህ ስቶር የ«{other['name']}» ፕሮጀክት ነው")
         if b.get("id"):
             cur.execute("UPDATE hr_projects SET name=%s, store_id=%s WHERE id=%s AND active",
                         (name, store_id, _int(b["id"])))
@@ -2112,9 +2142,9 @@ def hr_employees(uid, b):
     with db() as c:
         cur = c.cursor()
         cur.execute("""SELECT id, full_name, gender, education, field_of_study,
-                   job_position AS position, phone, hired_on, salary, allowance
-                   FROM hr_employees WHERE project_id=%s AND active
-                   ORDER BY full_name""", (pid,))
+                   job_position AS position, phone, hired_on, salary, allowance, emp_type
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)
+                   ORDER BY full_name""", (pid, _types(b)))
         rows = [_clean(r) for r in cur.fetchall()]
     if role not in EDIT_ROLES:          # ደሞዝና አበል ለአስተዳዳሪ ብቻ
         for r in rows:
@@ -2138,26 +2168,28 @@ def hr_employee_save(uid, b):
             date.fromisoformat(str(hired))
         except ValueError:
             raise HRError("ልክ ያልሆነ የቅጥር ቀን")
+    daily = b.get("emp_type") == "daily"
     vals = (name, b["gender"], edu,
             (b.get("field_of_study") or "").strip() or None,
             (b.get("position") or "").strip() or None,
             (b.get("phone") or "").strip() or None,
             hired,
-            _money(b.get("salary"), "ደሞዝ"),
-            _money(b.get("allowance"), "አበል"))
+            0 if daily else _money(b.get("salary"), "ደሞዝ"),
+            0 if daily else _money(b.get("allowance"), "አበል"),
+            "daily" if daily else "staff")
     with db() as c:
         cur = c.cursor()
         if b.get("id"):
             cur.execute("""UPDATE hr_employees SET full_name=%s, gender=%s, education=%s,
                        field_of_study=%s, job_position=%s, phone=%s, hired_on=%s,
-                       salary=%s, allowance=%s
+                       salary=%s, allowance=%s, emp_type=%s
                        WHERE id=%s AND project_id=%s AND active""",
                         vals + (_int(b["id"]), pid))
         else:
             cur.execute("""INSERT INTO hr_employees
                        (full_name, gender, education, field_of_study, job_position, phone,
-                        hired_on, salary, allowance, project_id)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
+                        hired_on, salary, allowance, emp_type, project_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", vals + (pid,))
     return {"ok": True}
 
 
@@ -2180,8 +2212,8 @@ def hr_att_day(uid, b):
                    a.status, a.note
                    FROM hr_employees e
                    LEFT JOIN hr_attendance a ON a.employee_id=e.id AND a.day=%s
-                   WHERE e.project_id=%s AND e.active
-                   ORDER BY e.full_name""", (_day(b.get("day")), pid))
+                   WHERE e.project_id=%s AND e.active AND e.emp_type=ANY(%s)
+                   ORDER BY e.full_name""", (_day(b.get("day")), pid, _types(b)))
         return [_clean(r) for r in cur.fetchall()]
 
 
@@ -2217,8 +2249,8 @@ def hr_att_all(uid, b):
     with db() as c:
         c.cursor().execute("""INSERT INTO hr_attendance (employee_id, day, status, marked_by)
                    SELECT e.id, %s, 'present', %s FROM hr_employees e
-                   WHERE e.project_id=%s AND e.active
-                   ON CONFLICT (employee_id, day) DO NOTHING""", (_day(b.get("day")), uid, pid))
+                   WHERE e.project_id=%s AND e.active AND e.emp_type=ANY(%s)
+                   ON CONFLICT (employee_id, day) DO NOTHING""", (_day(b.get("day")), uid, pid, _types(b)))
     return {"ok": True}
 
 
@@ -2232,24 +2264,24 @@ def hr_summary(uid, b):
         cur.execute("""SELECT COUNT(*) AS total,
                    COUNT(*) FILTER (WHERE gender='M') AS male,
                    COUNT(*) FILTER (WHERE gender='F') AS female
-                   FROM hr_employees WHERE project_id=%s AND active""", (pid,))
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)""", (pid, _types(b)))
         tot = _clean(cur.fetchone())
         if role in EDIT_ROLES:          # ጠቅላላ ደሞዝና አበል ለአስተዳዳሪ ብቻ
             cur.execute("""SELECT COALESCE(SUM(salary),0) AS total_salary,
                        COALESCE(SUM(allowance),0) AS total_allowance
-                       FROM hr_employees WHERE project_id=%s AND active""", (pid,))
+                       FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)""", (pid, _types(b)))
             tot.update(_clean(cur.fetchone()))
         cur.execute("""SELECT education,
                    COUNT(*) FILTER (WHERE gender='M') AS male,
                    COUNT(*) FILTER (WHERE gender='F') AS female
-                   FROM hr_employees WHERE project_id=%s AND active
-                   GROUP BY education ORDER BY COUNT(*) DESC""", (pid,))
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)
+                   GROUP BY education ORDER BY COUNT(*) DESC""", (pid, _types(b)))
         edu = [_clean(r) for r in cur.fetchall()]
         cur.execute("""SELECT COALESCE(NULLIF(TRIM(job_position),''),'—') AS position,
                    COUNT(*) FILTER (WHERE gender='M') AS male,
                    COUNT(*) FILTER (WHERE gender='F') AS female
-                   FROM hr_employees WHERE project_id=%s AND active
-                   GROUP BY 1 ORDER BY COUNT(*) DESC, 1""", (pid,))
+                   FROM hr_employees WHERE project_id=%s AND active AND emp_type=ANY(%s)
+                   GROUP BY 1 ORDER BY COUNT(*) DESC, 1""", (pid, _types(b)))
         pos = [_clean(r) for r in cur.fetchall()]
         cur.execute("""SELECT e.id, e.full_name, e.job_position AS position,
                    COUNT(a.id) FILTER (WHERE a.status='present') AS present,
@@ -2259,8 +2291,8 @@ def hr_summary(uid, b):
                    FROM hr_employees e
                    LEFT JOIN hr_attendance a ON a.employee_id=e.id
                         AND a.day >= %s::date AND a.day < (%s::date + interval '1 month')
-                   WHERE e.project_id=%s AND e.active
-                   GROUP BY e.id ORDER BY e.full_name""", (m0, m0, pid))
+                   WHERE e.project_id=%s AND e.active AND e.emp_type=ANY(%s)
+                   GROUP BY e.id ORDER BY e.full_name""", (m0, m0, pid, _types(b)))
         att = [_clean(r) for r in cur.fetchall()]
     return {**tot, "education": edu, "positions": pos, "attendance": att, "month": m0[:7]}
 
@@ -2325,6 +2357,7 @@ HR_ACTIONS = {
 
 # UPDATE-V3
 HR_SCHEMA += """
+ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS emp_type TEXT NOT NULL DEFAULT 'staff';
 ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS per_diem NUMERIC(14,2) NOT NULL DEFAULT 0;
 ALTER TABLE hr_machinery ADD COLUMN IF NOT EXISTS day_rate NUMERIC(14,2) NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS hr_mach_log (

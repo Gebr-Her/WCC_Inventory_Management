@@ -85,6 +85,15 @@
 .tab { flex: 1 0 16.6%; min-width: 0; padding: 4px 2px; }
 body { padding-bottom: 130px; }
 .tabs{flex-wrap:wrap}.tab{flex:1 0 16.6%;min-width:0;padding:4px 2px}body{padding-bottom:130px}
+  .stdpage { position: fixed; inset: 0; z-index: 8; background: var(--bg); overflow-y: auto;
+             display: none; padding: 14px 16px 40px; }
+  .stdpage.show { display: block; }
+  .stdpage h2 { font-size: 17px; margin: 14px 0 4px; line-height: 1.4; }
+  .stdpage .f { margin: 10px 0; }
+  .stdpage label { display: block; font-size: 12px; color: var(--hint); margin-bottom: 4px; }
+  .stdpage .two { display: flex; gap: 8px; } .stdpage .two .f { flex: 1; }
+  .stdpage .row { cursor: pointer; }
+  .stdpage .bal { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -93,6 +102,7 @@ body { padding-bottom: 130px; }
   <div style="display:flex;gap:8px">
     <select id="store"></select>
     <button class="btn ghost" id="newproj" style="display:none;white-space:nowrap">➕</button>
+    <button class="btn ghost" id="stdbtn" style="white-space:nowrap">📐 ስታንዳርድ</button>
   </div>
   <div class="seg" id="secseg" style="display:none;margin:8px 0 0"></div>
 </header>
@@ -167,6 +177,25 @@ body { padding-bottom: 130px; }
   </div>
 </div>
 
+<!-- የድርጅቱ ስታንዳርድ -->
+<div class="stdpage" id="stdpage">
+  <button class="btn ghost sm" id="std_back">⬅️ ተመለስ</button>
+  <div id="std_find">
+    <h2>📐 የድርጅቱ ስታንዳርድ (2014 ዓ.ም)</h2>
+    <div class="f"><input id="std_q" placeholder="ሥራ ፈልግ: C-30፣ excavation rock፣ masonry" autocomplete="off"></div>
+    <div id="std_list"></div>
+  </div>
+  <div id="std_calc" style="display:none">
+    <h2 id="std_name"></h2>
+    <div class="note" id="std_code"></div>
+    <div class="two">
+      <div class="f"><label id="std_qlabel">የሥራ መጠን</label><input id="std_qty" type="number" inputmode="decimal" min="0"></div>
+      <div class="f"><label>የቀን ብዛት (አማራጭ)</label><input id="std_days" type="number" inputmode="decimal" min="0"></div>
+    </div>
+    <div id="std_out"></div>
+  </div>
+</div>
+
 <script>
 const tg = window.Telegram.WebApp;
 tg.ready(); tg.expand();
@@ -206,7 +235,8 @@ const TABS = [
   ["hr",      "👷", "ሰው ኃይል"],      // ← ከሪፖርት ጎን፤ ለሁሉም ሁልጊዜ ይታያል
   ["mach",    "🚜", "ማሽነሪ"],
 ];
-const ROLES = { manager: "የስቶር አስተዳዳሪ", keeper: "ስቶር ጠባቂ", viewer: "ተመልካች" };
+const ROLES = { manager: "ፕሮጀክት ኃላፊ", keeper: "ስቶር ማን", office_eng: "ኦፊስ መሐንዲስ",
+                site_eng: "ሳይት መሐንዲስ", cashier: "ካሼር", viewer: "ተመልካች" };
 const FREQ = { daily: "በየቀኑ", weekly: "በየሳምንቱ", off: "አልፈልግም" };
 // የሰው ኃይል ክፍል ታችኛ ምናሌ
 const HR_TABS = [["emp", "👥", "ሰራተኞች"], ["att", "📋", "ክትትል"], ["sum", "📊", "ማጠቃለያ"]];
@@ -229,6 +259,7 @@ async function api(path, opt = {}) {
 }
 const isManager = () => data && data.role === "manager";
 const canWrite = () => data && ["keeper", "manager"].includes(data.role);
+const canRequest = () => data && ["keeper", "manager", "office_eng", "site_eng"].includes(data.role);
 const isHub = () => { const s = stores.find(x => x.id === cur); return !!(s && s.is_hub); };
 
 async function reloadProjects() {
@@ -341,7 +372,7 @@ function paintBottom() {
     // ፕሮጀክት ከተመረጠ ሰው ኃይልና ማሽነሪ በላይኛው ምርጫ ስለሚገኙ እዚህ አይደገሙም
     items = data ? TABS.filter(t =>
       (t[0] === "hr" || t[0] === "mach") ? !hrP :
-      t[3] === "branch" ? (!isHub() && canWrite()) : (!t[3] || data.role === t[3])) : [];
+      t[3] === "branch" ? (!isHub() && canRequest()) : (!t[3] || data.role === t[3])) : [];
     if (!items.some(t => t[0] === tab)) tab = "stock";
   }
   const key = section === "hr" ? hrView : section === "mach" ? machView : tab;
@@ -623,7 +654,8 @@ let hrCache = { emps: [], att: [] }, hSave = null;
 
 const hrRole = () => (projects.find(x => x.id === hrP) || {}).my_role;
 const hrCanEdit = () => ["admin", "manager"].includes(hrRole());
-const hrCanMark = () => ["admin", "manager", "keeper"].includes(hrRole());
+const hrCanMark = () => ["admin", "manager", "site_eng"].includes(hrRole());                 // ክትትል
+const hrCanMach = () => ["admin", "manager", "site_eng", "office_eng"].includes(hrRole());   // ማሽነሪ
 const gcount = x => `👨 ${x.male} · 👩 ${x.female}`;
 
 function noProject(el) {
@@ -816,11 +848,11 @@ async function renderMach(el) {
 }
 
 function machList(m) {
-  return (hrCanMark() ? '<div style="padding-bottom:10px"><button class="btn" style="width:100%" onclick="machForm()">➕ ማሽን ጨምር</button></div>' : "")
+  return (hrCanMach() ? '<div style="padding-bottom:10px"><button class="btn" style="width:100%" onclick="machForm()">➕ ማሽን ጨምር</button></div>' : "")
     + (m.length ? m.map(x => {
       const st = MST[x.status] || MST.working;
       return `
-      <div class="row" ${hrCanMark() ? `onclick="machForm(${x.id})"` : ""}>
+      <div class="row" ${hrCanMach() ? `onclick="machForm(${x.id})"` : ""}>
         <div><div class="nm">${st[0]} ${esc(x.name)}</div>
         <div class="sub">${esc(x.kind || "—")}${x.plate_no ? " · " + esc(x.plate_no) : ""}${x.operator ? " · 👷 " + esc(x.operator) : ""}</div>
         ${x.note ? `<div class="sub">${esc(x.note)}</div>` : ""}</div>
@@ -926,7 +958,7 @@ renderMach = async el => {
     + (r.map(x => `<div class="row" style="display:block"><div class="nm">🚜 ${esc(x.name)}</div>
       <div class="sub">በወሩ ${fmt(x.month_hours / 8)} ቀን${x.cost !== undefined ? " · ኪራይ " + fmt(x.cost) + " ብር" : ""}</div>
       <div class="st">${[[8, "present", "ሙሉ ቀን (8 ሰዓት)"], [4, "late", "ግማሽ (4 ሰዓት)"], [0, "absent", "አልሰራም"]].map(([h, c, l]) =>
-        `<div class="${x.hours === h ? "on " + c : ""}" ${hrCanMark() ? `onclick="machMark(${x.id},${h})"` : ""}>${l}</div>`).join("")}</div></div>`).join("")
+        `<div class="${x.hours === h ? "on " + c : ""}" ${hrCanMach() ? `onclick="machMark(${x.id},${h})"` : ""}>${l}</div>`).join("")}</div></div>`).join("")
       || '<div class="empty">ማሽን አልተመዘገበም</div>');
 };
 async function machMark(id, hours) {
@@ -963,6 +995,66 @@ hrAtt = async () => {
     <div class="sub">በዚህ ቀን ${fmt(["present", "late"].includes(day[a.id]) ? a.per_diem : 0)} ብር · በወሩ ${a.days} ቀን × ${fmt(a.per_diem)}</div></div>
     <div class="bal">${fmt(a.days * a.per_diem)}</div></div>`).join("");
 };
+
+// ===================================================================
+// የድርጅቱ ስታንዳርድ: ሥራ ፈልግ → መጠን አስገባ → የሚያስፈልገውን እይ
+// ===================================================================
+const STD_CAT = [["material", "🧱 ማቴሪያል"], ["labor", "👷 የሰው ኃይል"], ["machine", "🚜 ማሽነሪ"], ["fuel", "⛽ ነዳጅ"]];
+let stdItem = null, stdFindSeq = 0, stdCalcSeq = 0, stdTimer = null, stdCalcTimer = null, stdFound = [];
+const stdNum = n => Number(n).toLocaleString("en", { maximumFractionDigits: n < 0.01 ? 5 : 2 });
+const stdMsg = t => `<div class="empty">${esc(t)}</div>`;
+
+async function stdSearch() {
+  const seq = ++stdFindSeq;
+  try {
+    const rows = await api("/api/std/search?q=" + encodeURIComponent($("std_q").value.trim()));
+    if (seq !== stdFindSeq) return;
+    stdFound = rows;
+    $("std_list").innerHTML = rows.length ? rows.map((r, i) => `
+      <div class="row" onclick="stdPick(${i})"><div><div class="nm">${esc(r.name)}</div>
+      <div class="sub">${esc(r.code)}</div></div><div class="mini">${esc(r.unit)}</div></div>`).join("")
+      + (rows.length === 40 ? '<div class="note">ለማጥበብ ተጨማሪ ቃል ይጻፉ።</div>' : "")
+      : stdMsg("አልተገኘም። ስሞቹ በእንግሊዝኛ ስለሆኑ በእንግሊዝኛ ይፈልጉ።");
+  } catch (e) { if (seq === stdFindSeq) $("std_list").innerHTML = stdMsg("❌ " + e.message); }
+}
+function stdPick(i) {
+  stdItem = stdFound[i];
+  $("std_name").textContent = stdItem.name;
+  $("std_code").textContent = stdItem.code;
+  $("std_qlabel").textContent = "የሥራ መጠን (" + stdItem.unit + ")";
+  $("std_qty").value = ""; $("std_days").value = "";
+  $("std_find").style.display = "none"; $("std_calc").style.display = "block";
+  $("stdpage").scrollTop = 0;
+  stdCompute();
+}
+async function stdCompute() {
+  const seq = ++stdCalcSeq, qty = parseFloat($("std_qty").value), days = parseFloat($("std_days").value);
+  if (!(qty > 0)) { $("std_out").innerHTML = stdMsg("የሚያስፈልገውን ለማየት የሥራ መጠኑን ይጻፉ።"); return; }
+  try {
+    const r = await api(`/api/std/calc?code=${encodeURIComponent(stdItem.code)}&qty=${qty}`);
+    if (seq !== stdCalcSeq) return;
+    $("std_out").innerHTML = STD_CAT.map(([k, title]) => {
+      const part = r.rows.filter(x => x.category === k);
+      return part.length ? `<div class="hrsec">${title}</div>` + part.map(x => {
+        const unit = k === "labor" ? "ሰው-ቀን" : (x.unit || "");
+        const perDay = days > 0 && k === "labor" ? `<div class="sub">በቀን ${Math.ceil(x.need / days - 1e-9)} ሰው</div>` : "";
+        return `<div class="row" style="cursor:default"><div><div class="nm">${esc(x.name)}</div>${perDay}</div>
+          <div class="bal">${stdNum(x.need)}<div class="sub">${esc(unit)}</div></div></div>`;
+      }).join("") : "";
+    }).join("") || stdMsg("ለዚህ ሥራ በስታንዳርዱ ኖርም አልተቀመጠም።");
+  } catch (e) { if (seq === stdCalcSeq) $("std_out").innerHTML = stdMsg("❌ " + e.message); }
+}
+$("stdbtn").onclick = () => {
+  $("std_calc").style.display = "none"; $("std_find").style.display = "block";
+  $("stdpage").classList.add("show");
+  stdSearch();
+};
+$("std_back").onclick = () => {
+  if ($("std_calc").style.display === "none") $("stdpage").classList.remove("show");
+  else { $("std_calc").style.display = "none"; $("std_find").style.display = "block"; }
+};
+$("std_q").oninput = () => { clearTimeout(stdTimer); stdTimer = setTimeout(stdSearch, 300); };
+$("std_qty").oninput = $("std_days").oninput = () => { clearTimeout(stdCalcTimer); stdCalcTimer = setTimeout(stdCompute, 300); };
 
 init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>

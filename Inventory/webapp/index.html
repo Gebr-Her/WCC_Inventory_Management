@@ -1036,10 +1036,13 @@ async function stdCompute() {
     $("std_out").innerHTML = STD_CAT.map(([k, title]) => {
       const part = r.rows.filter(x => x.category === k);
       return part.length ? `<div class="hrsec">${title}</div>` + part.map(x => {
-        const unit = k === "labor" ? "ሰው-ቀን" : (x.unit || "");
-        const perDay = days > 0 && k === "labor" ? `<div class="sub">በቀን ${Math.ceil(x.need / days - 1e-9)} ሰው</div>` : "";
-        return `<div class="row" style="cursor:default"><div><div class="nm">${esc(x.name)}</div>${perDay}</div>
-          <div class="bal">${stdNum(x.need)}<div class="sub">${esc(unit)}</div></div></div>`;
+        // የቀን ብዛት ከገባ: በቀን የሚያስፈልግ ሰው = ሰው-ቀን ÷ ቀን
+        const split = days > 0 && k === "labor";
+        const val = split ? Math.ceil(x.need / days - 1e-9) : x.need;
+        const unit = split ? "ሰው" : k === "labor" ? "ሰው-ቀን" : (x.unit || "");
+        const info = split ? `<div class="sub">ጠቅላላ ${stdNum(x.need)} ሰው-ቀን ÷ ${stdNum(days)} ቀን = ${stdNum(x.need / days)}</div>` : "";
+        return `<div class="row" style="cursor:default"><div><div class="nm">${esc(x.name)}</div>${info}</div>
+          <div class="bal">${stdNum(val)}<div class="sub">${esc(unit)}</div></div></div>`;
       }).join("") : "";
     }).join("") || stdMsg("ለዚህ ሥራ በስታንዳርዱ ኖርም አልተቀመጠም።");
   } catch (e) { if (seq === stdCalcSeq) $("std_out").innerHTML = stdMsg("❌ " + e.message); }

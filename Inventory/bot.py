@@ -1139,7 +1139,7 @@ def main_menu(uid):
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                                          web_app=WebAppInfo(url=app_url + "/app?v=4"))])
+                                          web_app=WebAppInfo(url=app_url + "/app?v=5"))])
     if is_manager_anywhere(uid):
         rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
     return InlineKeyboardMarkup(rows)
@@ -1896,6 +1896,7 @@ async def adm_import(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["await_xlsx"] = True
     await q.edit_message_text(
         "📥 የኤክሴል ፋይሉን (.xlsx ወይም .xlsm) እዚህ ይላኩ።\n"
+        "«BOQ» ሉህ የፕሮጀክቶችን የሥራ ዝርዝር ያስገባል።\n"
         "«Product Master» ሉህ ዕቃዎችን፣ «STOCK In- Out» ሉህ ደግሞ እንቅስቃሴዎችን ወደ ቋቱ ያስገባል።\n"
         "⚠️ እንቅስቃሴዎች አንድ ጊዜ ብቻ ነው የሚገቡት።")
 
@@ -1909,24 +1910,31 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "ፋይሉ የኤክሴል (.xlsx ወይም .xlsm) አይደለም። ለማስገባት ኤክሴል ፋይል ይላኩ።")
         return
-    hub = get_hub()
-    if not hub:
-        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (⚙️ አስተዳደር → 🏭 ቋት ሰይም)።")
-        return
     await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... እባክዎ ይጠብቁ (ደግመው አይላኩ)።")
     try:
-        await _do_import(update, ctx, uid, hub)
+        await _do_import(update, ctx, uid)
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}"[:4000])
     except Exception as e:
         log.exception("ኤክሴል ማስገባት አልተሳካም")
         await update.message.reply_text(f"❌ ማስገባት አልተሳካም: {type(e).__name__}: {e}"[:500])
 
-async def _do_import(update, ctx, uid, hub):
+async def _do_import(update, ctx, uid):
     f = await update.message.document.get_file()
     buf = io.BytesIO()
     await f.download_to_memory(buf)
     buf.seek(0)
     from openpyxl import load_workbook
     wb = load_workbook(buf, data_only=True)
+    if "BOQ" in wb.sheetnames:
+        msg = boq_import(uid, wb["BOQ"])
+        ctx.user_data.clear()
+        await update.message.reply_text(msg[:4000], reply_markup=main_menu(uid))
+        return
+    hub = get_hub()
+    if not hub:
+        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (⚙️ አስተዳደር → 🏭 ቋት ሰይም)።")
+        return
     n_prod = n_mv = 0
     skipped_mv = False
     with db() as c:
@@ -2513,6 +2521,330 @@ def hr_dispatch(uid, action, body):
     if not fn:
         raise HRError("ያልታወቀ ድርጊት")
     return fn(uid, body or {})
+
+# ============================== BOQ (የሥራ ዝርዝር) ==============================
+# ፕሮጀክት → BOQ No → Item No። አንድ ሥራ የሚለየው በእነዚህ ሦስቱ ነው።
+# ዋጋና ክፍያ የሚታየው ለ PAY_ROLES ብቻ ነው።
+HR_SCHEMA += """
+CREATE TABLE IF NOT EXISTS boq_items (
+    id          SERIAL PRIMARY KEY,
+    project_id  INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    boq_no      TEXT NOT NULL,
+    boq_name    TEXT,
+    item_no     TEXT NOT NULL,
+    description TEXT NOT NULL,
+    unit        TEXT NOT NULL,
+    qty         NUMERIC(16,3) NOT NULL,
+    rate        NUMERIC(16,2) NOT NULL DEFAULT 0,
+    std_code    TEXT,
+    UNIQUE (project_id, boq_no, item_no)
+);
+CREATE TABLE IF NOT EXISTS boq_entries (
+    id         SERIAL PRIMARY KEY,
+    item_id    INT NOT NULL REFERENCES boq_items(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('plan','done')),
+    qty        NUMERIC(16,3) NOT NULL CHECK (qty > 0),
+    days       NUMERIC(8,1),
+    day        DATE NOT NULL,
+    by_user    BIGINT,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS boq_entries_item_idx ON boq_entries(item_id);
+CREATE TABLE IF NOT EXISTS boq_payments (
+    id         SERIAL PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    amount     NUMERIC(16,2) NOT NULL CHECK (amount > 0),
+    note       TEXT,
+    day        DATE NOT NULL,
+    by_user    BIGINT,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+"""
+
+BOQ_COLS = {"std code": "std_code", "project": "project", "boq no": "boq_no",
+            "boq name": "boq_name", "item no": "item_no", "description": "description",
+            "unit": "unit", "qty": "qty", "unit rate": "rate"}
+BOQ_REQUIRED = ("project", "boq_no", "item_no", "description", "unit", "qty", "rate")
+
+
+def _cell_text(cell):
+    """ቁጥር ሆኖ የገባ ኮድ (ለምሳሌ 2.10) በኤክሴል ላይ እንደሚታየው ይነበባል"""
+    v = cell.value
+    if v is None:
+        return ""
+    if isinstance(v, float):
+        m = re.fullmatch(r"0\.(0+)", cell.number_format or "")
+        if m:
+            return f"{v:.{len(m.group(1))}f}"
+        if v.is_integer():
+            return str(int(v))
+    return str(v).strip()
+
+
+def _boq_number(v):
+    x = float(str(v).replace(",", "").strip())
+    if not math.isfinite(x) or x < 0 or x >= 1e12:
+        raise ValueError
+    return x
+
+
+def _norm_unit(u):
+    return re.sub(r"[\s.^]", "", str(u or "").lower()).replace("³", "3").replace("²", "2")
+
+
+def boq_parse(ws):
+    """(ረድፎች, ስህተቶች, የተዘለሉ)። አምዶች የሚታወቁት በርዕሳቸው ነው።"""
+    head = {}
+    for i, cell in enumerate(next(ws.iter_rows(min_row=1, max_row=1), [])):
+        key = BOQ_COLS.get(" ".join(str(cell.value or "").lower().replace(".", " ").split()))
+        if key:
+            head[key] = i
+    missing = [n for n, k in BOQ_COLS.items() if k in BOQ_REQUIRED and k not in head]
+    if missing:
+        return [], ["የጎደሉ አምዶች: " + ", ".join(missing)], 0
+    rows, errors, seen, skipped = [], [], {}, 0
+    for n, cells in enumerate(ws.iter_rows(min_row=2), 2):
+        def get(k):
+            i = head.get(k)
+            return _cell_text(cells[i]) if i is not None and i < len(cells) else ""
+        r = {k: get(k) for k in BOQ_COLS.values()}
+        if not any(r.values()):
+            continue
+        if not r["qty"] and not r["rate"]:      # የክፍል ርዕስ ረድፍ
+            skipped += 1
+            continue
+        empty = [k for k in ("project", "boq_no", "item_no", "description", "unit") if not r[k]]
+        if empty:
+            errors.append(f"ረድፍ {n}: ባዶ አለ ({', '.join(empty)})")
+            continue
+        try:
+            r["qty"], r["rate"] = _boq_number(r["qty"]), _boq_number(r["rate"] or 0)
+        except ValueError:
+            errors.append(f"ረድፍ {n}: Qty ወይም Unit Rate ቁጥር አይደለም")
+            continue
+        r["project"] = " ".join(r["project"].split())
+        r["std_code"] = r["std_code"].upper().replace("AWWCE", "WWC") or None
+        key = (r["project"].lower(), r["boq_no"].lower(), r["item_no"].lower())
+        if key in seen:
+            errors.append(f"ረድፍ {n}: ከረድፍ {seen[key]} ጋር ተደግሟል (Project + BOQ No + Item No)")
+            continue
+        seen[key] = n
+        rows.append(r)
+    return rows, errors, skipped
+
+
+def boq_import(uid, ws):
+    """ሁሉም ረድፎች ትክክል ከሆኑ ብቻ ያስገባል። የነበረውን ያድሳል፣ አይደግምም።"""
+    if not is_admin(uid):
+        raise BizError("BOQ ማስገባት የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
+    rows, errors, skipped = boq_parse(ws)
+    if not rows and not errors:
+        errors = ["በ BOQ ሉህ ላይ ምንም መረጃ የለም"]
+    if errors:
+        more = f"\n... እና ሌሎች {len(errors) - 15}" if len(errors) > 15 else ""
+        raise BizError("ምንም አልገባም። እነዚህን አስተካክለው እንደገና ይላኩ:\n" + "\n".join(errors[:15]) + more)
+
+    def project_ids():
+        with db() as c:
+            cur = c.cursor()
+            cur.execute("SELECT id, name FROM hr_projects WHERE active ORDER BY id DESC")
+            return {" ".join(p["name"].split()).lower(): p["id"] for p in cur.fetchall()}
+
+    ids, new_projects = project_ids(), 0
+    for name in {r["project"].lower(): r["project"] for r in rows}.values():
+        if name.lower() not in ids:
+            try:
+                hr_project_save(uid, {"name": name})
+            except BizError as e:
+                raise BizError(f"ፕሮጀክት «{name}» መፍጠር አልተቻለም: {e}")
+            new_projects += 1
+    ids = project_ids()
+
+    added = updated = 0
+    unknown, mismatch = set(), 0
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT code, unit FROM std_items")
+        std = {s["code"].upper(): s["unit"] for s in cur.fetchall()}
+        for r in rows:
+            code = r["std_code"]
+            if code:
+                if code not in std:
+                    unknown.add(code)
+                elif _norm_unit(std[code]) != _norm_unit(r["unit"]):
+                    mismatch += 1
+            cur.execute("""INSERT INTO boq_items (project_id, boq_no, boq_name, item_no,
+                               description, unit, qty, rate, std_code)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                           ON CONFLICT (project_id, boq_no, item_no) DO UPDATE SET
+                               boq_name=COALESCE(EXCLUDED.boq_name, boq_items.boq_name),
+                               description=EXCLUDED.description, unit=EXCLUDED.unit,
+                               qty=EXCLUDED.qty, rate=EXCLUDED.rate,
+                               std_code=COALESCE(EXCLUDED.std_code, boq_items.std_code)
+                           RETURNING (xmax = 0) AS inserted""",
+                        (ids[r["project"].lower()], r["boq_no"], r["boq_name"] or None,
+                         r["item_no"], r["description"], r["unit"], r["qty"], r["rate"], code))
+            if cur.fetchone()["inserted"]:
+                added += 1
+            else:
+                updated += 1
+        audit(cur, uid, "import", None, f"BOQ: {added} አዲስ፣ {updated} የታደሰ")
+    msg = (f"✅ BOQ ገብቷል\n🏗 አዲስ ፕሮጀክት: {new_projects}\n➕ አዲስ ሥራ: {added}\n"
+           f"🔁 የታደሰ: {updated}")
+    if skipped:
+        msg += f"\n➖ Qty እና Rate የሌላቸው የተዘለሉ ረድፎች: {skipped}"
+    if unknown:
+        msg += f"\n⚠️ በስታንዳርዱ ያልተገኙ ኮዶች ({len(unknown)}): " + ", ".join(sorted(unknown)[:10])
+    if mismatch:
+        msg += f"\n⚠️ መለኪያቸው ከስታንዳርዱ የሚለይ ረድፎች: {mismatch}"
+    return msg
+
+
+def _boq_item(uid, item_id, allowed):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT * FROM boq_items WHERE id=%s", (_int(item_id, "ሥራ"),))
+        it = cur.fetchone()
+    if not it:
+        raise HRError("ሥራው አልተገኘም")
+    return it, _need(uid, it["project_id"], allowed)
+
+
+def boq_projects(uid, b):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT p.id, p.name, COUNT(i.id) AS items,
+                           COUNT(DISTINCT i.boq_no) AS boqs,
+                           COALESCE(SUM(i.qty * i.rate),0) AS amount,
+                           COALESCE(SUM(d.done * i.rate),0) AS done_amount
+                       FROM hr_projects p
+                       JOIN boq_items i ON i.project_id=p.id
+                       LEFT JOIN (SELECT item_id, SUM(qty) AS done FROM boq_entries
+                                  WHERE kind='done' GROUP BY item_id) d ON d.item_id=i.id
+                       WHERE p.active GROUP BY p.id ORDER BY p.name""")
+        rows = [_clean(r) for r in cur.fetchall()]
+    out = []
+    for r in rows:
+        role = _project_role(uid, r["id"])
+        if not role:
+            continue
+        if role not in PAY_ROLES:
+            r.pop("amount")
+            r.pop("done_amount")
+        out.append(r)
+    return out
+
+
+def boq_list(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit,
+                           i.qty, i.rate, i.std_code, s.unit AS std_unit,
+                           COALESCE((SELECT SUM(qty) FROM boq_entries e
+                                     WHERE e.item_id=i.id AND e.kind='plan'),0) AS planned,
+                           COALESCE((SELECT SUM(qty) FROM boq_entries e
+                                     WHERE e.item_id=i.id AND e.kind='done'),0) AS done
+                       FROM boq_items i LEFT JOIN std_items s ON s.code=i.std_code
+                       WHERE i.project_id=%s ORDER BY i.id""", (pid,))
+        items = [_clean(r) for r in cur.fetchall()]
+        cur.execute("""SELECT id, amount, note, day FROM boq_payments
+                       WHERE project_id=%s ORDER BY day DESC, id DESC""", (pid,))
+        pays = [_clean(r) for r in cur.fetchall()]
+    money = role in PAY_ROLES
+    for it in items:
+        it["unit_mismatch"] = bool(it["std_unit"]) and _norm_unit(it["std_unit"]) != _norm_unit(it["unit"])
+        if not money:
+            it.pop("rate")
+    return {"items": items, "payments": pays if money else [], "money": money,
+            "can_plan": role in MACH_ROLES, "can_done": role in ATT_ROLES,
+            "can_edit": role in EDIT_ROLES}
+
+
+def boq_add(uid, b):
+    """የታቀደ (plan) ወይም የተሠራ (done) መጠን። ድምሩ ከ BOQ መጠን አይበልጥም።"""
+    kind = b.get("kind")
+    if kind not in ("plan", "done"):
+        raise HRError("ልክ ያልሆነ ዓይነት")
+    it, _ = _boq_item(uid, b.get("item_id"), MACH_ROLES if kind == "plan" else ATT_ROLES)
+    try:
+        qty = round(_boq_number(b.get("qty")), 3)
+        days = round(_boq_number(b["days"]), 1) if b.get("days") not in (None, "") else None
+    except ValueError:
+        raise HRError("ልክ ያልሆነ ቁጥር")
+    if qty <= 0 or (days is not None and not 0 < days < 1e6):
+        raise HRError("መጠኑና ቀኑ ከዜሮ መብለጥ አለባቸው")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT qty FROM boq_items WHERE id=%s FOR UPDATE", (it["id"],))
+        total = float(cur.fetchone()["qty"])
+        cur.execute("SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries WHERE item_id=%s AND kind=%s",
+                    (it["id"], kind))
+        left = round(total - float(cur.fetchone()["q"]), 3)
+        if qty > left:
+            raise HRError(f"ቀሪው {left:g} {it['unit']} ብቻ ነው")
+        cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, days, day, by_user)
+                       VALUES (%s,%s,%s,%s,%s,%s)""", (it["id"], kind, qty, days, _today(), uid))
+    return {"ok": True}
+
+
+def boq_entries(uid, b):
+    it, _ = _boq_item(uid, b.get("item_id"), ALL_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT id, kind, qty, days, day FROM boq_entries
+                       WHERE item_id=%s ORDER BY id DESC""", (it["id"],))
+        return [_clean(r) for r in cur.fetchall()]
+
+
+def boq_entry_delete(uid, b):
+    it, _ = _boq_item(uid, b.get("item_id"), EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("DELETE FROM boq_entries WHERE id=%s AND item_id=%s",
+                           (_int(b.get("id")), it["id"]))
+    return {"ok": True}
+
+
+def boq_link(uid, b):
+    """ሥራውን ከስታንዳርድ ኮድ ጋር ማገናኘት"""
+    it, _ = _boq_item(uid, b.get("item_id"), EDIT_ROLES)
+    code = str(b.get("code") or "").strip()
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT code FROM std_items WHERE code=%s", (code,))
+        if not cur.fetchone():
+            raise HRError("ኮዱ በስታንዳርዱ አልተገኘም")
+        cur.execute("UPDATE boq_items SET std_code=%s WHERE id=%s", (code, it["id"]))
+    return {"ok": True}
+
+
+def boq_pay(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    amount = _money(b.get("amount"), "ክፍያ")
+    if not 0 < amount < 1e13:
+        raise HRError("ክፍያው ከዜሮ መብለጥ አለበት")
+    with db() as c:
+        c.cursor().execute("""INSERT INTO boq_payments (project_id, amount, note, day, by_user)
+                              VALUES (%s,%s,%s,%s,%s)""",
+                           (pid, amount, str(b.get("note") or "").strip() or None, _today(), uid))
+    return {"ok": True}
+
+
+def boq_pay_delete(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("DELETE FROM boq_payments WHERE id=%s AND project_id=%s",
+                           (_int(b.get("id")), pid))
+    return {"ok": True}
+
+
+HR_ACTIONS.update({
+    "boq_projects": boq_projects, "boq_list": boq_list, "boq_add": boq_add,
+    "boq_entries": boq_entries, "boq_entry_delete": boq_entry_delete,
+    "boq_link": boq_link, "boq_pay": boq_pay, "boq_pay_delete": boq_pay_delete})
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):

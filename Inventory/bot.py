@@ -2782,6 +2782,12 @@ def std_load():
     log.info("standard.json: items=%s resources=%s", len(data["items"]), len(data["resources"]))
     if text[end:].strip():
         log.warning("standard.json ትርፍ %s ቁምፊ: %r", len(text) - end, text[end:end+300])
+    # የስታንዳርድ ኮድ መጠሪያ AWWCE → WWC
+    for item in data["items"]:
+        for key in ("code", "name", "section"):
+            if item.get(key):
+                item[key] = item[key].replace("AWWCE", "WWC")
+    stamp += "-wwc"   # ዳታቤዙ እንደገና እንዲጫን
     many = psycopg2.extras.execute_values
     with db() as c:
         cur = c.cursor()
@@ -2848,7 +2854,7 @@ def std_format(item, rows, qty, days=None):
 
 STD_HELP = ("📐 የድርጅቱ ስታንዳርድ\n\n"
         "1️⃣ ሥራ መፈለግ:\n/norm C-30\n/norm excavation rock\n\n"
-        "2️⃣ የሚያስፈልገውን ማስላት (ኮድ፣ መጠን፣ ከፈለጉ የቀን ብዛት):\n/calc AWWCE-004-10 10\n/calc AWWCE-004-10 60 6")
+        "2️⃣ የሚያስፈልገውን ማስላት (ኮድ፣ መጠን፣ ከፈለጉ የቀን ብዛት):\n/calc WWC-004-10 10\n/calc WWC-004-10 60 6")
 
 async def cmd_norm(update, ctx):
     if not std_allowed(update.effective_user.id):

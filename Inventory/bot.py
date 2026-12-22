@@ -2776,7 +2776,12 @@ def std_load():
     """ፋይሉ ከተቀየረ ብቻ እንደገና ይጫናል"""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "standard.json")
     raw = open(path, "rb").read()
-    stamp, data = hashlib.sha256(raw).hexdigest(), json.loads(raw)
+    stamp = hashlib.sha256(raw).hexdigest()
+    text = raw.decode("utf-8-sig").lstrip()
+    data, end = json.JSONDecoder().raw_decode(text)
+    log.info("standard.json: items=%s resources=%s", len(data["items"]), len(data["resources"]))
+    if text[end:].strip():
+        log.warning("standard.json ትርፍ %s ቁምፊ: %r", len(text) - end, text[end:end+300])
     many = psycopg2.extras.execute_values
     with db() as c:
         cur = c.cursor()

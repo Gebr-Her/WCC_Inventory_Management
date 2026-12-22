@@ -2756,7 +2756,7 @@ def std_allowed(uid):
     """ስታንዳርዱን ማየት የሚችሉ: አስተዳዳሪ ወይም በአንድ ስቶር ሚና ያለው"""
     return is_admin(uid) or bool(my_stores(uid))
 
-# ============================== የድርጅቱ ስታንዳርድ (ኖርም) 2014 ዓ.ም ==============================
+# ============================== የድርጅቱ ስታንዳርድ (ኖርም) 2019 ዓ.ም ==============================
 # መረጃው ከዚህ ፋይል አጠገብ ባለው standard.json ውስጥ ነው
 STD_SCHEMA = """
 CREATE TABLE IF NOT EXISTS std_meta (key TEXT PRIMARY KEY, value TEXT);
@@ -2787,7 +2787,8 @@ def std_load():
         for key in ("code", "name", "section"):
             if item.get(key):
                 item[key] = item[key].replace("AWWCE", "WWC")
-    stamp += "-wwc"   # ዳታቤዙ እንደገና እንዲጫን
+                item[key] = re.sub(r"2014(?=\s*(?:ዓ\.?\s*ም|E\.?\s*C))", "2019", item[key])
+    stamp += "-wwc-2019"   # ዳታቤዙ እንደገና እንዲጫን
     many = psycopg2.extras.execute_values
     with db() as c:
         cur = c.cursor()

@@ -23,7 +23,7 @@
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
 """
 import html
-import os, io, re, json, hmac, time, hashlib, logging, asyncio, urllib.parse
+import os, io, re, json, math, hmac, time, hashlib, logging, asyncio, urllib.parse
 from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 from decimal import Decimal
@@ -226,6 +226,7 @@ def init_db():
                        SELECT s.id, p.id FROM stores s CROSS JOIN products p
                        WHERE s.active AND p.active
                        ON CONFLICT DO NOTHING""")
+    std_load()
     log.info("ዳታቤዝ ተዘጋጅቷል")
 
 def audit(cur, uid, action, store_id=None, detail=None):
@@ -1133,12 +1134,12 @@ def main_menu(uid):
     rows = [
         [_btn("📝 ገቢ / ወጪ", "grp:move"), _btn("📦 ዕቃዎች", "grp:items")],
         [_btn("🔄 ከቋት", "grp:hub"), _btn("📈 ሪፖርት", "grp:report")],
-        [_btn("🆔 አይዲ", "id:show")],
+        [_btn("📐 ስታንዳርድ", "std:help"), _btn("🆔 አይዲ", "id:show")],
     ]
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                                          web_app=WebAppInfo(url=app_url + "/app?v=3"))])
+                                          web_app=WebAppInfo(url=app_url + "/app?v=4"))])
     if is_manager_anywhere(uid):
         rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
     return InlineKeyboardMarkup(rows)
@@ -2719,6 +2720,27 @@ async def api_hr(request):
         body = {}
     return web.json_response(jsonable(hr_dispatch(uid, request.match_info["action"], body)))
 
+def need_std(request):
+    if not std_allowed(auth(request)):
+        raise BizError("ስታንዳርዱን ለማየት ሚና ያስፈልጋል፤ አስተዳዳሪውን ይጠይቁ")
+
+@api
+async def api_std_search(request):
+    need_std(request)
+    rows = std_search(request.query.get("q", "")[:100], 40)
+    return web.json_response([dict(r) for r in rows])
+
+@api
+async def api_std_calc(request):
+    need_std(request)
+    qty = float(request.query["qty"])
+    if not 0 < qty < 1e12:
+        raise BizError("መጠኑ ከዜሮ መብለጥ አለበት")
+    item, rows = std_requirement(request.query["code"], qty)
+    if not item:
+        raise BizError("ኮዱ አልተገኘም")
+    return web.json_response({"item": dict(item), "rows": [dict(r) for r in rows]})
+
 async def serve_app(request):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
     return web.FileResponse(path, headers={"Cache-Control": "no-store"})
@@ -2729,6 +2751,134 @@ async def serve_health(request):
 # ============================== ማስጀመሪያ ==============================
 async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
     log.error("ቦት ስህተት: %s", ctx.error, exc_info=ctx.error)
+
+def std_allowed(uid):
+    """ስታንዳርዱን ማየት የሚችሉ: አስተዳዳሪ ወይም በአንድ ስቶር ሚና ያለው"""
+    return is_admin(uid) or bool(my_stores(uid))
+
+# ============================== የድርጅቱ ስታንዳርድ (ኖርም) 2014 ዓ.ም ==============================
+# መረጃው ከዚህ ፋይል አጠገብ ባለው standard.json ውስጥ ነው
+STD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS std_meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS std_resources (
+    id INT PRIMARY KEY, category TEXT NOT NULL, name TEXT NOT NULL, unit TEXT);
+CREATE TABLE IF NOT EXISTS std_items (
+    code TEXT PRIMARY KEY, name TEXT NOT NULL, unit TEXT NOT NULL, section TEXT);
+CREATE TABLE IF NOT EXISTS std_norms (
+    code TEXT REFERENCES std_items(code) ON DELETE CASCADE,
+    resource_id INT REFERENCES std_resources(id),
+    qty DOUBLE PRECISION NOT NULL, PRIMARY KEY (code, resource_id));
+"""
+STD_CAT = (("material", "🧱 ማቴሪያል"), ("labor", "👷 የሰው ኃይል"),
+       ("machine", "🚜 ማሽነሪ"), ("fuel", "⛽ ነዳጅ"))
+
+def std_load():
+    """ፋይሉ ከተቀየረ ብቻ እንደገና ይጫናል"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "standard.json")
+    raw = open(path, "rb").read()
+    stamp, data = hashlib.sha256(raw).hexdigest(), json.loads(raw)
+    many = psycopg2.extras.execute_values
+    with db() as c:
+        cur = c.cursor()
+        cur.execute(STD_SCHEMA)
+        cur.execute("SELECT value FROM std_meta WHERE key='stamp'")
+        row = cur.fetchone()
+        if row and row["value"] == stamp:
+            return
+        cur.execute("DELETE FROM std_norms; DELETE FROM std_items; DELETE FROM std_resources")
+        many(cur, "INSERT INTO std_resources (id,category,name,unit) VALUES %s",
+             [(r["id"], r["cat"], r["name"], r["unit"]) for r in data["resources"]])
+        many(cur, "INSERT INTO std_items (code,name,unit,section) VALUES %s",
+             [(i["code"], i["name"], i["unit"], i["section"]) for i in data["items"]])
+        many(cur, "INSERT INTO std_norms (code,resource_id,qty) VALUES %s",
+             [(i["code"], k, v) for i in data["items"] for k, v in i["norms"]], page_size=1000)
+        cur.execute("""INSERT INTO std_meta VALUES ('stamp',%s)
+                       ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value""", (stamp,))
+
+def std_search(text, limit=15):
+    words = text.split()
+    cond = " AND ".join(["(code || ' ' || name || ' ' || COALESCE(section,'')) ILIKE %s"] * len(words))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute(f"SELECT code,name,unit FROM std_items WHERE {cond or 'TRUE'} ORDER BY code LIMIT %s",
+                    [f"%{w}%" for w in words] + [limit])
+        return cur.fetchall()
+
+def std_requirement(code, qty):
+    """(ሥራው, የሚያስፈልጉ ግብአቶች) — ሥራው ከሌለ (None, [])"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT code,name,unit FROM std_items WHERE code=%s", (code,))
+        item = cur.fetchone()
+        if not item:
+            return None, []
+        cur.execute("""SELECT r.category, r.name, r.unit, n.qty * %s AS need
+                       FROM std_norms n JOIN std_resources r ON r.id=n.resource_id
+                       WHERE n.code=%s ORDER BY r.id""", (qty, code))
+        return item, cur.fetchall()
+
+def std_num(x):
+    return f"{x:,.2f}" if x >= 0.01 else f"{x:.4f}"
+
+def std_format(item, rows, qty, days=None):
+    out = [f"📐 {item['code']}\n{item['name']}", f"መጠን: {qty:g} {item['unit']}"
+           + (f"  |  በ{days:g} ቀን" if days else "")]
+    for key, title in STD_CAT:
+        part = [r for r in rows if r["category"] == key]
+        if not part:
+            continue
+        out.append(f"\n{title}")
+        for r in part:
+            line = f"• {r['name']}: {std_num(r['need'])}"
+            if key == "labor":
+                line += " ሰው-ቀን"
+                if days:
+                    line += f" (በቀን {math.ceil(r['need'] / days - 1e-9)} ሰው)"
+            elif r["unit"] and f"({r['unit']})" not in r["name"]:
+                line += f" {r['unit']}"
+            out.append(line)
+    if not rows:
+        out.append("\nለዚህ ሥራ በስታንዳርዱ ኖርም አልተቀመጠም።")
+    return "\n".join(out)[:4000]
+
+STD_HELP = ("📐 የድርጅቱ ስታንዳርድ\n\n"
+        "1️⃣ ሥራ መፈለግ:\n/norm C-30\n/norm excavation rock\n\n"
+        "2️⃣ የሚያስፈልገውን ማስላት (ኮድ፣ መጠን፣ ከፈለጉ የቀን ብዛት):\n/calc AWWCE-004-10 10\n/calc AWWCE-004-10 60 6")
+
+async def cmd_norm(update, ctx):
+    if not std_allowed(update.effective_user.id):
+        return await update.message.reply_text("❌ ፈቃድ የለዎትም")
+    text = " ".join(ctx.args)
+    if not text:
+        return await update.message.reply_text(STD_HELP)
+    found = std_search(text)
+    if not found:
+        return await update.message.reply_text("አልተገኘም። በእንግሊዝኛ ይሞክሩ (ስታንዳርዱ በእንግሊዝኛ ነው)።")
+    await update.message.reply_text("\n\n".join(
+        f"<code>{f['code']}</code> ({f['unit']})\n{html.escape(f['name'][:150])}" for f in found)[:4000],
+        parse_mode="HTML")
+
+async def cmd_calc(update, ctx):
+    if not std_allowed(update.effective_user.id):
+        return await update.message.reply_text("❌ ፈቃድ የለዎትም")
+    try:
+        code = ctx.args[0].upper()
+        qty = float(ctx.args[1].replace(",", ""))
+        days = float(ctx.args[2]) if len(ctx.args) > 2 else None
+        if not (math.isfinite(qty) and qty > 0) or (days is not None and not days > 0):
+            raise ValueError
+    except (IndexError, ValueError):
+        return await update.message.reply_text(STD_HELP)
+    item, rows = std_requirement(code, qty)
+    if not item:
+        return await update.message.reply_text("ኮዱ አልተገኘም። በ /norm ይፈልጉ።")
+    await update.message.reply_text(std_format(item, rows, qty, days))
+
+async def cb_std_help(update, ctx):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_text(STD_HELP, reply_markup=InlineKeyboardMarkup(
+        [[InlineKeyboardButton("⬅️ ዋና ምናሌ", callback_data="home")]]))
 
 def build_bot():
     app = Application.builder().token(BOT_TOKEN).build()
@@ -2799,6 +2949,9 @@ def build_bot():
     app.add_handler(CallbackQueryHandler(tr_list, pattern=r"^tr:list$"))
     app.add_handler(CallbackQueryHandler(tr_decide, pattern=r"^trd:"))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
+    app.add_handler(CommandHandler("norm", cmd_norm))
+    app.add_handler(CommandHandler("calc", cmd_calc))
+    app.add_handler(CallbackQueryHandler(cb_std_help, pattern=r"^std:help$"))
     app.add_error_handler(on_error)
     return app
 
@@ -2833,6 +2986,8 @@ async def main():
         web.get("/api/pending", api_pending),
         web.post("/api/decide", api_decide),
         web.post("/api/hr/{action}", api_hr),
+        web.get("/api/std/search", api_std_search),
+        web.get("/api/std/calc", api_std_calc),
     ])
     runner = web.AppRunner(web_app)
     await runner.setup()

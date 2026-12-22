@@ -99,10 +99,11 @@ body { padding-bottom: 130px; }
 <body>
 <header>
   <h1>🏗 ፕሮጀክት ማኔጀር</h1>
-  <div style="display:flex;gap:8px">
-    <select id="store"></select>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <select id="store" style="flex:1 0 100%"></select>
     <button class="btn ghost" id="newproj" style="display:none;white-space:nowrap">➕</button>
     <button class="btn ghost" id="stdbtn" style="white-space:nowrap">📐 ስታንዳርድ</button>
+    <button class="btn ghost" id="boqbtn" style="white-space:nowrap">📋 BOQ</button>
   </div>
   <div class="seg" id="secseg" style="display:none;margin:8px 0 0"></div>
 </header>
@@ -194,6 +195,11 @@ body { padding-bottom: 130px; }
     </div>
     <div id="std_out"></div>
   </div>
+</div>
+
+<div class="stdpage" id="boqpage">
+  <button class="btn ghost sm" id="boq_back">⬅️ ተመለስ</button>
+  <div id="boq_body"></div>
 </div>
 
 <script>
@@ -1058,6 +1064,179 @@ $("std_back").onclick = () => {
 };
 $("std_q").oninput = () => { clearTimeout(stdTimer); stdTimer = setTimeout(stdSearch, 300); };
 $("std_qty").oninput = $("std_days").oninput = () => { clearTimeout(stdCalcTimer); stdCalcTimer = setTimeout(stdCompute, 300); };
+
+// ===================================================================
+// BOQ: ፕሮጀክት ፎልደር → BOQ ፎልደር → Item → ስታንዳርድ ስሌት
+// ===================================================================
+let bq = { pid: null, pname: "", boq: null, item: null, data: null, projects: [], q: "" };
+let bqSeq = 0, bqTimer = null;
+const bqShow = html => { $("boq_body").innerHTML = html; };
+const bqRow = (click, title, sub, right = "") => `<div class="row" ${click ? `onclick="${click}"` : ""}>
+  <div><div class="nm">${title}</div><div class="sub">${sub}</div></div><div class="bal">${right}</div></div>`;
+const bqSum = (rows, f) => rows.reduce((a, r) => a + f(r), 0);
+const bqPct = (part, all) => all > 0 ? Math.round(part / all * 100) + "%" : "0%";
+const bqFail = e => { tg.showAlert("❌ " + e.message); };
+const bqCall = (a, b) => hr("boq_" + a, b);
+
+async function bqProjects() {
+  bq.pid = bq.boq = bq.item = null;
+  bq.projects = await bqCall("projects");
+  bqShow('<h2>📋 BOQ — ፕሮጀክቶች</h2>' + (bq.projects.length ? bq.projects.map((p, i) =>
+    bqRow(`bqOpen(${i})`, "📁 " + esc(p.name), `${p.boqs} BOQ · ${p.items} ሥራ`,
+      p.amount !== undefined ? bqPct(p.done_amount, p.amount) : "")).join("")
+    : '<div class="empty">BOQ ገና አልገባም።<br>ቦቱ ውስጥ: አስተዳደር → የፕሮጀክት አስተዳደር → ከኤክሴል አስገባ</div>'));
+}
+async function bqLoad() { bq.data = await bqCall("list", { project_id: bq.pid }); }
+async function bqOpen(i) {
+  try { bq.pid = bq.projects[i].id; bq.pname = bq.projects[i].name; bq.q = ""; await bqLoad(); bqFolders(); }
+  catch (e) { bqFail(e); }
+}
+function bqGroups() {
+  const g = new Map();
+  bq.data.items.forEach(r => { if (!g.has(r.boq_no)) g.set(r.boq_no, []); g.get(r.boq_no).push(r); });
+  return [...g.entries()].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }));
+}
+function bqFolders() {
+  bq.boq = bq.item = null;
+  const d = bq.data;
+  let top = `<h2>🏗 ${esc(bq.pname)}</h2>`;
+  if (d.money) {
+    const all = bqSum(d.items, r => r.qty * r.rate), done = bqSum(d.items, r => r.done * r.rate);
+    const paid = bqSum(d.payments, p => p.amount);
+    top += '<div class="cards" style="padding:0">' + [[fmt(all), "የውል ዋጋ (ብር)"], [fmt(done) + " (" + bqPct(done, all) + ")", "የተሠራ"],
+      [fmt(paid), "የተከፈለ"], [fmt(done - paid), "ያልተከፈለ"]].map(c =>
+      `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("") + "</div>";
+  }
+  top += `<div class="f"><input id="bq_q" placeholder="🔎 በሁሉም BOQ ፈልግ (ለምሳሌ: concrete)" value="${esc(bq.q)}"></div><div id="bq_res"></div>`;
+  bqShow(top);
+  $("bq_q").oninput = e => { bq.q = e.target.value; bqFilter(); };
+  bqFilter();
+}
+function bqItemRow(r, showBoq) {
+  return bqRow(`bqItem(${r.id})`, esc(r.item_no) + " · " + esc(r.description),
+    `${showBoq ? "BOQ " + esc(r.boq_no) + " · " : ""}መጠን ${fmt(r.qty)} · የታቀደ ${fmt(r.planned)} · የተሠራ ${fmt(r.done)} ${esc(r.unit)}`,
+    bqPct(r.done, r.qty));
+}
+function bqFilter() {
+  const d = bq.data, q = norm(bq.q);
+  if (q) {
+    const toks = q.split(" ");
+    const hit = d.items.filter(r => { const h = norm(r.item_no + " " + r.description + " " + (r.std_code || "")); return toks.every(t => h.includes(t)); });
+    const units = [...new Set(hit.map(r => r.unit.toLowerCase()))];
+    const q1 = bqSum(hit, r => r.qty), q2 = bqSum(hit, r => r.done);
+    $("bq_res").innerHTML = (units.length === 1 ? `<div class="note">ድምር (${hit.length} ሥራ): መጠን ${fmt(q1)} · የተሠራ ${fmt(q2)} · ቀሪ ${fmt(q1 - q2)} ${esc(hit[0].unit)}</div>` : "")
+      + (hit.length ? hit.map(r => bqItemRow(r, true)).join("") : '<div class="empty">አልተገኘም</div>');
+    return;
+  }
+  let html = bqGroups().map(([no, rows], i) => bqRow(`bqFolder(${i})`, "📁 BOQ " + esc(no) + (rows[0].boq_name ? " — " + esc(rows[0].boq_name) : ""),
+    `${rows.length} ሥራ` + (d.money ? ` · ${fmt(bqSum(rows, r => r.qty * r.rate))} ብር` : ""),
+    d.money ? bqPct(bqSum(rows, r => r.done * r.rate), bqSum(rows, r => r.qty * r.rate)) : "")).join("");
+  if (d.money) {
+    html += '<div class="hrsec">💵 ክፍያዎች</div>';
+    if (d.can_edit) html += `<div class="two"><div class="f"><input id="bq_amt" type="number" inputmode="decimal" placeholder="የተከፈለ ብር"></div>
+      <div class="f"><input id="bq_pnote" placeholder="ማስታወሻ"></div></div><button class="btn" style="width:100%;margin-bottom:10px" onclick="bqPay()">➕ ክፍያ መዝግብ</button>`;
+    html += d.payments.map(p => bqRow("", fmt(p.amount) + " ብር", esc(p.day) + (p.note ? " · " + esc(p.note) : ""),
+      d.can_edit ? `<button class="btn ghost sm" onclick="bqPayDel(${p.id})">🗑</button>` : "")).join("");
+  }
+  $("bq_res").innerHTML = html;
+}
+function bqFolder(i) {
+  const [no, rows] = bqGroups()[i];
+  bq.boq = no; bq.item = null;
+  bqShow(`<h2>📁 BOQ ${esc(no)}${rows[0].boq_name ? " — " + esc(rows[0].boq_name) : ""}</h2><div class="note">${esc(bq.pname)}</div>`
+    + rows.map(r => bqItemRow(r, false)).join(""));
+}
+async function bqItem(id) {
+  const r = bq.data.items.find(x => x.id === id);
+  bq.item = r; bq.boq = r.boq_no;
+  let entries = [];
+  try { entries = await bqCall("entries", { item_id: id }); } catch (e) { bqFail(e); }
+  const d = bq.data;
+  bqShow(`<h2>${esc(r.item_no)} · ${esc(r.description)}</h2>
+    <div class="note">${esc(bq.pname)} · BOQ ${esc(r.boq_no)}${r.std_code ? " · " + esc(r.std_code) : ""}</div>
+    <div class="cards" style="padding:0">${[[fmt(r.qty), "የ BOQ መጠን (" + esc(r.unit) + ")"], [fmt(r.done), "የተሠራ"],
+      [fmt(r.qty - r.planned), "ያልታቀደ ቀሪ"], [fmt(r.qty - r.done), "ያልተሠራ ቀሪ"]].map(c =>
+      `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("")}</div>
+    ${d.money ? `<div class="note">Unit Rate ${fmt(r.rate)} · የውል ዋጋ ${fmt(r.qty * r.rate)} · የተሠራ ${fmt(r.done * r.rate)} ብር</div>` : ""}
+    ${r.unit_mismatch ? `<div class="note low">⚠️ የ BOQ መለኪያ (${esc(r.unit)}) ከስታንዳርዱ (${esc(r.std_unit)}) ይለያል፤ ስሌት አይደረግም።</div>` : ""}
+    ${!r.std_unit ? '<div class="note">ከስታንዳርድ ጋር አልተገናኘም።</div>' : ""}
+    ${d.can_edit ? `<div class="f"><input id="bq_std" placeholder="🔗 ስታንዳርድ ኮድ ለማገናኘት/ለመቀየር ፈልግ"></div><div id="bq_std_list"></div>` : ""}
+    ${d.can_plan || d.can_done ? `<div class="two"><div class="f"><label>አሁን የሚሠራ መጠን (${esc(r.unit)})</label><input id="bq_qty" type="number" inputmode="decimal" min="0"></div>
+      <div class="f"><label>የቀን ብዛት</label><input id="bq_days" type="number" inputmode="decimal" min="0"></div></div>` : ""}
+    <div id="bq_out"></div>
+    <div style="display:flex;gap:8px">${d.can_plan ? '<button class="btn ghost" style="flex:1" onclick="bqSave(\'plan\')">📌 እንደ ዕቅድ መዝግብ</button>' : ""}
+      ${d.can_done ? '<button class="btn ok" style="flex:1" onclick="bqSave(\'done\')">✅ የተሠራ መዝግብ</button>' : ""}</div>
+    ${entries.length ? '<div class="hrsec">ምዝገባዎች</div>' + entries.map(e => bqRow("", (e.kind === "plan" ? "📌 ዕቅድ " : "✅ የተሠራ ") + fmt(e.qty) + " " + esc(r.unit),
+      esc(e.day) + (e.days ? " · " + fmt(e.days) + " ቀን" : ""), d.can_edit ? `<button class="btn ghost sm" onclick="bqDel(${e.id})">🗑</button>` : "")).join("") : ""}`);
+  bqSeq++;
+  if ($("bq_qty")) $("bq_qty").oninput = $("bq_days").oninput = () => { clearTimeout(bqTimer); bqTimer = setTimeout(bqCompute, 300); };
+  if ($("bq_std")) $("bq_std").oninput = () => { clearTimeout(bqTimer); bqTimer = setTimeout(bqStdSearch, 300); };
+}
+async function bqCompute() {
+  const seq = ++bqSeq, r = bq.item, out = $("bq_out");
+  const qty = parseFloat($("bq_qty").value), days = parseFloat($("bq_days").value);
+  if (!(qty > 0) || !r.std_unit || r.unit_mismatch) { out.innerHTML = ""; return; }
+  try {
+    const x = await api(`/api/std/calc?code=${encodeURIComponent(r.std_code)}&qty=${qty}`);
+    if (seq !== bqSeq) return;
+    out.innerHTML = STD_CAT.map(([k, title]) => {
+      const part = x.rows.filter(m => m.category === k);
+      return part.length ? `<div class="hrsec">${title}</div>` + part.map(m => {
+        const split = days > 0 && k === "labor";
+        const val = split ? Math.ceil(m.need / days - 1e-9) : m.need;
+        const unit = split ? "ሰው" : k === "labor" ? "ሰው-ቀን" : (m.unit || "");
+        return bqRow("", esc(m.name), split ? `ጠቅላላ ${stdNum(m.need)} ሰው-ቀን ÷ ${stdNum(days)} ቀን` : "",
+          `${stdNum(val)}<div class="sub">${esc(unit)}</div>`);
+      }).join("") : "";
+    }).join("") || stdMsg("ለዚህ ሥራ ኖርም አልተቀመጠም።");
+  } catch (e) { if (seq === bqSeq) out.innerHTML = stdMsg("❌ " + e.message); }
+}
+async function bqStdSearch() {
+  const q = $("bq_std").value.trim(), box = $("bq_std_list");
+  if (!q) { box.innerHTML = ""; return; }
+  try {
+    const rows = await api("/api/std/search?q=" + encodeURIComponent(q));
+    box.innerHTML = rows.slice(0, 15).map(s => bqRow(`bqLink('${esc(s.code)}')`, esc(s.name), esc(s.code), esc(s.unit))).join("") || stdMsg("አልተገኘም");
+  } catch (e) { box.innerHTML = stdMsg("❌ " + e.message); }
+}
+async function bqRefresh() { const id = bq.item.id; await bqLoad(); await bqItem(id); }
+async function bqLink(code) { try { await bqCall("link", { item_id: bq.item.id, code }); await bqRefresh(); } catch (e) { bqFail(e); } }
+let bqBusy = false;
+async function bqSave(kind) {
+  if (bqBusy) return;
+  bqBusy = true;
+  try {
+    await bqCall("add", { item_id: bq.item.id, kind, qty: $("bq_qty").value, days: $("bq_days").value });
+    tg.showAlert("✅ ተመዝግቧል"); await bqRefresh();
+  } catch (e) { bqFail(e); }
+  finally { bqBusy = false; }
+}
+function bqDel(id) {
+  tg.showConfirm("ምዝገባው ይሰረዝ?", async ok => {
+    if (!ok) return;
+    try { await bqCall("entry_delete", { item_id: bq.item.id, id }); await bqRefresh(); } catch (e) { bqFail(e); }
+  });
+}
+async function bqPay() {
+  if (bqBusy) return;
+  bqBusy = true;
+  try { await bqCall("pay", { project_id: bq.pid, amount: $("bq_amt").value, note: $("bq_pnote").value }); await bqLoad(); bqFolders(); }
+  catch (e) { bqFail(e); }
+  finally { bqBusy = false; }
+}
+function bqPayDel(id) {
+  tg.showConfirm("ክፍያው ይሰረዝ?", async ok => {
+    if (!ok) return;
+    try { await bqCall("pay_delete", { project_id: bq.pid, id }); await bqLoad(); bqFolders(); } catch (e) { bqFail(e); }
+  });
+}
+$("boqbtn").onclick = () => { $("boqpage").classList.add("show"); bqShow(""); bqProjects().catch(e => bqShow(stdMsg("❌ " + e.message))); };
+$("boq_back").onclick = () => {
+  if (bq.item) { const i = bqGroups().findIndex(g => g[0] === bq.boq); bqFolder(i); }
+  else if (bq.boq !== null) bqFolders();
+  else if (bq.pid) bqProjects().catch(bqFail);
+  else $("boqpage").classList.remove("show");
+};
 
 init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>

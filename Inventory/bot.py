@@ -1140,7 +1140,7 @@ def main_menu(uid):
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                                          web_app=WebAppInfo(url=app_url + "/app?v=6"))])
+                                          web_app=WebAppInfo(url=app_url + "/app?v=7"))])
     if is_manager_anywhere(uid):
         rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
     return InlineKeyboardMarkup(rows)
@@ -2601,7 +2601,9 @@ def _boq_number(v):
 
 
 def _norm_unit(u):
-    return re.sub(r"[\s.^]", "", str(u or "").lower()).replace("³", "3").replace("²", "2")
+    x = re.sub(r"[\s.^]", "", str(u or "").lower()).replace("³", "3").replace("²", "2")
+    return {"ml": "m", "lm": "m", "no": "pcs", "nos": "pcs", "pc": "pcs",
+            "sqm": "m2", "cum": "m3"}.get(x, x)
 
 
 def boq_parse(ws):
@@ -3044,6 +3046,7 @@ CREATE TABLE IF NOT EXISTS dcba_costs (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS dcba_costs_day ON dcba_costs (project_id, day);
+ALTER TABLE dcba_costs ADD COLUMN IF NOT EXISTS entry_id INT REFERENCES boq_entries(id) ON DELETE CASCADE;
 """
 
 DCBA_ROLES = ("admin", "manager", "site_eng", "office_eng", "cashier")
@@ -3156,6 +3159,125 @@ def dcba_delete(uid, b):
     return {"ok": True}
 
 
+def _std_resources(it):
+    """ለሥራው 1 መለኪያ የሚያስፈልጉ ግብአቶች፦ {(ምድብ, ስም): (ኖርም, መለኪያ)}"""
+    out = {}
+    if it["std_code"]:
+        item, rows = std_requirement(it["std_code"], 1)
+        if item and _norm_unit(item["unit"]) == _norm_unit(it["unit"]):
+            for r in rows:
+                m = dcba.map_resource(r["category"], r["name"], r["unit"])
+                if m:
+                    cat, name, unit, factor = m
+                    old = out.get((cat, name), (0, unit))[0]
+                    out[(cat, name)] = (old + float(r["need"]) * factor, unit)
+    return out
+
+
+def _price(cur, pid, cat, name):
+    """የመጨረሻው የተመዘገበ ዋጋ፣ ከሌለ ነባሪው፣ ከሌለ 0"""
+    cur.execute("""SELECT price FROM dcba_costs WHERE project_id=%s AND category=%s
+                   AND name=%s AND price>0 ORDER BY id DESC LIMIT 1""", (pid, cat, name))
+    last = cur.fetchone()
+    if last:
+        return float(last["price"])
+    return float({x[0]: x[2] for x in dcba.DEFAULTS.get(cat, [])}.get(name) or 0)
+
+
+def dcba_req(uid, b):
+    """የተሠራው መጠን ስንት ሰራተኛ፣ ማቴሪያል፣ ማሽነሪ እና ነዳጅ እንደሚያስፈልገው"""
+    it, role = _boq_item(uid, b.get("item_id"), ATT_ROLES)
+    try:
+        qty = _boq_number(b.get("qty"))
+    except ValueError:
+        raise HRError("መጠኑን ይጻፉ")
+    if qty <= 0:
+        raise HRError("መጠኑ ከዜሮ መብለጥ አለበት")
+    res = _std_resources(it)
+    if not res:
+        raise HRError("ይህ ሥራ ከስታንዳርድ ጋር አልተገናኘም ወይም መለኪያው ይለያል" if it["std_code"]
+                      else "ይህ ሥራ ከስታንዳርድ ጋር አልተገናኘም")
+    money, rows = role in PAY_ROLES, []
+    with db() as c:
+        cur = c.cursor()
+        for (cat, name), (norm_, unit) in res.items():
+            row = {"category": cat, "name": name, "unit": unit, "req": round(norm_ * qty, 3)}
+            price = _price(cur, it["project_id"], cat, name)
+            row["has_price"] = price > 0
+            if money:
+                row["price"] = price
+            rows.append(row)
+    order = {cat: i for i, cat in enumerate(dcba.CATS)}
+    rows.sort(key=lambda r: order.get(r["category"], 99))
+    return {"rows": rows, "money": money}
+
+
+def dcba_work(uid, b):
+    """የተሠራ መጠን + የዋለ (Used) ግብአት በአንድ ጊዜ። ሁሉም ወይም ምንም አይመዘገብም።"""
+    it, role = _boq_item(uid, b.get("item_id"), ATT_ROLES)
+    money, pid, day = role in PAY_ROLES, it["project_id"], _day(b.get("day"))
+    res, used = _std_resources(it), []
+    try:
+        qty = round(_boq_number(b.get("qty")), 3)
+        for r in b.get("used") or []:
+            key = (str(r.get("category")), str(r.get("name")))
+            if key not in res:
+                raise HRError("ያልታወቀ ግብአት፤ እንደገና አስሉ")
+            amount = (round(_boq_number(r["qty"]), 3)
+                      if r.get("qty") not in (None, "") else 0)
+            price = (round(_boq_number(r["price"]), 2)
+                     if money and r.get("price") not in (None, "") else None)
+            if amount > 0:
+                used.append((key, amount, price))
+    except ValueError:
+        raise HRError("ልክ ያልሆነ ቁጥር")
+    if qty <= 0:
+        raise HRError("የተሠራው መጠን ከዜሮ መብለጥ አለበት")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT qty FROM boq_items WHERE id=%s FOR UPDATE", (it["id"],))
+        total = float(cur.fetchone()["qty"])
+        cur.execute("""SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries
+                       WHERE item_id=%s AND kind='done'""", (it["id"],))
+        left = round(total - float(cur.fetchone()["q"]), 3)
+        if qty > left:
+            raise HRError(f"ቀሪው {left:g} {it['unit']} ብቻ ነው")
+        cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
+                       VALUES (%s,'done',%s,%s,%s) RETURNING id""", (it["id"], qty, day, uid))
+        entry = cur.fetchone()["id"]
+        for (cat, name), amount, price in used:
+            if price is None:
+                price = _price(cur, pid, cat, name)
+            cur.execute("""INSERT INTO dcba_costs (project_id, item_id, category, name, qty, price,
+                               day, by_user, entry_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (pid, it["id"], cat, name, amount, price, day, uid, entry))
+    return {"ok": True, "saved": len(used)}
+
+
+def dcba_summary(uid, b):
+    """የቀኑ እና እስከ ቀኑ ገቢ፣ ወጪ (በዓይነት) እና ትርፍ — ክፍያ ማየት ለሚችሉ ብቻ"""
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, PAY_ROLES)
+    day = _day(b.get("day"))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT COALESCE(SUM(CASE WHEN e.day=%s THEN e.qty*i.rate ELSE 0 END),0) AS d,
+                              COALESCE(SUM(e.qty*i.rate),0) AS u
+                       FROM boq_entries e JOIN boq_items i ON i.id=e.item_id
+                       WHERE i.project_id=%s AND e.kind='done' AND e.day<=%s""", (day, pid, day))
+        income = cur.fetchone()
+        cur.execute("""SELECT category, SUM(CASE WHEN day=%s THEN qty*price ELSE 0 END) AS d,
+                              SUM(qty*price) AS u
+                       FROM dcba_costs WHERE project_id=%s AND day<=%s GROUP BY category""",
+                    (day, pid, day))
+        by = {r["category"]: (float(r["d"]), float(r["u"])) for r in cur.fetchall()}
+    costs = [{"name": cat, "day": by[cat][0], "until": by[cat][1]} for cat in dcba.CATS if cat in by]
+    cost = [sum(x["day"] for x in costs), sum(x["until"] for x in costs)]
+    inc = [float(income["d"]), float(income["u"])]
+    return {"income": inc, "costs": costs, "cost": cost,
+            "profit": [inc[0] - cost[0], inc[1] - cost[1]]}
+
+
 def dcba_export(uid, b):
     """(የፋይል ስም, ይዘት, ዋጋ የሌላቸው ስሞች)"""
     pid = _int(b.get("project_id"), "ፕሮጀክት")
@@ -3195,13 +3317,8 @@ def dcba_export(uid, b):
         code = f"B{it['boq_no']}/{it['item_no']}"
         codes[it["id"]] = code
         norms = {}
-        if it["std_code"] and it["std_unit"] and _norm_unit(it["std_unit"]) == _norm_unit(it["unit"]):
-            for r in std_requirement(it["std_code"], 1)[1]:
-                m = dcba.map_resource(r["category"], r["name"], r["unit"])
-                if m:
-                    cat, name, unit, factor = m
-                    norms[(cat, name)] = norms.get((cat, name), 0) + float(r["need"]) * factor
-                    units[(cat, name)] = unit
+        for key, (need, unit) in _std_resources(it).items():
+            norms[key], units[key] = need, unit
         out_items.append({"item_no": code, "description": it["description"], "unit": it["unit"],
                           "qty": float(it["qty"]), "rate": float(it["rate"]), "norms": norms})
     work = {}
@@ -3225,7 +3342,8 @@ def dcba_export(uid, b):
 
 
 HR_ACTIONS.update({"dcba_meta": dcba_meta, "dcba_add": dcba_add,
-                   "dcba_list": dcba_list, "dcba_delete": dcba_delete})
+                   "dcba_list": dcba_list, "dcba_delete": dcba_delete,
+                   "dcba_req": dcba_req, "dcba_work": dcba_work, "dcba_summary": dcba_summary})
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):

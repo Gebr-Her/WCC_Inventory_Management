@@ -1079,7 +1079,7 @@ const bqFail = e => { tg.showAlert("❌ " + e.message); };
 const bqCall = (a, b) => hr("boq_" + a, b);
 
 async function bqProjects() {
-  bq.pid = bq.boq = bq.item = null;
+  bq.pid = bq.boq = bq.item = null; bq.dcba = false;
   bq.projects = await bqCall("projects");
   bqShow('<h2>📋 BOQ — ፕሮጀክቶች</h2>' + (bq.projects.length ? bq.projects.map((p, i) =>
     bqRow(`bqOpen(${i})`, "📁 " + esc(p.name), `${p.boqs} BOQ · ${p.items} ሥራ`,
@@ -1107,6 +1107,7 @@ function bqFolders() {
       [fmt(paid), "የተከፈለ"], [fmt(done - paid), "ያልተከፈለ"]].map(c =>
       `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("") + "</div>";
   }
+  top += `<button class="btn" style="width:100%;margin-bottom:10px" onclick="dcbaOpen()">📊 DCBA — ዕለታዊ ወጪ እና ሪፖርት</button>`;
   top += `<div class="f"><input id="bq_q" placeholder="🔎 በሁሉም BOQ ፈልግ (ለምሳሌ: concrete)" value="${esc(bq.q)}"></div><div id="bq_res"></div>`;
   bqShow(top);
   $("bq_q").oninput = e => { bq.q = e.target.value; bqFilter(); };
@@ -1162,13 +1163,14 @@ async function bqItem(id) {
     ${!r.std_unit ? '<div class="note">ከስታንዳርድ ጋር አልተገናኘም።</div>' : ""}
     ${d.can_edit ? `<div class="f"><input id="bq_std" placeholder="🔗 ስታንዳርድ ኮድ ለማገናኘት/ለመቀየር ፈልግ"></div><div id="bq_std_list"></div>` : ""}
     ${d.can_plan || d.can_done ? `<div class="two"><div class="f"><label>አሁን የሚሠራ መጠን (${esc(r.unit)})</label><input id="bq_qty" type="number" inputmode="decimal" min="0"></div>
-      <div class="f"><label>የቀን ብዛት</label><input id="bq_days" type="number" inputmode="decimal" min="0"></div></div>` : ""}
+      <div class="f"><label>የቀን ብዛት</label><input id="bq_days" type="number" inputmode="decimal" min="0"></div></div>${bqDayField("bq_day")}` : ""}
     <div id="bq_out"></div>
     <div style="display:flex;gap:8px">${d.can_plan ? '<button class="btn ghost" style="flex:1" onclick="bqSave(\'plan\')">📌 እንደ ዕቅድ መዝግብ</button>' : ""}
       ${d.can_done ? '<button class="btn ok" style="flex:1" onclick="bqSave(\'done\')">✅ የተሠራ መዝግብ</button>' : ""}</div>
     ${entries.length ? '<div class="hrsec">ምዝገባዎች</div>' + entries.map(e => bqRow("", (e.kind === "plan" ? "📌 ዕቅድ " : "✅ የተሠራ ") + fmt(e.qty) + " " + esc(r.unit),
       esc(e.day) + (e.days ? " · " + fmt(e.days) + " ቀን" : ""), d.can_edit ? `<button class="btn ghost sm" onclick="bqDel(${e.id})">🗑</button>` : "")).join("") : ""}`);
   bqSeq++;
+  if ($("bq_day")) bqDayBind("bq_day");
   if ($("bq_qty")) $("bq_qty").oninput = $("bq_days").oninput = () => { clearTimeout(bqTimer); bqTimer = setTimeout(bqCompute, 300); };
   if ($("bq_std")) $("bq_std").oninput = () => { clearTimeout(bqTimer); bqTimer = setTimeout(bqStdSearch, 300); };
 }
@@ -1206,7 +1208,7 @@ async function bqSave(kind) {
   if (bqBusy) return;
   bqBusy = true;
   try {
-    await bqCall("add", { item_id: bq.item.id, kind, qty: $("bq_qty").value, days: $("bq_days").value });
+    await bqCall("add", { item_id: bq.item.id, kind, qty: $("bq_qty").value, days: $("bq_days").value, day: $("bq_day").value });
     tg.showAlert("✅ ተመዝግቧል"); await bqRefresh();
   } catch (e) { bqFail(e); }
   finally { bqBusy = false; }
@@ -1230,9 +1232,97 @@ function bqPayDel(id) {
     try { await bqCall("pay_delete", { project_id: bq.pid, id }); await bqLoad(); bqFolders(); } catch (e) { bqFail(e); }
   });
 }
+// ---------------- DCBA ----------------
+function ecDate(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const j = Math.round(Date.UTC(y, m - 1, d) / 86400000) + 2440588 - 1723856;
+  const r = j % 1461, n = r % 365 + 365 * Math.floor(r / 1460);
+  return `${n % 30 + 1}/${Math.floor(n / 30) + 1}/${4 * Math.floor(j / 1461) + Math.floor(r / 365) - Math.floor(r / 1460)}`;
+}
+const bqToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+function bqDayField(id) {
+  return `<div class="f"><label>ቀን <span id="${id}_ec"></span></label><input id="${id}" type="date" max="${bqToday()}" value="${bq.day || bqToday()}"></div>`;
+}
+function bqDayBind(id, after) {
+  const show = () => { $(id + "_ec").textContent = $(id).value ? "(" + ecDate($(id).value) + " ዓ.ም)" : ""; };
+  show();
+  $(id).onchange = () => { bq.day = $(id).value; show(); if (after) after(); };
+}
+async function dcbaCall(a, body) { return hr("dcba_" + a, { project_id: bq.pid, ...body }); }
+async function dcbaOpen() {
+  try { bq.meta = await dcbaCall("meta", {}); } catch (e) { bqFail(e); return; }
+  bq.dcba = true; bq.cat = bq.cat || bq.meta.cats[0];
+  const m = bq.meta;
+  const opts = bqGroups().map(([no, rows]) => `<optgroup label="BOQ ${esc(no)}">` + rows.map(r =>
+    `<option value="${r.id}">${esc(r.item_no)} · ${esc(r.description.slice(-60))}</option>`).join("") + "</optgroup>").join("");
+  bqShow(`<h2>📊 DCBA — ${esc(bq.pname)}</h2>
+    <div class="note">የተሠራ ሥራ (ገቢ) የሚመዘገበው በ BOQ አይተም ገጽ ላይ ነው። እዚህ ወጪ ይመዝገቡ።</div>
+    ${bqDayField("dc_day")}
+    <div class="f"><label>ዓይነት</label><select id="dc_cat">${m.cats.filter(c => m.money || !["አስተዳደራዊ", "ልዩ ልዩ"].includes(c)).map(c => `<option${c === bq.cat ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
+    <div class="f"><label>ስም (ይምረጡ ወይም ይጻፉ)</label><input id="dc_name" list="dc_names" autocomplete="off"><datalist id="dc_names"></datalist></div>
+    <div class="two"><div class="f"><label id="dc_qlabel">መጠን</label><input id="dc_qty" type="number" inputmode="decimal" min="0"></div>
+    ${m.money ? '<div class="f"><label>የአንዱ ዋጋ</label><input id="dc_price" type="number" inputmode="decimal" min="0"></div>' : ""}</div>
+    <div class="f" id="dc_reqbox"><label>Req (የሚያስፈልግ መጠን)</label><input id="dc_req" type="number" inputmode="decimal" min="0"></div>
+    <div class="f"><label>ለየትኛው ሥራ (ማቴሪያል፣ ሌበር፣ ማሽነሪ)</label><select id="dc_item"><option value="">— በአይተም ያልተመደበ —</option>${opts}</select></div>
+    <button class="btn" style="width:100%" onclick="dcbaSave()">➕ ወጪ መዝግብ</button>
+    <div class="hrsec">የቀኑ ወጪዎች</div><div id="dc_list"></div>
+    ${m.money ? `<div class="hrsec">📥 ሪፖርት (እስከ ተመረጠው ቀን)</div>
+      <div class="two"><div class="f"><label>Specific Site</label><input id="dc_site" value="${esc(bq.site || "")}"></div>
+      <div class="f"><label>Overhead %</label><input id="dc_oh" type="number" inputmode="decimal" min="0" max="100" value="${esc(bq.oh || "0")}"></div></div>
+      <button class="btn ok" style="width:100%" onclick="dcbaExport()">📥 DCBA ኤክሴል ወደ ቴሌግራም ላክ</button>` : ""}`);
+  if (bq.item_id) $("dc_item").value = bq.item_id;
+  bqDayBind("dc_day", dcbaList);
+  $("dc_cat").onchange = () => { bq.cat = $("dc_cat").value; $("dc_name").value = ""; if ($("dc_price")) $("dc_price").value = ""; dcbaCat(); };
+  $("dc_name").onchange = () => { const v = ((bq.meta.prices[bq.cat] || {})[$("dc_name").value.trim()]); if ($("dc_price")) $("dc_price").value = v || ""; };
+  dcbaCat(); dcbaList();
+}
+function dcbaCat() {
+  const cat = bq.cat;
+  $("dc_names").innerHTML = (bq.meta.names[cat] || []).map(n => `<option value="${esc(n)}">`).join("");
+  $("dc_reqbox").style.display = cat === "Pipe & Fitting" ? "" : "none";
+  $("dc_qlabel").textContent = cat === "ሠራተኛ" ? "የሠራበት ቀን" : cat === "ሌበር" ? "ሰው-ቀን" : cat === "ማሽነሪ" ? "ሰዓት / ቀን" : "መጠን";
+}
+async function dcbaList() {
+  try {
+    const x = await dcbaCall("list", { day: $("dc_day").value });
+    $("dc_list").innerHTML = x.rows.map(r => bqRow("", esc(r.category) + " · " + esc(r.name),
+      `${fmt(r.qty)}${r.price !== undefined ? " × " + fmt(r.price) + " = " + fmt(r.qty * r.price) + " ብር" : ""}${r.item_no ? " · BOQ " + esc(r.boq_no) + "/" + esc(r.item_no) : ""}`,
+      x.can_delete ? `<button class="btn ghost sm" onclick="dcbaDel(${r.id})">🗑</button>` : "")).join("") || '<div class="empty">ምንም አልተመዘገበም</div>';
+  } catch (e) { bqFail(e); }
+}
+async function dcbaSave() {
+  if (bqBusy) return;
+  bqBusy = true;
+  try {
+    const x = await dcbaCall("add", { day: $("dc_day").value, category: $("dc_cat").value, name: $("dc_name").value,
+      qty: $("dc_qty").value, price: $("dc_price") ? $("dc_price").value : "", req_qty: $("dc_req").value, item_id: $("dc_item").value });
+    bq.item_id = $("dc_item").value;
+    $("dc_name").value = ""; $("dc_qty").value = ""; $("dc_req").value = ""; if ($("dc_price")) $("dc_price").value = "";
+    tg.showAlert(x.no_price ? "✅ ተመዝግቧል፣ ግን ዋጋ የለውም" : "✅ ተመዝግቧል");
+    bq.meta = await dcbaCall("meta", {}); dcbaCat(); await dcbaList();
+  } catch (e) { bqFail(e); }
+  finally { bqBusy = false; }
+}
+function dcbaDel(id) {
+  tg.showConfirm("ወጪው ይሰረዝ?", async ok => {
+    if (!ok) return;
+    try { await dcbaCall("delete", { id }); await dcbaList(); } catch (e) { bqFail(e); }
+  });
+}
+async function dcbaExport() {
+  if (bqBusy) return;
+  bqBusy = true;
+  bq.site = $("dc_site").value; bq.oh = $("dc_oh").value;
+  try {
+    await dcbaCall("export", { day: $("dc_day").value, site: bq.site, overhead: bq.oh });
+    tg.showAlert("✅ ኤክሴሉ ወደ ቴሌግራም ቻትዎ ተልኳል");
+  } catch (e) { bqFail(e); }
+  finally { bqBusy = false; }
+}
 $("boqbtn").onclick = () => { $("boqpage").classList.add("show"); bqShow(""); bqProjects().catch(e => bqShow(stdMsg("❌ " + e.message))); };
 $("boq_back").onclick = () => {
-  if (bq.item) { const i = bqGroups().findIndex(g => g[0] === bq.boq); bqFolder(i); }
+  if (bq.dcba) { bq.dcba = false; bqFolders(); }
+  else if (bq.item) { const i = bqGroups().findIndex(g => g[0] === bq.boq); bqFolder(i); }
   else if (bq.boq !== null) bqFolders();
   else if (bq.pid) bqProjects().catch(bqFail);
   else $("boqpage").classList.remove("show");

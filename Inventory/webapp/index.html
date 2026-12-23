@@ -1107,7 +1107,7 @@ function bqFolders() {
       [fmt(paid), "የተከፈለ"], [fmt(done - paid), "ያልተከፈለ"]].map(c =>
       `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("") + "</div>";
   }
-  top += `<button class="btn" style="width:100%;margin-bottom:10px" onclick="dcbaOpen()">📊 DCBA — ዕለታዊ ወጪ እና ሪፖርት</button>`;
+  top += `<button class="btn" style="width:100%;margin-bottom:10px" onclick="dcbaOpen()">📊 DCBA — ዕለታዊ ወጪ እና ገቢ ሪፖርት</button>`;
   top += `<div class="f"><input id="bq_q" placeholder="🔎 በሁሉም BOQ ፈልግ (ለምሳሌ: concrete)" value="${esc(bq.q)}"></div><div id="bq_res"></div>`;
   bqShow(top);
   $("bq_q").oninput = e => { bq.q = e.target.value; bqFilter(); };
@@ -1206,6 +1206,12 @@ async function bqLink(code) { try { await bqCall("link", { item_id: bq.item.id, 
 let bqBusy = false;
 async function bqSave(kind) {
   if (bqBusy) return;
+  const it = bq.item;
+  if (kind === "done" && it.std_unit && !it.unit_mismatch) {
+    clearTimeout(bqTimer);
+    bq.work_item = it.id; bq.work_qty = $("bq_qty").value; bq.day = $("bq_day").value;
+    bq.item = null; await dcbaOpen(); $("dw_item").scrollIntoView(); return;
+  }
   bqBusy = true;
   try {
     await bqCall("add", { item_id: bq.item.id, kind, qty: $("bq_qty").value, days: $("bq_days").value, day: $("bq_day").value });
@@ -1253,11 +1259,14 @@ async function dcbaOpen() {
   try { bq.meta = await dcbaCall("meta", {}); } catch (e) { bqFail(e); return; }
   bq.dcba = true; bq.cat = bq.cat || bq.meta.cats[0];
   const m = bq.meta;
-  const opts = bqGroups().map(([no, rows]) => `<optgroup label="BOQ ${esc(no)}">` + rows.map(r =>
-    `<option value="${r.id}">${esc(r.item_no)} · ${esc(r.description.slice(-60))}</option>`).join("") + "</optgroup>").join("");
-  bqShow(`<h2>📊 DCBA — ${esc(bq.pname)}</h2>
-    <div class="note">የተሠራ ሥራ (ገቢ) የሚመዘገበው በ BOQ አይተም ገጽ ላይ ነው። እዚህ ወጪ ይመዝገቡ።</div>
+  const opts = dcbaOptions();
+  bqShow(`<h2>📊 DCBA — ዕለታዊ ወጪ እና ገቢ ሪፖርት</h2><div class="note">${esc(bq.pname)}</div>
     ${bqDayField("dc_day")}
+    ${bq.data.can_done ? `<div class="hrsec">✅ የተሠራ ሥራ (ከስታንዳርድ ጋር)</div>
+      <div class="f"><label>ሥራ (🔗 = ከስታንዳርድ ጋር የተገናኘ)</label><select id="dw_item"><option value="">— ይምረጡ —</option>${dcbaOptions()}</select></div>
+      <div class="f"><label>የተሠራ መጠን <span id="dw_unit"></span></label><input id="dw_qty" type="number" inputmode="decimal" min="0"></div>
+      <div id="dw_out"></div>` : ""}
+    <div class="hrsec">➕ ሌላ ወጪ (ሠራተኛ፣ ስቴሽነሪ፣ Pipe...)</div>
     <div class="f"><label>ዓይነት</label><select id="dc_cat">${m.cats.filter(c => m.money || !["አስተዳደራዊ", "ልዩ ልዩ"].includes(c)).map(c => `<option${c === bq.cat ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
     <div class="f"><label>ስም (ይምረጡ ወይም ይጻፉ)</label><input id="dc_name" list="dc_names" autocomplete="off"><datalist id="dc_names"></datalist></div>
     <div class="two"><div class="f"><label id="dc_qlabel">መጠን</label><input id="dc_qty" type="number" inputmode="decimal" min="0"></div>
@@ -1266,12 +1275,20 @@ async function dcbaOpen() {
     <div class="f"><label>ለየትኛው ሥራ (ማቴሪያል፣ ሌበር፣ ማሽነሪ)</label><select id="dc_item"><option value="">— በአይተም ያልተመደበ —</option>${opts}</select></div>
     <button class="btn" style="width:100%" onclick="dcbaSave()">➕ ወጪ መዝግብ</button>
     <div class="hrsec">የቀኑ ወጪዎች</div><div id="dc_list"></div>
+    <div id="dc_sum"></div>
     ${m.money ? `<div class="hrsec">📥 ሪፖርት (እስከ ተመረጠው ቀን)</div>
       <div class="two"><div class="f"><label>Specific Site</label><input id="dc_site" value="${esc(bq.site || "")}"></div>
       <div class="f"><label>Overhead %</label><input id="dc_oh" type="number" inputmode="decimal" min="0" max="100" value="${esc(bq.oh || "0")}"></div></div>
       <button class="btn ok" style="width:100%" onclick="dcbaExport()">📥 DCBA ኤክሴል ወደ ቴሌግራም ላክ</button>` : ""}`);
   if (bq.item_id) $("dc_item").value = bq.item_id;
   bqDayBind("dc_day", dcbaList);
+  if ($("dw_item")) {
+    $("dw_item").value = bq.work_item || "";
+    $("dw_qty").value = bq.work_qty || "";
+    $("dw_item").onchange = $("dw_qty").oninput = () => { clearTimeout(bqTimer); bqTimer = setTimeout(dcbaReq, 350); };
+    bq.work_item = bq.work_qty = "";
+    dcbaReq();
+  }
   $("dc_cat").onchange = () => { bq.cat = $("dc_cat").value; $("dc_name").value = ""; if ($("dc_price")) $("dc_price").value = ""; dcbaCat(); };
   $("dc_name").onchange = () => { const v = ((bq.meta.prices[bq.cat] || {})[$("dc_name").value.trim()]); if ($("dc_price")) $("dc_price").value = v || ""; };
   dcbaCat(); dcbaList();
@@ -1283,12 +1300,88 @@ function dcbaCat() {
   $("dc_qlabel").textContent = cat === "ሠራተኛ" ? "የሠራበት ቀን" : cat === "ሌበር" ? "ሰው-ቀን" : cat === "ማሽነሪ" ? "ሰዓት / ቀን" : "መጠን";
 }
 async function dcbaList() {
+  if (!$("dc_day")) return;
   try {
     const x = await dcbaCall("list", { day: $("dc_day").value });
     $("dc_list").innerHTML = x.rows.map(r => bqRow("", esc(r.category) + " · " + esc(r.name),
-      `${fmt(r.qty)}${r.price !== undefined ? " × " + fmt(r.price) + " = " + fmt(r.qty * r.price) + " ብር" : ""}${r.item_no ? " · BOQ " + esc(r.boq_no) + "/" + esc(r.item_no) : ""}`,
+      `${Number(r.qty).toLocaleString("en", { maximumFractionDigits: 3 })}${r.price !== undefined ? " × " + fmt(r.price) + " = " + fmt(r.qty * r.price) + " ብር" : ""}${r.item_no ? " · BOQ " + esc(r.boq_no) + "/" + esc(r.item_no) : ""}`,
       x.can_delete ? `<button class="btn ghost sm" onclick="dcbaDel(${r.id})">🗑</button>` : "")).join("") || '<div class="empty">ምንም አልተመዘገበም</div>';
   } catch (e) { bqFail(e); }
+  dcbaSummary();
+}
+function dcbaOptions() {
+  return bqGroups().map(([no, rows]) => `<optgroup label="BOQ ${esc(no)}">` + rows.map(r =>
+    `<option value="${r.id}">${r.std_unit && !r.unit_mismatch ? "🔗 " : ""}${esc(r.item_no)} · ${esc(r.description.slice(-60))}</option>`).join("") + "</optgroup>").join("");
+}
+let dwSeq = 0;
+async function dcbaReq() {
+  if (!$("dw_item")) return;
+  const seq = ++dwSeq, out = $("dw_out"), id = +$("dw_item").value, qty = $("dw_qty").value;
+  const r = bq.data.items.find(x => x.id === id);
+  $("dw_unit").textContent = r ? `(${r.unit} · ቀሪ ${fmt(r.qty - r.done)})` : "";
+  out.innerHTML = "";
+  if (!r) return;
+  if (!r.std_unit || r.unit_mismatch) {
+    out.innerHTML = stdMsg(r.unit_mismatch ? `⚠️ የ BOQ መለኪያ (${esc(r.unit)}) ከስታንዳርዱ (${esc(r.std_unit)}) ይለያል` : "ከስታንዳርድ ጋር አልተገናኘም።")
+      + (bq.data.can_edit ? '<div class="f"><input id="dw_std" placeholder="🔗 ስታንዳርድ ኮድ ወይም ስም ፈልግ (ለምሳሌ: C-25)"></div><div id="dw_std_list"></div>' : "")
+      + (qty > 0 ? '<button class="btn ghost" style="width:100%" onclick="dcbaWork()">✅ ያለ ግብአት የተሠራውን ብቻ መዝግብ</button>' : "");
+    if ($("dw_std")) $("dw_std").oninput = () => { clearTimeout(bqTimer); bqTimer = setTimeout(dcbaStd, 300); };
+    return;
+  }
+  if (!(qty > 0)) { out.innerHTML = stdMsg("መጠኑን ሲጽፉ የሚያስፈልገው ሰራተኛና ማቴሪያል ይወጣል።"); return; }
+  try {
+    const x = await dcbaCall("req", { item_id: id, qty });
+    if (seq !== dwSeq) return;
+    let cat = "";
+    out.innerHTML = `<div class="note">${esc(r.std_code)} · Used ቀድሞ በ Req ተሞልቷል፤ በትክክል የዋለውን ያስተካክሉ።</div>` + x.rows.map((m, i) => {
+      const title = m.category !== cat ? `<div class="hrsec">${esc(cat = m.category)}</div>` : "";
+      return title + `<div class="row" style="display:block"><div><b>${esc(m.name)}</b> <span class="sub">Req ${fmt(m.req)} ${esc(m.unit)}</span></div>
+        <div class="two" style="margin-top:6px"><div class="f"><label>Used</label><input class="dw_used" data-i="${i}" type="number" inputmode="decimal" min="0" value="${m.req}"></div>
+        ${x.money ? `<div class="f"><label>የአንዱ ዋጋ${m.has_price ? "" : " ⚠️ የለም"}</label><input class="dw_price" type="number" inputmode="decimal" min="0" value="${m.price || ""}"></div>` : ""}</div></div>`;
+    }).join("") + '<button class="btn ok" style="width:100%" onclick="dcbaWork()">✅ የተሠራውን እና ወጪውን መዝግብ</button>';
+    bq.reqRows = x.rows;
+  } catch (e) { if (seq === dwSeq) out.innerHTML = stdMsg("❌ " + e.message); }
+}
+async function dcbaStd() {
+  const q = $("dw_std").value.trim(), box = $("dw_std_list");
+  if (!q) { box.innerHTML = ""; return; }
+  try {
+    const rows = await api("/api/std/search?q=" + encodeURIComponent(q));
+    box.innerHTML = rows.slice(0, 15).map(s => bqRow(`dcbaLink('${esc(s.code)}')`, esc(s.name), esc(s.code), esc(s.unit))).join("") || stdMsg("አልተገኘም");
+  } catch (e) { box.innerHTML = stdMsg("❌ " + e.message); }
+}
+async function dcbaLink(code) {
+  bq.work_item = $("dw_item").value; bq.work_qty = $("dw_qty").value;
+  try { await bqCall("link", { item_id: +bq.work_item, code }); await bqLoad(); await dcbaOpen(); } catch (e) { bqFail(e); }
+}
+async function dcbaWork() {
+  if (bqBusy) return;
+  bqBusy = true;
+  try {
+    const prices = [...document.querySelectorAll(".dw_price")];
+    const used = [...document.querySelectorAll(".dw_used")].map((el, i) => {
+      const m = bq.reqRows[+el.dataset.i];
+      return { category: m.category, name: m.name, qty: el.value, price: prices[i] ? prices[i].value : "" };
+    });
+    await dcbaCall("work", { item_id: +$("dw_item").value, qty: $("dw_qty").value, day: $("dc_day").value, used });
+    tg.showAlert("✅ ተመዝግቧል");
+    await bqLoad(); await dcbaOpen();
+  } catch (e) { bqFail(e); }
+  finally { bqBusy = false; }
+}
+async function dcbaSummary() {
+  const box = $("dc_sum");
+  if (!box || !bq.meta.money) return;
+  try {
+    const x = await dcbaCall("summary", { day: $("dc_day").value });
+    const line = (name, v, bold) => `<div class="row"><div style="flex:1">${bold ? "<b>" : ""}${esc(name)}${bold ? "</b>" : ""}</div>
+      <div style="width:32%;text-align:right">${fmt(v[0])}</div><div style="width:32%;text-align:right">${fmt(v[1])}</div></div>`;
+    box.innerHTML = `<div class="hrsec">💰 የቀኑ ገቢ እና ወጪ (ብር)</div>
+      <div class="note" style="display:flex"><span style="flex:1"></span><span style="width:32%;text-align:right">This day</span><span style="width:32%;text-align:right">Until this day</span></div>`
+      + line("ገቢ", x.income, true) + x.costs.map(c => line(c.name, [c.day, c.until])).join("")
+      + line("ጠቅላላ ወጪ", x.cost, true) + line("ትርፍ / ኪሳራ", x.profit, true)
+      + '<div class="note">Overhead ኤክሴሉ ላይ ብቻ ይታሰባል።</div>';
+  } catch (e) { box.innerHTML = stdMsg("❌ " + e.message); }
 }
 async function dcbaSave() {
   if (bqBusy) return;

@@ -1421,6 +1421,143 @@ $("boq_back").onclick = () => {
   else $("boqpage").classList.remove("show");
 };
 
+// ===== UPDATE-MULTI: ብዙ ስራዎችን በአንድ ጊዜ መምረጥ እና መመዝገብ =====
+document.head.insertAdjacentHTML("beforeend", `<style>
+.dw-list{max-height:45vh;overflow-y:auto;border:1px solid #c9ced6;border-radius:10px;margin:8px 0}
+.dw-list label{display:flex;gap:10px;align-items:flex-start;padding:10px;margin:0;font-size:14px;color:var(--fg);border-bottom:1px solid var(--card)}
+.dw-list input{width:20px;height:20px;flex:none;margin:0}
+.dw-grp{padding:6px 10px;background:var(--card);font-weight:700;font-size:13px}
+.dw-card{border:1px solid var(--btn);border-radius:12px;padding:10px;margin-bottom:10px}</style>`);
+
+dcbaReq = async () => {};                       // የድሮው ነጠላ ምርጫ አያስፈልግም
+const _dcbaOpen = dcbaOpen;
+dcbaOpen = async () => {
+  if (bq.selPid !== bq.pid) { bq.sel = new Map(); bq.selPid = bq.pid; }
+  if (bq.work_item) bq.sel.set(+bq.work_item, bq.work_qty || "");
+  await _dcbaOpen();
+  const old = $("dw_item");
+  if (!old) return;
+  const box = old.closest(".f");
+  box.nextElementSibling.remove(); $("dw_out").remove();
+  box.outerHTML = `<div id="dw_item">
+    <input id="dw_find" placeholder="🔎 ስራ ፈልግ (አይተም ቁጥር ወይም ስም)" autocomplete="off">
+    <div class="dw-list">${bqGroups().map(([no, rows]) => `<div class="dw-grp">BOQ ${esc(no)}</div>` + rows.map(r =>
+      `<label data-h="${esc(norm(r.item_no + " " + r.description))}"><input type="checkbox" value="${r.id}">
+       <span>${r.std_unit && !r.unit_mismatch ? "🔗 " : ""}<b>${esc(r.item_no)}</b> · ${esc(r.description.slice(-90))}
+       <span class="mini">(ቀሪ ${fmt(r.qty - r.done)} ${esc(r.unit)})</span></span></label>`).join("")).join("")}</div>
+    <div class="hrsec" id="dw_count"></div><div id="dw_cards"></div><div id="dw_total"></div>
+    <button class="btn ok" style="width:100%" id="dw_save">✅ የተመረጡትን ሁሉ መዝግብ</button></div>`;
+  $("dw_find").oninput = () => {
+    const t = norm($("dw_find").value).split(" ");
+    document.querySelectorAll(".dw-list label").forEach(l =>
+      l.style.display = t.every(w => l.dataset.h.includes(w)) ? "flex" : "none");
+  };
+  document.querySelectorAll(".dw-list input").forEach(c => {
+    c.onchange = () => {
+      const id = +c.value;
+      if (c.checked) { bq.sel.set(id, ""); dwAdd(id); }
+      else { bq.sel.delete(id); $("dw_c" + id).remove(); }
+      dwTotal();
+    };
+    if (bq.sel.has(+c.value)) { c.checked = true; dwAdd(+c.value); }
+  });
+  $("dw_save").onclick = dwSave;
+  dwTotal();
+};
+
+function dwAdd(id) {
+  const r = bq.data.items.find(x => x.id === id);
+  if (!r) return;
+  $("dw_cards").insertAdjacentHTML("beforeend", `<div class="dw-card" id="dw_c${id}" data-id="${id}">
+    <b>${esc(r.item_no)}</b> · ${esc(r.description.slice(-90))}
+    <div class="two"><div class="f"><label>የተሠራ መጠን (${esc(r.unit)}፣ ቀሪ ${fmt(r.qty - r.done)})</label>
+      <input class="dw_q" type="number" inputmode="decimal" min="0" value="${esc(bq.sel.get(id))}"></div>
+    <div class="f"><label>ቀን (ባዶ = ከላይ ያለው)</label><input class="dw_d" type="date" max="${bqToday()}"></div></div>
+    <div class="dw_res"></div></div>`);
+  const card = $("dw_c" + id);
+  card.querySelector(".dw_q").oninput = e => {
+    bq.sel.set(id, e.target.value); card.dataset.ready = "";
+    clearTimeout(card._t); card._t = setTimeout(() => dwReq(card), 350);
+  };
+  dwReq(card);
+}
+
+async function dwReq(card) {
+  const id = +card.dataset.id, r = bq.data.items.find(x => x.id === id);
+  const out = card.querySelector(".dw_res"), qty = card.querySelector(".dw_q").value;
+  const seq = card._seq = (card._seq || 0) + 1;
+  card._rows = []; card.dataset.ready = "";
+  if (!r.std_unit || r.unit_mismatch) {
+    card.dataset.ready = "1";
+    out.innerHTML = `<div class="note">${r.unit_mismatch ? "⚠️ መለኪያው ከስታንዳርዱ ይለያል" : "ከስታንዳርድ ጋር አልተገናኘም"}፤ የተሠራው መጠን ብቻ ይመዘገባል።</div>`
+      + (bq.data.can_edit ? '<input class="dw_std" placeholder="🔗 ስታንዳርድ ኮድ ወይም ስም ፈልግ"><div class="dw_hits"></div>' : "");
+    const s = out.querySelector(".dw_std");
+    if (s) s.oninput = () => { clearTimeout(card._s); card._s = setTimeout(() => dwStd(card), 300); };
+    return dwTotal();
+  }
+  if (!(qty > 0)) { out.innerHTML = '<div class="note">መጠኑን ሲጽፉ የሚያስፈልገው ግብአት ይወጣል።</div>'; return dwTotal(); }
+  try {
+    const x = await dcbaCall("req", { item_id: id, qty });
+    if (seq !== card._seq) return;
+    card._rows = x.rows; card.dataset.ready = "1";
+    out.innerHTML = x.rows.map((m, i) => `<div style="margin-top:6px"><b>${esc(m.name)}</b>
+      <span class="mini">${esc(m.category)} · Req ${fmt(m.req)} ${esc(m.unit)}</span>
+      <div class="two"><div class="f"><label>Used</label><input class="dw_used" data-i="${i}" type="number" inputmode="decimal" min="0" value="${m.req}"></div>
+      ${x.money ? `<div class="f"><label>የአንዱ ዋጋ${m.has_price ? "" : " ⚠️ የለም"}</label><input class="dw_price" type="number" inputmode="decimal" min="0" value="${m.price || ""}"></div>` : ""}</div></div>`).join("");
+    out.querySelectorAll(".dw_used").forEach(e => e.oninput = dwTotal);
+  } catch (e) { if (seq === card._seq) out.innerHTML = stdMsg("❌ " + e.message); }
+  dwTotal();
+}
+
+async function dwStd(card) {
+  const q = card.querySelector(".dw_std").value.trim(), box = card.querySelector(".dw_hits");
+  if (!q) { box.innerHTML = ""; return; }
+  try {
+    const rows = (await api("/api/std/search?q=" + encodeURIComponent(q))).slice(0, 10);
+    box.innerHTML = rows.map(s => `<div class="row" data-c="${esc(s.code)}"><div><div class="nm">${esc(s.name)}</div>
+      <div class="sub">${esc(s.code)} · ${esc(s.unit)}</div></div></div>`).join("") || stdMsg("አልተገኘም");
+    box.querySelectorAll(".row").forEach(d => d.onclick = async () => {
+      try { await bqCall("link", { item_id: +card.dataset.id, code: d.dataset.c }); await bqLoad(); await dwReq(card); }
+      catch (e) { bqFail(e); }
+    });
+  } catch (e) { box.innerHTML = stdMsg("❌ " + e.message); }
+}
+
+function dwTotal() {
+  const sum = new Map();
+  document.querySelectorAll(".dw-card").forEach(card => card.querySelectorAll(".dw_used").forEach(el => {
+    const m = card._rows[+el.dataset.i], k = m.name + "|" + m.unit;
+    sum.set(k, (sum.get(k) || 0) + (parseFloat(el.value) || 0));
+  }));
+  $("dw_count").textContent = `☑️ የተመረጡ ስራዎች: ${bq.sel.size}`;
+  $("dw_total").innerHTML = sum.size ? '<div class="hrsec">Σ ጠቅላላ የሚውል ግብአት</div>' + [...sum].map(([k, v]) => {
+    const [name, unit] = k.split("|");
+    return bqRow("", esc(name), "", `${fmt(v)}<div class="sub">${esc(unit)}</div>`);
+  }).join("") : "";
+}
+
+async function dwSave() {
+  if (bqBusy) return;
+  const cards = [...document.querySelectorAll(".dw-card")];
+  if (!cards.length) return tg.showAlert("ቢያንስ አንድ ስራ ይምረጡ");
+  if (cards.some(c => !(c.querySelector(".dw_q").value > 0))) return tg.showAlert("ለተመረጠው ስራ ሁሉ መጠን ይጻፉ");
+  if (cards.some(c => !c.dataset.ready)) return tg.showAlert("ግብአቱ ገና እየተሰላ ነው፤ ትንሽ ይጠብቁ");
+  bqBusy = true;
+  try {
+    const works = cards.map(card => {
+      const prices = card.querySelectorAll(".dw_price");
+      return { item_id: +card.dataset.id, qty: card.querySelector(".dw_q").value, day: card.querySelector(".dw_d").value,
+        used: [...card.querySelectorAll(".dw_used")].map((el, i) => ({ category: card._rows[i].category,
+          name: card._rows[i].name, qty: el.value, price: prices[i] ? prices[i].value : "" })) };
+    });
+    await dcbaCall("work_many", { day: $("dc_day").value, works });
+    bq.sel = new Map();
+    tg.showAlert(`✅ ${works.length} ስራዎች ተመዝግበዋል`);
+    await bqLoad(); await dcbaOpen();
+  } catch (e) { bqFail(e); }
+  finally { bqBusy = false; }
+}
+
 init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>
 </body>

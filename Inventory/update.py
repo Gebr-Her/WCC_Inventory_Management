@@ -1,215 +1,137 @@
 # -*- coding: utf-8 -*-
-# Put next to bot.py (index.html in webapp/) and double-click, or: python update.py
-import atexit, os, shutil, sys
-atexit.register(lambda: input("Press Enter to close..."))
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
-WEB = os.path.join("webapp", "index.html")
+"""dcba.py እና bot.py ባሉበት ፎልደር ውስጥ አንድ ጊዜ ያስኪዱ፦  python update_dcba.py"""
+from pathlib import Path
 
-PY = r'''# UPDATE-V3
-HR_SCHEMA += """
-ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS per_diem NUMERIC(14,2) NOT NULL DEFAULT 0;
-ALTER TABLE hr_machinery ADD COLUMN IF NOT EXISTS day_rate NUMERIC(14,2) NOT NULL DEFAULT 0;
-CREATE TABLE IF NOT EXISTS hr_mach_log (
-    machine_id INT NOT NULL REFERENCES hr_machinery(id) ON DELETE CASCADE,
-    day DATE NOT NULL, hours NUMERIC(4,1) NOT NULL, PRIMARY KEY (machine_id, day));
-"""
+# ---------------- ወርሃዊ ሪፖርት ሉህ (build() ውስጥ ይገባል)
+MONTHLY = r'''    # ---------------- ወርሃዊ ሰመሪ (Monthly Report)
+    nc = c0      # በ Norms ላይ ከመጨረሻው ግብአት ቀጥሎ ያለው ዓምድ
+    head(norm,5,nc,"Unit Norm Cost",7,nc); width(norm,{L(nc):16})
+    for i in range(NI):
+        r = I0+i
+        cost = "+".join(f"N({L(k0+m)}{r})*'{RS[cat][0]}'!{L(6+2*m)}$8" for cat,lst,k0 in RES for m in range(len(lst)))
+        c(norm,r,nc,"="+(cost or "0"),fmt=M)
+    for k,h in ((12,"Unit Norm Cost"),(13,"Plan Cost"),(14,"Executed Norm Cost")): head(lw,1,k,h); width(lw,{L(k):16})
+    for r in range(2,NW+2):
+        c(lw,r,12,f'=IF(D{r}="",0,IFERROR(INDEX(Norms!${L(nc)}${I0}:${L(nc)}${I1},MATCH(D{r},{ITEMREF},0)),0))',fmt=M)
+        c(lw,r,13,f"=N(E{r})*L{r}",fmt=M); c(lw,r,14,f"=N(F{r})*L{r}",fmt=M)
+    WPC, WEC = rng(lw,"M",NW), rng(lw,"N",NW)
 
-def _extra_save(old, table, col):
-    def f(uid, b):
-        res = old(uid, b)
-        pid = int(b["project_id"])
-        if col in b and _project_role(uid, pid) in EDIT_ROLES:
-            val = _money(b[col], "ዋጋ")
-            with db() as c:
-                c.cursor().execute(f"UPDATE {table} SET {col}=%s WHERE project_id=%s AND id="
-                    f"COALESCE(%s,(SELECT MAX(id) FROM {table} WHERE project_id=%s))",
-                    (val, pid, b.get("id"), pid))
-        return res
-    return f
+    mr = wb.create_sheet("Monthly Report", 0); wb.active = 0
+    def banner(r, text, size=11):
+        c(mr,r,1,text,bold=True,box=False,size=size,al="center")
+        mr.merge_cells(start_row=r,start_column=1,end_row=r,end_column=12)
+    banner(1,"Amhara Water Works Construction Enterprise",14)
+    banner(2,"Daily Cost Benefit Analysis Format",12)
+    banner(3,"MONTHLY REPORT SUMMARY SHEET",12)
+    staff = d.get("staff") or {}
+    d_, m_, y_ = d["date"]
+    month = 1 if m_*100+d_ >= 1226 else (m_+1 if d_ >= 26 else m_)
+    MONTHS = ["መስከረም","ጥቅምት","ኅዳር","ታኅሣሥ","ጥር","የካቲት","መጋቢት","ሚያዝያ","ግንቦት","ሰኔ","ሐምሌ","ነሐሴ"]
+    def line(r, left, right_label, right):
+        for a,b in ((1,8),(9,10),(11,12)): mr.merge_cells(start_row=r,start_column=a,end_row=r,end_column=b)
+        for k in range(1,13): c(mr,r,k,None,bold=True,size=10)
+        for k,v in ((1,left),(9,right_label),(11,right)): mr.cell(r,k).value = v
+    line(4, f'="Project Name: "&{SOS}!$B$3', "Office Engineer Name", safe(staff.get("office_eng","")))
+    line(5, safe("P. Manager Name: "+staff.get("manager","")), "Report period",
+         f'="26/"&IF({MO}=1,12,{MO}-1)&"/"&IF({MO}=1,{Y}-1,{Y})&" - 25/"&{MO}&"/"&{Y}')
+    line(6, safe("S. Engineer Name: "+staff.get("site_eng","")), "Month", MONTHS[month-1])
 
-def _extra_list(old, table, col):
-    def f(uid, b):
-        rows = old(uid, b)
-        pid = int(b["project_id"])
-        if _project_role(uid, pid) in EDIT_ROLES:
-            with db() as c:
-                cur = c.cursor()
-                cur.execute(f"SELECT id, {col} FROM {table} WHERE project_id=%s", (pid,))
-                m = {r["id"]: float(r[col]) for r in cur.fetchall()}
-            for r in rows:
-                r[col] = m.get(r["id"], 0)
-        return rows
-    return f
+    for k,h in ((1,"No."),(2,"Period"),(7,"Expected Profit"),(12,"Remark")): head(mr,7,k,h,8,k)
+    for k,h,a,b in ((3,"Income (Birr)","Plan","Executed"),(5,"Expense (Birr)","Plan","Executed"),
+                    (8,"Profit (Birr)","Plan","Actual"),(10,"Physical (%)","Plan","Executed")):
+        head(mr,7,k,h,7,k+1); head(mr,8,k,a); head(mr,8,k+1,b)
 
-def _pay_summary(uid, b):
-    s = hr_summary(uid, b)
-    if "total_salary" in s:
-        emps = {e["id"]: e for e in HR_ACTIONS["employees"](uid, b)}
-        for a in s["attendance"]:
-            e = emps[a["id"]]
-            days = a["present"] + a["late"]
-            a.update(days=days, salary=e["salary"], per_diem=e["per_diem"], allowance=e["allowance"],
-                     pay=e["salary"] + e["per_diem"] * days + e["allowance"])
-        s["total_pay"] = sum(a["pay"] for a in s["attendance"])
-    return s
+    def S_(v, key, lo, hi, extra=""):
+        return f'SUMIFS({v},{key},">="&{lo},{key},"<="&{hi}{extra})'
+    def fill(r, lo, hi):
+        inc = S_(WEB,WK,lo,hi)
+        direct = "-".join(S_(CA,CK,lo,hi,f',{CC},"{x}"') for x in ("Labour","Material","Machinery"))
+        indirect = f"({S_(CA,CK,lo,hi)}-{direct}+N({OH})*{inc})"
+        for k,f,fmt in ((3,"="+S_(WPB,WK,lo,hi),M), (4,"="+inc,M), (5,"="+S_(WPC,WK,lo,hi),M),
+                        (6,f"={S_(CA,CK,lo,hi)}+N({OH})*{inc}",M),
+                        (7,f"=IF(D{r}=0,0,D{r}-{S_(WEC,WK,lo,hi)}-{indirect})",M),
+                        (8,f"=C{r}-E{r}",M), (9,f"=D{r}-F{r}",M),
+                        (10,f"=IF(BOQ!$F${TR+1}=0,0,C{r}/BOQ!$F${TR+1})",P2),
+                        (11,f"=IF(BOQ!$F${TR+1}=0,0,D{r}/BOQ!$F${TR+1})",P2)):
+            c(mr,r,k,f,fmt=fmt,size=10)
+        c(mr,r,12,None,**INP)
+    P2 = '0.00%;-0.00%;"-"'
+    for i,(a,b) in enumerate(WEEKS):
+        r = 9+i; c(mr,r,1,i+1,al="center"); c(mr,r,2,f"Week {i+1}",bold=True,size=10); fill(r,a,b)
+    c(mr,13,1,None); c(mr,13,2,"THIS MONTH",bold=True,size=10)
+    for k in range(3,12): c(mr,13,k,f"=SUM({L(k)}9:{L(k)}12)",bold=True,fmt=P2 if k>9 else M,size=10)
+    c(mr,13,12,None,**INP)
+    c(mr,14,1,None); c(mr,14,2,"UNTIL PREVIOUS MONTH",bold=True,size=10,wrap=True); fill(14,"0",f"{start}-1")
+    c(mr,15,1,None); c(mr,15,2,"TOTAL UP TO THIS MONTH",bold=True,size=10,wrap=True)
+    for k in range(3,12): c(mr,15,k,f"={L(k)}13+{L(k)}14",bold=True,fmt=P2 if k>9 else M,size=10,bg="E2EFDA")
+    c(mr,15,12,None,**INP)
+    for r in range(9,16): mr.row_dimensions[r].height = 28
+    width(mr,{"A":6,"B":22,"G":16,"J":10,"K":10,"L":14}); [width(mr,{L(k):16}) for k in (3,4,5,6,8,9)]
+    page(mr,None,1)
 
-def hr_mach_day(uid, b):
-    pid = _int(b.get("project_id"), "ፕሮጀክት")
-    role = _need(uid, pid, ALL_ROLES)
-    day = _day(b.get("day"))
-    with db() as c:
+'''
+
+DCBA = [
+    # ዜሮ የሆነ ሕዋስ ባዶ ይታያል
+    ("""M = '#,##0.00;(#,##0.00);"-"'; Q = '#,##0.##;-#,##0.##;"-"'; P = '0.0%;-0.0%;"-"'""",
+     """M = '#,##0.00;(#,##0.00);""'; Q = '#,##0.##;-#,##0.##;""'; P = '0.0%;-0.0%;""'"""),
+    ('"BOQ items with records up to the report date"', '"All BOQ items"'),
+    # Labor / Material / Machinery ላይ የ BOQ Qty ዓምድ
+    ('["Item No.","Work Description","Unit","Quantity Executed"]',
+     '["Item No.","Work Description","Unit","BOQ Qty","Quantity Executed"]'),
+    ("n=len(lst); first_c=5;", "n=len(lst); first_c=6;"),
+    ('c(ws,8,4,"Rate",bold=True,al="right")', 'c(ws,8,5,"Rate",bold=True,al="right")'),
+    ("for k in (1,2,3): c(ws,8,k,None)", "for k in (1,2,3,4): c(ws,8,k,None)"),
+    ('c(ws,r,4,f"=Measurement!J{br}",fmt=Q)',
+     'c(ws,r,4,f"=BOQ!D{br}",fmt=Q); c(ws,r,5,f"=Measurement!J{br}",fmt=Q)'),
+    ('f"=$D{r}*N(Norms!{nl}{br})"', 'f"=$E{r}*N(Norms!{nl}{br})"'),
+    ('"C":6,"D":11,L(end):16}); ws.freeze_panes="E9"', '"C":6,"D":11,"E":11,L(end):16}); ws.freeze_panes="F9"'),
+    ("{L(5+2*m)}$8", "{L(6+2*m)}$8"),
+    # Summary ሉህ ላይ የ BOQ Qty ዓምድ (ከ Remark ቀጥሎ)
+    ('head(dcba,5,pf+6,"Remark",7,pf+6)',
+     'head(dcba,5,pf+6,"Remark",7,pf+6); head(dcba,5,pf+7,"BOQ Qty",7,pf+7)'),
+    ("c(dcba,r,pf+6,None,**INP)",
+     'c(dcba,r,pf+6,None,**INP)\n        c(dcba,r,pf+7,None if isun else f"=BOQ!D{I0+i}",fmt=Q)'),
+    ("    wb.calculation.fullCalcOnLoad = True", MONTHLY + "    wb.calculation.fullCalcOnLoad = True"),
+]
+
+STAFF = '''    with db() as c:
         cur = c.cursor()
-        cur.execute("""SELECT m.id, m.name, m.day_rate, t.hours,
-            (SELECT COALESCE(SUM(l.hours),0) FROM hr_mach_log l WHERE l.machine_id=m.id
-             AND date_trunc('month', l.day)=date_trunc('month', %s::date)) AS month_hours
-            FROM hr_machinery m LEFT JOIN hr_mach_log t ON t.machine_id=m.id AND t.day=%s
-            WHERE m.project_id=%s AND m.active ORDER BY m.name""", (day, day, pid))
-        rows = [_clean(r) for r in cur.fetchall()]
-    for r in rows:
-        rate = r.pop("day_rate")
-        if role in EDIT_ROLES:
-            r["cost"] = rate * r["month_hours"] / 8
-    return rows
-
-def hr_mach_mark(uid, b):
-    pid = _int(b.get("project_id"), "ፕሮጀክት")
-    _need(uid, pid, WRITE_ROLES)
-    hours = _int(b.get("hours"), "ሰዓት")
-    if hours not in (0, 4, 8):
-        raise HRError("ልክ ያልሆነ ሰዓት")
-    with db() as c:
-        c.cursor().execute("""INSERT INTO hr_mach_log (machine_id, day, hours)
-            SELECT id, %s, %s FROM hr_machinery WHERE id=%s AND project_id=%s
-            ON CONFLICT (machine_id, day) DO UPDATE SET hours=EXCLUDED.hours""",
-            (_day(b.get("day")), hours, _int(b.get("id")), pid))
-    return {"ok": True}
-
-HR_ACTIONS.update({
-    "employee_save": _extra_save(hr_employee_save, "hr_employees", "per_diem"),
-    "employees": _extra_list(hr_employees, "hr_employees", "per_diem"),
-    "machine_save": _extra_save(hr_machine_save, "hr_machinery", "day_rate"),
-    "machines": _extra_list(hr_machines, "hr_machinery", "day_rate"),
-    "summary": _pay_summary, "mach_day": hr_mach_day, "mach_mark": hr_mach_mark})
-
+        cur.execute("""SELECT m.role, string_agg(u.name, ', ') AS names FROM hr_projects p
+                       JOIN memberships m ON m.store_id=p.store_id
+                       JOIN users u ON u.tg_id=m.user_id
+                       WHERE p.id=%s GROUP BY m.role""", (pid,))
+        staff = {r["role"]: r["names"] for r in cur.fetchall()}
 '''
 
-JS = r'''// UPDATE-V3
-const FIELDS = ("Civil Engineering|Hydraulic Engineering|Water Resources Engineering|Water Supply and Sanitary Engineering|Irrigation Engineering|Construction Technology and Management|Architecture|Urban Planning|Surveying|Geomatics|Geology|Hydrogeology|Geotechnical Engineering|Road and Transport Engineering|Structural Engineering|Environmental Engineering|Mechanical Engineering|Electrical Engineering|Electromechanical Engineering|Automotive Engineering|Industrial Engineering|Chemical Engineering|Computer Science|Information Technology|Information Systems|Software Engineering|Accounting and Finance|Economics|Management|Business Administration|Marketing|Human Resource Management|Public Administration|Purchasing and Supply Management|Logistics and Supply Chain|Project Management|Law|Sociology|Statistics|Mathematics|Physics|Chemistry|Biology|Secretarial Science|Library Science|Language and Literature|Journalism and Communication|Health and Safety|Nursing|Drilling Technology|Plumbing|Welding and Metal Work|Surveying Technology|Auto Mechanics|Building Electrical Installation|Driving and Machine Operation").split("|");
-let lastSum = null;
-const _api = api;
-api = async (path, opt = {}) => {
-  const x = path.endsWith("/employee_save") ? ["per_diem", "f_diem"] : path.endsWith("/machine_save") ? ["day_rate", "m_rate"] : null;
-  if (x && $(x[1])) opt = { ...opt, body: JSON.stringify({ ...JSON.parse(opt.body), [x[0]]: $(x[1]).value || 0 }) };
-  const r = await _api(path, opt);
-  if (path.endsWith("/summary")) lastSum = r;
-  return r;
-};
-const numField = (id, label, v) => `<div class="f"><label>${label}</label><input id="${id}" type="number" inputmode="decimal" value="${esc(v)}"></div>`;
-const _emp = empForm;
-empForm = id => {
-  _emp(id);
-  const x = id ? hrCache.emps.find(e => e.id === id) : {};
-  const a = $("f_allow").closest(".f");
-  a.querySelector("label").textContent = "አለዋንስ (አንድ ጊዜ በወር፣ ብር)";
-  a.insertAdjacentHTML("beforebegin", numField("f_diem", "የቀን አበል (ብር)", x.per_diem));
-  const old = x.field_of_study || "";
-  const list = old && !FIELDS.includes(old) ? [old, ...FIELDS] : FIELDS;
-  $("f_field").outerHTML = `<select id="f_field"><option value="">— ይምረጡ —</option>${list.map(f =>
-    `<option ${f === old ? "selected" : ""}>${esc(f)}</option>`).join("")}<option value="__other">✍️ ሌላ (ይጻፉ)</option></select>`;
-  $("f_field").onchange = e => { if (e.target.value === "__other") e.target.outerHTML = '<input id="f_field" placeholder="የትምህርት ዘርፍ ይጻፉ">'; };
-};
-const _sum = hrSum;
-hrSum = async () => {
-  const html = await _sum(), s = lastSum;
-  if (!s || s.total_pay === undefined) return html;
-  return html + `<div class="hrsec">💰 የወሩ ክፍያ — ጠቅላላ ${fmt(s.total_pay)} ብር</div>` + s.attendance.map(a => `
-    <div class="row"><div><div class="nm">${esc(a.full_name)}</div>
-    <div class="sub">ደሞዝ ${fmt(a.salary)} + አበል ${fmt(a.per_diem)} × ${a.days} ቀን + አለዋንስ ${fmt(a.allowance)}</div></div>
-    <div class="bal">${fmt(a.pay)}</div></div>`).join("");
-};
-const _mf = machForm;
-machForm = id => {
-  _mf(id);
-  if (!hrCanEdit()) return;
-  const x = id ? machCache.find(e => e.id === id) : {};
-  $("m_note").closest(".f").insertAdjacentHTML("beforebegin", numField("m_rate", "የቀን ኪራይ (8 ሰዓት፣ ብር)", x.day_rate));
-};
-MACH_TABS.splice(1, 0, ["mday", "📋", "የቀን ስራ"]);
-const _rm = renderMach;
-renderMach = async el => {
-  if (!hrP || machView !== "mday") return _rm(el);
-  const r = await hr("mach_day", { project_id: hrP, day: hrDay });
-  el.innerHTML = `<div style="padding-bottom:8px"><input type="date" value="${hrDay}" onchange="hrDay=this.value||todayStr();render()"></div>`
-    + (r.map(x => `<div class="row" style="display:block"><div class="nm">🚜 ${esc(x.name)}</div>
-      <div class="sub">በወሩ ${fmt(x.month_hours / 8)} ቀን${x.cost !== undefined ? " · ኪራይ " + fmt(x.cost) + " ብር" : ""}</div>
-      <div class="st">${[[8, "present", "ሙሉ ቀን (8 ሰዓት)"], [4, "late", "ግማሽ (4 ሰዓት)"], [0, "absent", "አልሰራም"]].map(([h, c, l]) =>
-        `<div class="${x.hours === h ? "on " + c : ""}" ${hrCanMark() ? `onclick="machMark(${x.id},${h})"` : ""}>${l}</div>`).join("")}</div></div>`).join("")
-      || '<div class="empty">ማሽን አልተመዘገበም</div>');
-};
-async function machMark(id, hours) {
-  try { await hr("mach_mark", { project_id: hrP, id, hours, day: hrDay }); render(); }
-  catch (e) { tg.showAlert("❌ " + e.message); }
-}
-
-'''
-
-ATT_JS = r'''// UPDATE-ATT
-const _att = hrAtt;
-hrAtt = async () => {
-  const html = await _att();
-  if (!hrCanEdit()) return html;
-  const s = await hr("summary", { project_id: hrP, month: hrDay.slice(0, 7) });
-  const day = Object.fromEntries(hrCache.att.map(x => [x.id, x.status]));
-  return html + `<div class="hrsec">🍽 የቀን አበል (ከክትትሉ)</div>` + s.attendance.map(a => `
-    <div class="row"><div><div class="nm">${esc(a.full_name)}</div>
-    <div class="sub">በዚህ ቀን ${fmt(["present", "late"].includes(day[a.id]) ? a.per_diem : 0)} ብር · በወሩ ${a.days} ቀን × ${fmt(a.per_diem)}</div></div>
-    <div class="bal">${fmt(a.days * a.per_diem)}</div></div>`).join("");
-};
-
-'''
-
-CSS = ".tabs{flex-wrap:wrap}.tab{flex:1 0 16.6%;min-width:0;padding:4px 2px}body{padding-bottom:130px}\n"
-
-# (old, new, required)
 BOT = [
-  ('"⚙️ አስተዳደር", callback_data', '"⚙️ የፕሮጀክት አስተዳደር", callback_data', True),
-  ('"⚙️ አስተዳደር:"', '"⚙️ የፕሮጀክት አስተዳደር:"', True),
-  ('"🏪 አዲስ ስቶር"', '"🏗 አዲስ ፕሮጀክት"', True),
-  ('"የስቶሩን ስም ይጻፉ:"', '"የፕሮጀክት ስም ይጻፉ:"', True),
-  ('create_store(uid, update.message.text, ctx.user_data.get("is_hub", False))',
-   'sid = create_store(uid, update.message.text, ctx.user_data.get("is_hub", False))\n'
-   '        hr_project_save(uid, {"name": update.message.text.strip(), "store_id": sid})', True),
-  ('"✅ ስቶሩ ተፈጥሯል።"', '"✅ ፕሮጀክቱ ከነስቶሩ ተፈጥሯል።"', True),
-  ('def hr_dispatch(uid, action, body):', PY + 'def hr_dispatch(uid, action, body):', True),
-  ('web.FileResponse(path)', 'web.FileResponse(path, headers={"Cache-Control": "no-store"})', False),
-  ('app_url + "/app"', 'app_url + "/app?v=3"', False),
-]
-HTML = [
-  ('</style>', CSS + '</style>', True),
-  ('init().catch(', JS + 'init().catch(', True),
+    # ሁሉም የ BOQ ሥራዎች ይወጣሉ
+    ("        if used:\n", "        if True:\n"),
+    ('WHERE i.id = ANY(%s) ORDER BY i.id""", (used,))', 'WHERE i.project_id=%s ORDER BY i.id""", (pid,))'),
+    # ኖርም የሚሰላው ሥራ ለተመዘገበባቸው ብቻ ነው
+    ("for key, (need, unit) in _std_resources(it).items():",
+     'for key, (need, unit) in (_std_resources(it).items() if it["id"] in used else ()):'),
+    ('    data = {\n        "project": project,',
+     STAFF + '    data = {\n        "staff": staff, "project": project,'),
 ]
 
-out = []
-for path, changes in (("bot.py", BOT), (WEB, HTML)):
-    if not os.path.exists(path):
-        sys.exit("NOT FOUND: " + path)
-    raw = open(path, "rb").read()
-    s = raw.decode("utf-8-sig").replace("\r\n", "\n")
-    if "UPDATE-V3" in s:
-        changes = []                      # first update already applied
-    if path == WEB and "UPDATE-ATT" not in s:
-        changes = changes + [('init().catch(', ATT_JS + 'init().catch(', True)]
-    for old, new, required in changes:
-        if old in s:
-            s = s.replace(old, new, 1)
-        elif required:
-            sys.exit("NOTHING CHANGED. Missing in %s: %r" % (path, old[:40]))
-    out.append((path, s, "\r\n" if b"\r\n" in raw else "\n"))
 
-for path, s, nl in out:
-    if not os.path.exists(path + ".bak3"):
-        shutil.copy(path, path + ".bak3")
-    with open(path, "w", encoding="utf-8", newline=nl) as f:
-        f.write(s)
-    print("OK", path)
-print("Done. Push to GitHub, deploy, then send /start.")
+def patch(name, changes):
+    text = Path(name).read_text(encoding="utf-8")
+    for old, new in changes:
+        n = text.count(old)
+        if n != 1:
+            raise SystemExit(f"{name}: ይህ ክፍል {n} ጊዜ ተገኝቷል (1 መሆን አለበት)። ምንም አልተቀየረም፦\n{old}")
+        text = text.replace(old, new)
+    compile(text, name, "exec")
+    return text
+
+
+if __name__ == "__main__":
+    if "Monthly Report" in Path("dcba.py").read_text(encoding="utf-8"):
+        raise SystemExit("ማሻሻያው አስቀድሞ ተደርጓል።")
+    results = {"dcba.py": patch("dcba.py", DCBA), "bot.py": patch("bot.py", BOT)}
+    for name, text in results.items():
+        Path(name + ".bak").write_bytes(Path(name).read_bytes())
+        Path(name).write_text(text, encoding="utf-8")
+    print("ተሳክቷል። የድሮዎቹ dcba.py.bak እና bot.py.bak ሆነው ተቀምጠዋል።")

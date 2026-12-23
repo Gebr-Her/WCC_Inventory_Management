@@ -1589,6 +1589,53 @@ async function dwSave() {
   finally { bqBusy = false; }
 }
 
+// ===== UPDATE-AUTO =====
+const _folders = bqFolders;
+bqFolders = () => {
+  _folders();
+  if (!bq.data.can_edit) return;
+  const auto = bq.data.items.filter(r => r.std_auto);
+  $("bq_q").closest(".f").insertAdjacentHTML("beforebegin",
+    `<button class="btn" style="width:100%;margin-bottom:10px" onclick="bqAuto('auto')">🪄 ስታንዳርድ በራስ ሙላ</button>`
+    + (auto.length ? `<div class="note">🪄 በራስ የተሞሉ: ${auto.length} — እያንዳንዱን ከፍተው ያረጋግጡ።</div>
+      <button class="btn ghost sm" style="margin-bottom:10px" onclick="bqAuto('unauto')">↩️ በራስ የተሞሉትን ሰርዝ</button>` : ""));
+};
+async function bqAuto(action) {
+  if (bqBusy) return;
+  bqBusy = true;
+  try {
+    const x = await bqCall(action, { project_id: bq.pid });
+    await bqLoad(); bqFolders();
+    if (action === "auto") tg.showAlert(`✅ ተሞሉ: ${x.filled}\n❓ አልተገኘላቸውም: ${x.missed}`);
+  } catch (e) { bqFail(e); }
+  finally { bqBusy = false; }
+}
+const _dwReq = dwReq;
+dwReq = async card => {
+  await _dwReq(card);
+  const r = bq.data.items.find(x => x.id === +card.dataset.id);
+  card.querySelector(".dw_auto")?.remove();
+  if (!r.std_code) return;
+  card.querySelector(".dw_res").insertAdjacentHTML("beforebegin", `<div class="dw_auto note">${r.std_auto ? "🪄 በራስ የተሞላ፣ ያረጋግጡ: " : "🔗 "}<span class="dw_name">${esc(r.std_code)}</span>
+    ${bq.data.can_edit ? '<button class="btn ghost sm dw_chg">ቀይር</button><input class="dw_new" style="display:none" placeholder="ስታንዳርድ ፈልግ"><div class="dw_opts"></div>' : ""}</div>`);
+  const wrap = card.querySelector(".dw_auto"), inp = wrap.querySelector(".dw_new");
+  api(`/api/std/calc?code=${encodeURIComponent(r.std_code)}&qty=1`)
+    .then(x => wrap.querySelector(".dw_name").textContent = r.std_code + " — " + x.item.name).catch(() => {});
+  if (!inp) return;
+  wrap.querySelector(".dw_chg").onclick = () => { inp.style.display = "block"; inp.focus(); };
+  inp.oninput = () => { clearTimeout(card._s); card._s = setTimeout(async () => {
+    const box = wrap.querySelector(".dw_opts");
+    try {
+      const rows = (await api("/api/std/search?q=" + encodeURIComponent(inp.value))).slice(0, 10);
+      box.innerHTML = rows.map(s => `<div class="row" data-c="${esc(s.code)}"><div><div class="nm">${esc(s.name)}</div><div class="sub">${esc(s.code)} · ${esc(s.unit)}</div></div></div>`).join("");
+      box.querySelectorAll(".row").forEach(d => d.onclick = async () => {
+        try { await bqCall("link", { item_id: r.id, code: d.dataset.c }); await bqLoad(); await dwReq(card); }
+        catch (e) { bqFail(e); }
+      });
+    } catch (e) { bqFail(e); }
+  }, 300); };
+};
+
 init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>
 </body>

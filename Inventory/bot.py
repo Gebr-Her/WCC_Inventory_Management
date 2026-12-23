@@ -2924,7 +2924,7 @@ def boq_list(uid, b):
     with db() as c:
         cur = c.cursor()
         cur.execute("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit,
-                           i.qty, i.rate, i.std_code, s.unit AS std_unit,
+                           i.qty, i.rate, i.std_code, i.std_auto, s.unit AS std_unit,
                            COALESCE((SELECT SUM(qty) FROM boq_entries e
                                      WHERE e.item_id=i.id AND e.kind='plan'),0) AS planned,
                            COALESCE((SELECT SUM(qty) FROM boq_entries e
@@ -2998,7 +2998,7 @@ def boq_link(uid, b):
         cur.execute("SELECT code FROM std_items WHERE code=%s", (code,))
         if not cur.fetchone():
             raise HRError("ኮዱ በስታንዳርዱ አልተገኘም")
-        cur.execute("UPDATE boq_items SET std_code=%s WHERE id=%s", (code, it["id"]))
+        cur.execute("UPDATE boq_items SET std_code=%s, std_auto=FALSE WHERE id=%s", (code, it["id"]))
     return {"ok": True}
 
 
@@ -3398,6 +3398,110 @@ def dcba_work_many(uid, b):
 
 
 HR_ACTIONS["dcba_work_many"] = dcba_work_many
+
+# ===== UPDATE-AUTO: BOQ ዲስክሪፕሽንን ከቅርቡ ስታንዳርድ ጋር በራስ ማገናኘት =====
+HR_SCHEMA += "\nALTER TABLE boq_items ADD COLUMN IF NOT EXISTS std_auto BOOLEAN NOT NULL DEFAULT FALSE;\n"
+_AUTO_TYPES = (("form", r"form ?work|shutter"), ("rebar", r"reinf\b|reinf\.|reinforcement|re-?bar|deformed bar"),
+    ("hcb", r"hcb|hbc|hollow (concrete )?block"), ("brick", r"brick work|brick wall"), ("masonry", r"masonry"),
+    ("plaster", r"plaster"), ("render", r"render"), ("screed", r"screed"), ("point", r"pointing"),
+    ("paint", r"paint"), ("tile", r"tile|ceramic"), ("cart", r"cart(ing)? ?away|dispos"),
+    ("fill", r"back ?fill|\bfill"), ("excav", r"excavat|\btrench"), ("pipe", r"\bpipes?\b|\b(dn|od)[ -]?\d"),
+    ("lean", r"lean concrete"), ("concrete", r"concrete|conctrete|\bc ?- ?\d\d\b"), ("clear", r"clearing"))
+_AUTO_PIPES = (("upvc", r"u?pvc"), ("hdpe", r"hdpe"), ("grp", r"\bgrp\b"), ("gi", r"\bgi\b|galv"),
+    ("dci", r"\bd?ci\b|ductile|cast iron"), ("precast", r"precast|concrete pipe"))
+
+def _first(table, text):
+    return next((k for k, p in table if re.search(p, text)), None)
+
+def _auto_info(text):
+    t = " ".join(str(text).lower().split())
+    last = t.split("›")[-1]
+    num = lambda p: (lambda m: float(m.group(1)) if m else None)(re.search(p, t))
+    kind = _first(_AUTO_TYPES, last) or _first(_AUTO_TYPES, t)
+    return {
+        "t": t, "kind": kind,
+        "grade": num(r"\bc ?- ?(\d\d)\b"),
+        "dia": num(r"(?:\bdn|\bod|\bdia(?:meter)?\.?|ø|#)\s*[-.]?\s*(\d+)") if kind in ("pipe", "rebar") else None,
+        "thick": num(r"(\d+(?:\.\d+)?)\s*cm\b"),
+        "pipe": _first(_AUTO_PIPES, t) if kind == "pipe" else None,
+        "soil": "hard" if "hard rock" in t else "soft" if re.search(r"soft rock|medium soil|weathered", t) else "ordinary",
+        "method": "machine" if re.search(r"excavator|dozer|by machin|grea?der", t) else "labor",
+        "shape": "trench" if re.search(r"tre?a?nch", t) else "pit" if re.search(r"\bpit\b|foundation", t)
+                 else "bulk" if "bulk" in t else None,
+        "nums": [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*m(?![m²³23a-z\d])", t)],
+        "ratio": (lambda m: m.group(0).replace(" ", "") if m else None)(re.search(r"1 ?: ?\d", t)),
+        "parts": {p for p in ("column", "floor", "beam", "slab", "wall", "stair", "footing") if p in t},
+        "waste": bool(re.search(r"waste|sanit|sewer|drain", t)),
+        "words": set(re.findall(r"[a-z]{4,}", t)),
+    }
+
+def _auto_score(b, s):
+    """ትንሽ ነጥብ = የቀረበ። None = ፈጽሞ የማይስማማ"""
+    if b["kind"] != s["kind"]:
+        return None
+    if b["kind"] == "excav" and b["soil"] != s["soil"]:
+        return None
+    if b["kind"] in ("pipe", "rebar") and (b["dia"] is None or s["dia"] is None or b["pipe"] != s["pipe"]):
+        return None
+    score = 100 * (b["method"] != s["method"])
+    for key, weight in (("grade", 10), ("dia", 1), ("thick", 5)):
+        if b[key] is not None and s[key] is not None:
+            score += weight * abs(b[key] - s[key])
+    if b["shape"] != s["shape"]:
+        score += 30
+    if b["nums"] and s["nums"] and re.search(r"depth|deep|height|[<>]|up ?to|exceed|above|below", b["t"]):
+        d = max(b["nums"])                       # ጥልቀት/ከፍታ፦ የሚይዘው ክልል፣ ከሌለ የቀረበው
+        lo, hi = min(s["nums"]), max(s["nums"])
+        if len(s["nums"]) == 1:
+            lo, hi = (hi, 1e9) if re.search(r">|above", s["t"]) else (0, hi)
+        score += 0 if lo < d <= hi else 20 * min(abs(d - lo), abs(d - hi)) + 1
+    if b["ratio"] and s["ratio"] and b["ratio"] != s["ratio"]:
+        score += 8
+    if b["parts"] and s["parts"] and not b["parts"] & s["parts"]:
+        score += 15
+    if b["kind"] == "pipe" and b["waste"] != s["waste"]:
+        score += 10
+    return score - len(b["words"] & s["words"])
+
+
+def boq_auto(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    filled = missed = 0
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT code, name, unit FROM std_items ORDER BY code")
+        std = [(r["code"], _norm_unit(r["unit"]), _auto_info(r["name"])) for r in cur.fetchall()]
+        cur.execute("""SELECT id, description, unit FROM boq_items
+                       WHERE project_id=%s AND std_code IS NULL""", (pid,))
+        for it in cur.fetchall():
+            info, unit = _auto_info(it["description"]), _norm_unit(it["unit"])
+            found = []
+            if info["kind"]:
+                for code, u, s in std:
+                    if u == unit:
+                        score = _auto_score(info, s)
+                        if score is not None:
+                            found.append((score, code))
+            if found:
+                cur.execute("UPDATE boq_items SET std_code=%s, std_auto=TRUE WHERE id=%s",
+                            (min(found)[1], it["id"]))
+                filled += 1
+            else:
+                missed += 1
+    return {"filled": filled, "missed": missed}
+
+
+def boq_unauto(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("""UPDATE boq_items SET std_code=NULL, std_auto=FALSE
+                              WHERE project_id=%s AND std_auto""", (pid,))
+    return {"ok": True}
+
+
+HR_ACTIONS.update({"boq_auto": boq_auto, "boq_unauto": boq_unauto})
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):

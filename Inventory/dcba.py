@@ -24,17 +24,23 @@ DEFAULTS = {
     "ስቴሽነሪ": STAT, "ነዳጅ": FUEL, "አስተዳደራዊ": [], "ልዩ ልዩ": [],
 }
 
+# ከ Project Staff ፔርዲየም የተወሰዱ ግምቶች (ዋጋዎች ሺት ወይም ሚኒ አፑ ላይ ይቀይሩ)
+DEFAULTS["ሌበር"] += [("Forman", "ሰው-ቀን", 714), ("Stor Keeper", "ሰው-ቀን", 533),
+                    ("Plumber", "ሰው-ቀን", 613), ("Light.V.D", "ሰው-ቀን", 533)]
+
 # የስታንዳርድ ግብአት ስም → DCBA ዓምድ
-LABOR_KEYS = (("carpent|አናጢ", "Carpenter"), ("mason|ግንበኛ", "Mason"), ("bar ?bend|ብረት", "Barbender"),
-              ("daily|labou?rer|የቀን", "Daily Labour"), ("guard|ጥበቃ", "Guard"), ("gang|leader", "Gang Leader"),
-              ("curing", "Water Curing"), ("time ?keep", "Timekeeper"))
+LABOR_KEYS = (("carpent|አናጢ", "Carpenter"), ("mason|ግንበኛ", "Mason"), ("bar ?bend", "Barbender"),
+              (r"^d\.? ?labou?r|daily|የቀን", "Daily Labour"), ("guard|ጥበቃ", "Guard"), ("gang", "Gang Leader"),
+              ("curing", "Water Curing"), ("time ?keep", "Timekeeper"), ("fu[el]{2} ?boy", "Fuel Boy"))
 MATERIAL_KEYS = (("cement|ሲሚንቶ", "Cement (qtl)"), ("^sand|river sand|አሸዋ", "Sand (m3)"),
-                 ("gravel|aggregate|ጠጠር", "Gravel (m3)"), ("^stone|ድንጋይ", "Stone (m3)"))
+                 ("^(coarse )?gravel|aggregate|ጠጠር", "Gravel (m3)"), ("^stone|ድንጋይ", "Stone (m3)"))
+MACHINE_KEYS = {"dozer": "Dozer", "crane": "Crane Truck", "loader": "Loader", "dump truck": "Dump Truck",
+                "hdpe welding machine": "HDPE Welding Machine", "light vehicle": "Light Vehicle"}
 
 
 def map_resource(category, name, unit):
-    """(ምድብ, ስም, መለኪያ, ማባዣ) ወይም None (ነዳጅ እና ሌላ ምድብ)"""
-    cat = {"labor": "ሌበር", "material": "ማቴሪያል", "machine": "ማሽነሪ"}.get(category)
+    """(ምድብ, ስም, መለኪያ, ማባዣ) ወይም None"""
+    cat = {"labor": "ሌበር", "material": "ማቴሪያል", "machine": "ማሽነሪ", "fuel": "ነዳጅ"}.get(category)
     if not cat:
         return None
     low = " ".join(str(name).lower().split())
@@ -43,7 +49,7 @@ def map_resource(category, name, unit):
         for pat, col in LABOR_KEYS:
             if re.search(pat, low):
                 return cat, col, "ሰው-ቀን", 1
-    if cat == "ማቴሪያል":
+    elif cat == "ማቴሪያል":
         for pat, col in MATERIAL_KEYS:
             if re.search(pat, low):
                 if col.startswith("Cement"):
@@ -54,6 +60,12 @@ def map_resource(category, name, unit):
                 elif u == "m3":
                     return cat, col, "m3", 1
                 break
+    elif cat == "ማሽነሪ":
+        col = MACHINE_KEYS.get(re.sub(r"\s*\(.*\)", "", low))
+        if col:
+            return cat, col, unit or "", 1
+    elif low.startswith("fuel"):
+        return cat, "Fuel", "lt", 1
     for col, _, _ in DEFAULTS[cat]:
         if col.lower() == low:
             return cat, col, unit, 1
@@ -457,7 +469,7 @@ def build(d):
     width(week,{"A":26}); [width(week,{L(k):15}) for k in range(2,10)]; week.freeze_panes="B8"; page(week,None,1)
 
     s=sos
-    c(s,1,1,"ሰመሪ ኦፍ ሰመሪ — Daily Cost Benefit Analysis",bold=True,box=False,size=14,color="1F4E78")
+    c(s,1,1,"ሰመሪ ኦፍ ሰመሪ — DCBA ዕለታዊ ወጪ እና ገቢ ሪፖርት",bold=True,box=False,size=14,color="1F4E78")
     c(s,3,1,"Project Name",bold=True); c(s,3,2,safe(d["project"]),**INP)
     c(s,4,1,"Specific Site",bold=True); c(s,4,2,safe(d["site"]),**INP)
     c(s,5,1,"Overhead % (ከገቢ)",bold=True); c(s,5,2,d["overhead"],fmt="0.0%",**INP)

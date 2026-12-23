@@ -27,6 +27,7 @@ import os, io, re, json, math, hmac, time, hashlib, logging, asyncio, urllib.par
 from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 from decimal import Decimal
+import dcba
 
 import psycopg2
 import psycopg2.extras
@@ -1139,7 +1140,7 @@ def main_menu(uid):
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                                          web_app=WebAppInfo(url=app_url + "/app?v=5"))])
+                                          web_app=WebAppInfo(url=app_url + "/app?v=6"))])
     if is_manager_anywhere(uid):
         rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
     return InlineKeyboardMarkup(rows)
@@ -1931,6 +1932,13 @@ async def _do_import(update, ctx, uid):
         ctx.user_data.clear()
         await update.message.reply_text(msg[:4000], reply_markup=main_menu(uid))
         return
+    if not ({"Product Master", "STOCK In- Out"} & set(wb.sheetnames)) and boq_is_bill(wb):
+        doc = update.message.document
+        project = boq_project_name(doc.file_name, update.message.caption)
+        msg = boq_import(uid, None, boq_bill_parse(wb, project))
+        ctx.user_data.clear()
+        await update.message.reply_text(msg[:4000], reply_markup=main_menu(uid))
+        return
     hub = get_hub()
     if not hub:
         await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (⚙️ አስተዳደር → 🏭 ቋት ሰይም)።")
@@ -2566,6 +2574,10 @@ BOQ_COLS = {"std code": "std_code", "project": "project", "boq no": "boq_no",
             "unit": "unit", "qty": "qty", "unit rate": "rate"}
 BOQ_REQUIRED = ("project", "boq_no", "item_no", "description", "unit", "qty", "rate")
 
+# የአማርኛ ርዕሶች
+BOQ_COLS.update({"የስታንዳርድ ኮድ": "std_code", "ፕሮጀክት": "project", "boq ቁጥር": "boq_no", "boq ስም": "boq_name", "አይተም ቁጥር": "item_no", "የሥራ ዝርዝር": "description", "መለኪያ": "unit", "ብዛት": "qty", "የአንዱ ዋጋ": "rate"})
+BOQ_AM = {k: n.replace("boq", "BOQ") for n, k in BOQ_COLS.items() if not n.isascii()}
+
 
 def _cell_text(cell):
     """ቁጥር ሆኖ የገባ ኮድ (ለምሳሌ 2.10) በኤክሴል ላይ እንደሚታየው ይነበባል"""
@@ -2599,7 +2611,8 @@ def boq_parse(ws):
         key = BOQ_COLS.get(" ".join(str(cell.value or "").lower().replace(".", " ").split()))
         if key:
             head[key] = i
-    missing = [n for n, k in BOQ_COLS.items() if k in BOQ_REQUIRED and k not in head]
+    missing = [n.replace("boq", "BOQ") for n, k in BOQ_COLS.items()
+               if k in BOQ_REQUIRED and k not in head and not n.isascii()]
     if missing:
         return [], ["የጎደሉ አምዶች: " + ", ".join(missing)], 0
     rows, errors, seen, skipped = [], [], {}, 0
@@ -2615,29 +2628,195 @@ def boq_parse(ws):
             continue
         empty = [k for k in ("project", "boq_no", "item_no", "description", "unit") if not r[k]]
         if empty:
-            errors.append(f"ረድፍ {n}: ባዶ አለ ({', '.join(empty)})")
+            errors.append(f"ረድፍ {n}: ባዶ አለ ({', '.join(BOQ_AM[k] for k in empty)})")
             continue
         try:
             r["qty"], r["rate"] = _boq_number(r["qty"]), _boq_number(r["rate"] or 0)
         except ValueError:
-            errors.append(f"ረድፍ {n}: Qty ወይም Unit Rate ቁጥር አይደለም")
+            errors.append(f"ረድፍ {n}: ብዛት ወይም የአንዱ ዋጋ ቁጥር አይደለም")
             continue
         r["project"] = " ".join(r["project"].split())
         r["std_code"] = r["std_code"].upper().replace("AWWCE", "WWC") or None
         key = (r["project"].lower(), r["boq_no"].lower(), r["item_no"].lower())
         if key in seen:
-            errors.append(f"ረድፍ {n}: ከረድፍ {seen[key]} ጋር ተደግሟል (Project + BOQ No + Item No)")
+            errors.append(f"ረድፍ {n}: ከረድፍ {seen[key]} ጋር ተደግሟል (ፕሮጀክት + BOQ ቁጥር + አይተም ቁጥር)")
             continue
         seen[key] = n
         rows.append(r)
     return rows, errors, skipped
 
 
-def boq_import(uid, ws):
+# ---------- ፎርሙ ያልተቀየረ BOQ (እያንዳንዱ ሺት አንድ BOQ፣ ከ SUMMERY ሺት ጋር) ----------
+BOQ_FOR_RE = re.compile(r"total\s*(sum\s*)?for", re.I)
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _bill_header(ws):
+    """(የርዕስ ረድፍ ቁጥር, የ Description አምድ) ወይም None"""
+    for n, row in enumerate(ws.iter_rows(max_row=10, max_col=12), 1):
+        t = [" ".join(str(c.value or "").lower().split()) for c in row]
+        for d in range(1, len(t) - 3):
+            if (t[d].startswith("desc") and t[d + 1].startswith("unit")
+                    and t[d + 2].startswith(("qty", "quantity")) and "unit" in t[d + 3]):
+                return n, d
+    return None
+
+
+def boq_is_bill(wb):
+    return any(_bill_header(ws) for ws in wb.worksheets
+               if ws.sheet_state == "visible" and "summ" not in ws.title.lower())
+
+
+def boq_project_name(file_name, caption=""):
+    """መግለጫ (caption) ካለ እሱ፣ ከሌለ የፋይሉ ስም"""
+    name = caption or ""
+    if not name.strip():
+        name = re.sub(r"\.xls[xm]$", "", file_name or "", flags=re.I)
+        name = re.sub(r"boq", " ", name, flags=re.I).replace("_", " ").replace("-", " ")
+    return " ".join(name.split())[:80]
+
+
+def _bill_summary(wb):
+    out = []
+    for ws in wb.worksheets:
+        head = _bill_header(ws)
+        if "summ" not in ws.title.lower() or not head:
+            continue
+        n, d = head
+        for row in ws.iter_rows(min_row=n + 1, max_col=d + 5):
+            name, qty, rate, total = (row[d].value, row[d + 2].value,
+                                      row[d + 3].value, row[d + 4].value)
+            if name and _is_num(qty) and _is_num(rate):
+                out.append({"no": _cell_text(row[d - 1]), "name": " ".join(str(name).split()),
+                            "qty": qty, "rate": rate,
+                            "total": total if _is_num(total) else qty * rate, "used": False})
+    return out
+
+
+def _bill_sheet(ws):
+    """የሺቱን ሥራዎች በብሎክ (በ Sub Total የተለዩ) ይመልሳል"""
+    n0, d = _bill_header(ws)
+    blocks, block, heads, segment, last = [], [], {}, [], []
+    for n, row in enumerate(ws.iter_rows(min_row=n0 + 1, max_col=d + 5), n0 + 1):
+        no, desc = _cell_text(row[d - 1]), " ".join(str(row[d].value or "").split())
+        unit = str(row[d + 1].value or "").strip()
+        qty, rate, amt = row[d + 2].value, row[d + 3].value, row[d + 4].value
+        depth = no.count(".") + 1 if no else 9
+        if unit and _is_num(qty):
+            if qty > 0:
+                context = [heads[k] for k in sorted(heads) if k < depth]
+                item = {"row": n, "item_no": no or f"R{n}", "unit": unit, "qty": float(qty),
+                        "rate": float(rate) if _is_num(rate) else 0.0, "factor": 1,
+                        "description": " › ".join(context + [desc or "-"])[:400],
+                        "amt": float(amt) if _is_num(amt) else 0.0}
+                block.append(item)
+                segment.append(item)
+        elif "total" in f"{no} {desc}".lower():
+            if BOQ_FOR_RE.search(f"{no} {desc}") and _is_num(amt):
+                seg = segment or last
+                base = sum(i["amt"] for i in seg)
+                if base:
+                    k = amt / base
+                    if k >= 0.9 and abs(k - round(k)) < 0.1:
+                        for i in seg:
+                            i["factor"] = round(k)
+                if segment:
+                    last, segment = segment, []
+            elif block:
+                blocks.append(block)
+                block = []
+        elif desc or no:
+            if not desc:
+                continue
+            level = depth if no else 8
+            heads = {k: v for k, v in heads.items() if k < level}
+            heads[level] = desc[:60]
+    if block:
+        blocks.append(block)
+    return blocks
+
+
+def _bill_match(items, summary):
+    """የሺቱን ድምር ከ SUMMERY ጋር ያመሳስላል፦ (የ summary ረድፍ, ማባዣ)"""
+    total = sum(i["amt"] * i["factor"] for i in items)
+    for key in ("rate", "total"):
+        for s in summary:
+            if not s["used"] and total and abs(s[key] - total) < 1:
+                s["used"] = True
+                return s, (s["qty"] if key == "rate" else 1)
+    return None, 1
+
+
+def boq_bill_parse(wb, project):
+    """(ረድፎች, ስህተቶች, የተዘለሉ, ማስታወሻዎች)"""
+    summary = _bill_summary(wb)
+    groups, notes, unmatched = [], [], []
+    for ws in wb.worksheets:
+        if "summ" in ws.title.lower() or not _bill_header(ws):
+            continue
+        if ws.sheet_state != "visible":
+            notes.append(f"የተደበቀ ሺት ተዘሏል: {ws.title}")
+            continue
+        blocks = _bill_sheet(ws)
+        items = [i for b in blocks for i in b]
+        if not items:
+            continue
+        match, mult = _bill_match(items, summary)
+        if match:
+            groups.append((ws.title, items, match, mult))
+            continue
+        # አንድ ሺት ውስጥ ብዙ BOQ ካለ (ለምሳሌ ኤሌክትሮ መካኒካል) በብሎክ ይለያል
+        found = [(b, *_bill_match(b, summary)) for b in blocks]
+        if len(blocks) > 1 and all(f[1] for f in found):
+            groups += [(ws.title, b, m, k) for b, m, k in found]
+        else:
+            groups.append((ws.title, items, None, 1))
+            unmatched.append(ws.title)
+    if unmatched and summary:
+        notes.append("ከ SUMMERY ድምር ጋር ያልተመሳሰሉ ሺቶች (ብዛታቸውን ያረጋግጡ): " + ", ".join(unmatched))
+
+    rows, used_no, zero_rate, no_amount = [], set(), 0, []
+    for title, items, match, mult in groups:
+        base = (match or {}).get("no") or str(len(used_no) + 1)
+        boq_no, k = base, 2
+        while boq_no in used_no:
+            boq_no, k = f"{base}-{k}", k + 1
+        used_no.add(boq_no)
+        name = match["name"] if match else title
+        if mult > 1 and any(i["factor"] > 1 for i in items):
+            notes.append(f"«{name}» ሺቱም SUMMERY ላይም ተባዝቷል (ድርብ እንዳይሆን ያረጋግጡ)")
+        seen = {}
+        for i in items:
+            no = i["item_no"]
+            seen[no] = seen.get(no, 0) + 1
+            if seen[no] > 1:
+                no = f"{no} ({seen[no]})"
+            if not i["rate"]:
+                zero_rate += 1
+            elif not i["amt"]:
+                no_amount.append(f"{title} ረድፍ {i['row']}")
+            rows.append({"project": project, "boq_no": boq_no, "boq_name": name[:120],
+                         "item_no": no, "description": i["description"], "unit": i["unit"],
+                         "qty": round(i["qty"] * i["factor"] * mult, 4), "rate": i["rate"],
+                         "std_code": None})
+    if zero_rate:
+        notes.append(f"ዋጋ (Unit Rate) የሌላቸው ሥራዎች: {zero_rate}")
+    if no_amount:
+        notes.append("በኤክሴሉ Total ባዶ ስለሆነ ውሉ ድምር ውስጥ ያልተቆጠሩ (ግን የገቡ): " + ", ".join(no_amount[:8]))
+    errors = [] if project else ["የፕሮጀክት ስም አልተገኘም፤ ፋይሉን ሲልኩ መግለጫ (caption) ላይ ይጻፉ"]
+    total = sum(r["qty"] * r["rate"] for r in rows)
+    notes.insert(0, f"ፕሮጀክት: {project} · BOQ {len(used_no)} · ድምር {total:,.2f} ብር (ያለ VAT)")
+    return rows, errors, 0, notes
+
+
+def boq_import(uid, ws, parsed=None):
     """ሁሉም ረድፎች ትክክል ከሆኑ ብቻ ያስገባል። የነበረውን ያድሳል፣ አይደግምም።"""
     if not is_admin(uid):
         raise BizError("BOQ ማስገባት የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
-    rows, errors, skipped = boq_parse(ws)
+    rows, errors, skipped, notes = parsed or (*boq_parse(ws), [])
     if not rows and not errors:
         errors = ["በ BOQ ሉህ ላይ ምንም መረጃ የለም"]
     if errors:
@@ -2697,6 +2876,8 @@ def boq_import(uid, ws):
         msg += f"\n⚠️ በስታንዳርዱ ያልተገኙ ኮዶች ({len(unknown)}): " + ", ".join(sorted(unknown)[:10])
     if mismatch:
         msg += f"\n⚠️ መለኪያቸው ከስታንዳርዱ የሚለይ ረድፎች: {mismatch}"
+    if notes:
+        msg += "\n\n📋 " + "\n• ".join(notes)
     return msg
 
 
@@ -2785,7 +2966,7 @@ def boq_add(uid, b):
         if qty > left:
             raise HRError(f"ቀሪው {left:g} {it['unit']} ብቻ ነው")
         cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, days, day, by_user)
-                       VALUES (%s,%s,%s,%s,%s,%s)""", (it["id"], kind, qty, days, _today(), uid))
+                       VALUES (%s,%s,%s,%s,%s,%s)""", (it["id"], kind, qty, days, _day(b.get("day")), uid))
     return {"ok": True}
 
 
@@ -2845,6 +3026,206 @@ HR_ACTIONS.update({
     "boq_projects": boq_projects, "boq_list": boq_list, "boq_add": boq_add,
     "boq_entries": boq_entries, "boq_entry_delete": boq_entry_delete,
     "boq_link": boq_link, "boq_pay": boq_pay, "boq_pay_delete": boq_pay_delete})
+
+# ============================== DCBA (ዕለታዊ ወጪ-ገቢ ትንተና) ==============================
+# ገቢ = የተሠራ መጠን (boq_entries) × Unit Rate፤ ወጪ = dcba_costs። ኤክሴሉን dcba.py ያዘጋጃል።
+HR_SCHEMA += """
+CREATE TABLE IF NOT EXISTS dcba_costs (
+    id          SERIAL PRIMARY KEY,
+    project_id  INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    item_id     INT REFERENCES boq_items(id) ON DELETE SET NULL,
+    category    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    qty         NUMERIC(16,3) NOT NULL,
+    price       NUMERIC(16,2) NOT NULL DEFAULT 0,
+    req_qty     NUMERIC(16,3),
+    day         DATE NOT NULL,
+    by_user     BIGINT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS dcba_costs_day ON dcba_costs (project_id, day);
+"""
+
+DCBA_ROLES = ("admin", "manager", "site_eng", "office_eng", "cashier")
+
+
+def ethiopian_date(g):
+    """የፈረንጅ ቀን → (ቀን, ወር, ዓ.ም)"""
+    j = g.toordinal() + 1721425 - 1723856
+    r = j % 1461
+    n = r % 365 + 365 * (r // 1460)
+    return n % 30 + 1, n // 30 + 1, 4 * (j // 1461) + r // 365 - r // 1460
+
+
+def _day(v):
+    """YYYY-MM-DD፤ ባዶ ከሆነ ዛሬ። የወደፊት ቀን አይፈቀድም።"""
+    if not v:
+        return _today()
+    try:
+        d = date.fromisoformat(str(v))
+    except ValueError:
+        raise HRError("ልክ ያልሆነ ቀን")
+    if d > _today() or d.year < 2015:
+        raise HRError("ቀኑ የወደፊት ወይም በጣም የቆየ ሊሆን አይችልም")
+    return d
+
+
+def dcba_meta(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, DCBA_ROLES)
+    money = role in PAY_ROLES
+    names = {cat: [x[0] for x in dcba.DEFAULTS[cat]] for cat in dcba.CATS}
+    prices = {cat: {x[0]: x[2] for x in dcba.DEFAULTS[cat]} for cat in dcba.CATS}
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT category, name, price FROM dcba_costs WHERE project_id=%s ORDER BY id", (pid,))
+        for r in cur.fetchall():
+            if r["name"] not in names.get(r["category"], []):
+                names.setdefault(r["category"], []).append(r["name"])
+            prices.setdefault(r["category"], {})[r["name"]] = float(r["price"])
+    return {"cats": dcba.CATS, "names": names, "prices": prices if money else {},
+            "money": money, "today": _today().isoformat()}
+
+
+def dcba_add(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, DCBA_ROLES)
+    cat = str(b.get("category") or "")
+    if cat not in dcba.CATS:
+        raise HRError("ዓይነቱን ይምረጡ")
+    money = role in PAY_ROLES
+    if cat in dcba.INDIRECT_MONEY and not money:
+        raise HRError("ይህን ወጪ ለመመዝገብ ፈቃድ የለዎትም")
+    name = " ".join(str(b.get("name") or "").split())[:60]
+    if not name:
+        raise HRError("ስሙን ይጻፉ")
+    try:
+        qty = round(_boq_number(b.get("qty") or (1 if cat in dcba.INDIRECT_MONEY else "")), 3)
+        price = (round(_boq_number(b["price"]), 2)
+                 if money and b.get("price") not in (None, "") else None)
+        req = (round(_boq_number(b["req_qty"]), 3)
+               if cat == "Pipe & Fitting" and b.get("req_qty") not in (None, "") else None)
+    except ValueError:
+        raise HRError("ልክ ያልሆነ ቁጥር")
+    if qty <= 0:
+        raise HRError("መጠኑ ከዜሮ መብለጥ አለበት")
+    item_id = None
+    if b.get("item_id"):
+        it, _ = _boq_item(uid, b["item_id"], DCBA_ROLES)
+        if it["project_id"] != pid:
+            raise HRError("ሥራው የዚህ ፕሮጀክት አይደለም")
+        item_id = it["id"]
+    with db() as c:
+        cur = c.cursor()
+        if price is None:                       # የመጨረሻው ዋጋ፣ ከሌለ ነባሪው
+            cur.execute("""SELECT price FROM dcba_costs WHERE project_id=%s AND category=%s
+                           AND name=%s ORDER BY id DESC LIMIT 1""", (pid, cat, name))
+            last = cur.fetchone()
+            default = {x[0]: x[2] for x in dcba.DEFAULTS[cat]}.get(name)
+            price = float(last["price"]) if last else float(default or 0)
+        if cat in dcba.INDIRECT_MONEY and not price:
+            raise HRError("ብሩን ይጻፉ")
+        cur.execute("""INSERT INTO dcba_costs (project_id, item_id, category, name, qty, price,
+                           req_qty, day, by_user) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (pid, item_id, cat, name, qty, price, req, _day(b.get("day")), uid))
+    return {"ok": True, "no_price": not price}
+
+
+def dcba_list(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, DCBA_ROLES)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT d.id, d.category, d.name, d.qty, d.price, i.item_no, i.boq_no
+                       FROM dcba_costs d LEFT JOIN boq_items i ON i.id=d.item_id
+                       WHERE d.project_id=%s AND d.day=%s ORDER BY d.id DESC""",
+                    (pid, _day(b.get("day"))))
+        rows = [_clean(r) for r in cur.fetchall()]
+    if role not in PAY_ROLES:
+        for r in rows:
+            r.pop("price")
+    return {"rows": rows, "can_delete": role in EDIT_ROLES}
+
+
+def dcba_delete(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("DELETE FROM dcba_costs WHERE id=%s AND project_id=%s",
+                           (_int(b.get("id")), pid))
+    return {"ok": True}
+
+
+def dcba_export(uid, b):
+    """(የፋይል ስም, ይዘት, ዋጋ የሌላቸው ስሞች)"""
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, PAY_ROLES)
+    day = _day(b.get("day"))
+    try:
+        overhead = _boq_number(b.get("overhead") or 0) / 100
+    except ValueError:
+        raise HRError("Overhead % ልክ አይደለም")
+    if overhead > 1:
+        raise HRError("Overhead % ከ100 አይበልጥም")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM hr_projects WHERE id=%s", (pid,))
+        project = cur.fetchone()["name"]
+        cur.execute("SELECT COALESCE(SUM(qty*rate),0) AS a FROM boq_items WHERE project_id=%s", (pid,))
+        contract = float(cur.fetchone()["a"])
+        cur.execute("""SELECT e.item_id, e.kind, e.qty, e.day FROM boq_entries e
+                       JOIN boq_items i ON i.id=e.item_id
+                       WHERE i.project_id=%s AND e.day<=%s ORDER BY e.day, e.id""", (pid, day))
+        entries = cur.fetchall()
+        cur.execute("""SELECT item_id, category, name, qty, price, req_qty, day FROM dcba_costs
+                       WHERE project_id=%s AND day<=%s ORDER BY day, id""", (pid, day))
+        costs = cur.fetchall()
+        used = sorted({r["item_id"] for r in list(entries) + list(costs) if r["item_id"]})
+        items = []
+        if used:
+            cur.execute("""SELECT i.id, i.boq_no, i.item_no, i.description, i.unit, i.qty, i.rate,
+                               i.std_code, s.unit AS std_unit
+                           FROM boq_items i LEFT JOIN std_items s ON s.code=i.std_code
+                           WHERE i.id = ANY(%s) ORDER BY i.id""", (used,))
+            items = cur.fetchall()
+    if not entries and not costs:
+        raise HRError("እስከዚህ ቀን ምንም የተመዘገበ ሥራ ወይም ወጪ የለም")
+    codes, units, out_items = {}, {}, []
+    for it in items:
+        code = f"B{it['boq_no']}/{it['item_no']}"
+        codes[it["id"]] = code
+        norms = {}
+        if it["std_code"] and it["std_unit"] and _norm_unit(it["std_unit"]) == _norm_unit(it["unit"]):
+            for r in std_requirement(it["std_code"], 1)[1]:
+                m = dcba.map_resource(r["category"], r["name"], r["unit"])
+                if m:
+                    cat, name, unit, factor = m
+                    norms[(cat, name)] = norms.get((cat, name), 0) + float(r["need"]) * factor
+                    units[(cat, name)] = unit
+        out_items.append({"item_no": code, "description": it["description"], "unit": it["unit"],
+                          "qty": float(it["qty"]), "rate": float(it["rate"]), "norms": norms})
+    work = {}
+    for e in entries:
+        w = work.setdefault((e["day"], e["item_id"]), [0, 0])
+        w[0 if e["kind"] == "plan" else 1] += float(e["qty"])
+    data = {
+        "project": project, "site": str(b.get("site") or "").strip()[:60], "overhead": overhead,
+        "date": ethiopian_date(day), "contract": contract, "items": out_items, "units": units,
+        "work": [(*ethiopian_date(d), codes[i], p, q) for (d, i), (p, q) in sorted(work.items())],
+        "cost": [(*ethiopian_date(r["day"]), codes.get(r["item_id"]), r["category"], r["name"],
+                  float(r["qty"]), float(r["price"]),
+                  float(r["req_qty"]) if r["req_qty"] is not None else None) for r in costs],
+    }
+    rates = dcba.merged_rates(data)
+    no_price = [x[0] for cat in ("ሌበር", "ማቴሪያል", "ማሽነሪ") for x in rates[cat]
+                if x[2] is None and any((cat, x[0]) in i["norms"] for i in out_items)]
+    d_, m_, y_ = data["date"]
+    safe_name = re.sub(r'[\\/:*?"<>|]+', " ", project).strip() or "project"
+    return f"DCBA {safe_name} {d_}-{m_}-{y_}.xlsx", dcba.build(data), no_price
+
+
+HR_ACTIONS.update({"dcba_meta": dcba_meta, "dcba_add": dcba_add,
+                   "dcba_list": dcba_list, "dcba_delete": dcba_delete})
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
@@ -3050,7 +3431,16 @@ async def api_hr(request):
         body = await request.json()
     except Exception:
         body = {}
-    return web.json_response(jsonable(hr_dispatch(uid, request.match_info["action"], body)))
+    action = request.match_info["action"]
+    if action == "dcba_export":
+        fname, content, no_price = dcba_export(uid, body or {})
+        caption = "📊 DCBA — ኤክሴሉን በኮምፒውተር ወይም በ Excel አፕ ይክፈቱ"
+        if no_price:
+            caption += "\n⚠️ ዋጋ የሌላቸው (ዋጋዎች ሺት ላይ ይሙሉ): " + ", ".join(no_price[:8])
+        await request.app["bot"].send_document(uid, document=io.BytesIO(content),
+                                               filename=fname, caption=caption[:1000])
+        return web.json_response({"ok": True})
+    return web.json_response(jsonable(hr_dispatch(uid, action, body)))
 
 def need_std(request):
     if not std_allowed(auth(request)):

@@ -3345,6 +3345,60 @@ HR_ACTIONS.update({"dcba_meta": dcba_meta, "dcba_add": dcba_add,
                    "dcba_list": dcba_list, "dcba_delete": dcba_delete,
                    "dcba_req": dcba_req, "dcba_work": dcba_work, "dcba_summary": dcba_summary})
 
+# ===== UPDATE-MULTI: ብዙ ስራዎችን በአንድ ጊዜ መመዝገብ (ሁሉም ወይም ምንም) =====
+def dcba_work_many(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    works = b.get("works") or []
+    if not 1 <= len(works) <= 30:
+        raise HRError("ከ1 እስከ 30 ስራዎች ይምረጡ")
+    prepared, seen = [], set()
+    for w in works:
+        it, role = _boq_item(uid, w.get("item_id"), ATT_ROLES)
+        if it["project_id"] != pid or it["id"] in seen:
+            raise HRError("የስራ ምርጫው ልክ አይደለም")
+        seen.add(it["id"])
+        res, used = _std_resources(it), []
+        try:
+            qty = round(_boq_number(w.get("qty")), 3)
+            for r in w.get("used") or []:
+                key = (str(r.get("category")), str(r.get("name")))
+                if key not in res:
+                    raise HRError(f"{it['item_no']}: ያልታወቀ ግብአት፤ እንደገና አስሉ")
+                amount = round(_boq_number(r["qty"]), 3) if r.get("qty") not in (None, "") else 0
+                price = (round(_boq_number(r["price"]), 2)
+                         if role in PAY_ROLES and r.get("price") not in (None, "") else None)
+                if amount > 0:
+                    used.append((key, amount, price))
+        except ValueError:
+            raise HRError(f"{it['item_no']}: ልክ ያልሆነ ቁጥር")
+        if qty <= 0:
+            raise HRError(f"{it['item_no']}: መጠኑ ከዜሮ መብለጥ አለበት")
+        prepared.append((it, qty, _day(w.get("day") or b.get("day")), used))
+    with db() as c:
+        cur = c.cursor()
+        for it, qty, day, used in sorted(prepared, key=lambda x: x[0]["id"]):
+            cur.execute("SELECT qty FROM boq_items WHERE id=%s FOR UPDATE", (it["id"],))
+            total = float(cur.fetchone()["qty"])
+            cur.execute("""SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries
+                           WHERE item_id=%s AND kind='done'""", (it["id"],))
+            left = round(total - float(cur.fetchone()["q"]), 3)
+            if qty > left:
+                raise HRError(f"{it['item_no']}: ቀሪው {left:g} {it['unit']} ብቻ ነው")
+            cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
+                           VALUES (%s,'done',%s,%s,%s) RETURNING id""", (it["id"], qty, day, uid))
+            entry = cur.fetchone()["id"]
+            for (cat, name), amount, price in used:
+                if price is None:
+                    price = _price(cur, pid, cat, name)
+                cur.execute("""INSERT INTO dcba_costs (project_id, item_id, category, name, qty,
+                                   price, day, by_user, entry_id)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                            (pid, it["id"], cat, name, amount, price, day, uid, entry))
+    return {"ok": True, "saved": len(prepared)}
+
+
+HR_ACTIONS["dcba_work_many"] = dcba_work_many
+
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
     """የቴሌግራም WebApp initData ፊርማ ማረጋገጥ። ትክክል ከሆነ user dict ይመልሳል።"""

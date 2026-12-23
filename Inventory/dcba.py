@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """DCBA (Daily Cost Benefit Analysis) ኤክሴል ማዘጋጃ። ይህ ፋይል ከ bot.py ጎን ይቀመጣል።"""
 import io
+import logging
 import re
+import zipfile
+from xml.sax.saxutils import escape
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -127,6 +130,260 @@ def page(ws, title_rows=None, tall=0):
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = tall
     if title_rows: ws.print_title_rows = title_rows
+
+
+# ---------------- የቀመር ውጤቶችን ፋይሉ ውስጥ ማስቀመጥ
+# openpyxl ቀመርን ብቻ ይጽፋል፤ ቴሌግራም/ስልክ/Protected View ቀመር ስለማያሰሉ ሽቶቹ ባዶ ይታያሉ።
+# ስለዚህ build() የሚጠቀምባቸውን ተግባራት እዚህ አስልተን ውጤታቸውን ከቀመሩ ጎን እናስቀምጣለን።
+TOKEN = re.compile(r"""\s*(?:
+    (?P<str>"(?:[^"]|"")*")
+  | (?P<ref>(?:(?:'[^']+'|[^\W\d][\w]*)!)?\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)
+  | (?P<func>[A-Z]+)\(
+  | (?P<num>\d+(?:\.\d+)?)
+  | (?P<op><>|<=|>=|[-+*/&=<>(),])
+)""", re.X)
+PREC = {"=": 1, "<>": 1, "<": 1, ">": 1, "<=": 1, ">=": 1, "&": 2, "+": 3, "-": 3, "*": 4, "/": 4}
+
+
+class XErr(Exception):
+    pass
+
+
+def _parse(formula):
+    toks, pos = [], 0
+    while pos < len(formula):
+        m = TOKEN.match(formula, pos)
+        if not m:
+            raise ValueError("unknown formula: " + formula)
+        toks.append((m.lastgroup, m.group(m.lastgroup)))
+        pos = m.end()
+    i = 0
+
+    def expr(level=1):
+        nonlocal i
+        left = atom()
+        while i < len(toks) and toks[i][0] == "op" and PREC.get(toks[i][1], 0) >= level:
+            op = toks[i][1]; i += 1
+            left = ("op", op, left, expr(PREC[op] + 1))
+        return left
+
+    def atom():
+        nonlocal i
+        kind, val = toks[i]; i += 1
+        if kind == "num":
+            return ("val", float(val))
+        if kind == "str":
+            return ("val", val[1:-1].replace('""', '"'))
+        if kind == "ref":
+            return ("ref", val)
+        if kind == "func":
+            args = []
+            while toks[i][1] != ")":
+                args.append(expr())
+                if toks[i][1] == ",":
+                    i += 1
+            i += 1
+            return ("fn", val, args)
+        if val == "(":
+            e = expr(); i += 1
+            return e
+        if val == "-":
+            return ("op", "-", ("val", 0.0), atom())
+        raise ValueError("unknown formula: " + formula)
+
+    return expr()
+
+
+def _num(v):
+    if v is None:
+        return 0.0
+    if isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            raise XErr("#VALUE!")
+    return float(v)
+
+
+def _text(v):
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def _compare(op, a, b):
+    if a is None:
+        a = "" if isinstance(b, str) else 0.0
+    if b is None:
+        b = "" if isinstance(a, str) else 0.0
+    ka = (1, a.lower()) if isinstance(a, str) else (0, float(a))
+    kb = (1, b.lower()) if isinstance(b, str) else (0, float(b))
+    return {"=": ka == kb, "<>": ka != kb, "<": ka < kb, ">": ka > kb, "<=": ka <= kb, ">=": ka >= kb}[op]
+
+
+def _matches(v, crit):
+    op = "="
+    if isinstance(crit, str):
+        m = re.match(r"(<=|>=|<>|<|>|=)(.*)$", crit, re.S)
+        if m:
+            op, crit = m.groups()
+            try:
+                crit = float(crit)
+            except ValueError:
+                pass
+    if isinstance(crit, str):
+        return isinstance(v, str) and _compare(op, v, crit)
+    if isinstance(v, (int, float)):
+        return _compare(op, v, 0.0 if crit is None else crit)
+    return False
+
+
+def formula_values(wb):
+    """{(ሽት, ሕዋስ): ውጤት} ለእያንዳንዱ ቀመር"""
+    from openpyxl.utils.cell import range_boundaries
+    sheets = {ws.title: {x.coordinate: x.value for row in ws.iter_rows() for x in row if x.value is not None}
+              for ws in wb.worksheets}
+    done, parsed, ranges, found = {}, {}, {}, {}
+
+    def cell(sheet, ref):
+        key = (sheet, ref)
+        if key in done:
+            return done[key]
+        v = sheets[sheet].get(ref)
+        if isinstance(v, str) and v.startswith("="):
+            try:
+                if v not in parsed:
+                    parsed[v] = _parse(v[1:])
+                v = run(parsed[v], sheet)
+                if v is None:
+                    v = 0.0
+            except XErr as e:
+                v = e
+        elif isinstance(v, int):
+            v = float(v)
+        done[key] = v
+        return v
+
+    def split(ref, sheet):
+        if "!" in ref:
+            sheet, ref = ref.rsplit("!", 1)
+            sheet = sheet.strip("'")
+        return sheet, ref.replace("$", "")
+
+    def area(node, sheet):
+        sheet, ref = split(node[1], sheet)
+        key = (sheet, ref)
+        if key not in ranges:
+            c1, r1, c2, r2 = range_boundaries(ref)
+            ranges[key] = [cell(sheet, f"{L(k)}{r}") for r in range(r1, r2 + 1) for k in range(c1, c2 + 1)]
+        return key, ranges[key]
+
+    def scalar(v):
+        if isinstance(v, XErr):
+            raise v
+        return v
+
+    def run(node, sheet):
+        kind = node[0]
+        if kind == "val":
+            return node[1]
+        if kind == "ref":
+            s, r = split(node[1], sheet)
+            return scalar(cell(s, r))
+        if kind == "op":
+            op, a, b = node[1], run(node[2], sheet), run(node[3], sheet)
+            if op == "&":
+                return _text(a) + _text(b)
+            if op in ("+", "-", "*", "/"):
+                a, b = _num(a), _num(b)
+                if op == "/" and b == 0:
+                    raise XErr("#DIV/0!")
+                return a + b if op == "+" else a - b if op == "-" else a * b if op == "*" else a / b
+            return _compare(op, a, b)
+        name, args = node[1], node[2]
+        if name == "IF":
+            return run(args[1], sheet) if run(args[0], sheet) else (run(args[2], sheet) if len(args) > 2 else False)
+        if name == "IFERROR":
+            try:
+                return run(args[0], sheet)
+            except XErr:
+                return run(args[1], sheet)
+        if name == "SUM":
+            total = 0.0
+            for a in args:
+                vals = area(a, sheet)[1] if a[0] == "ref" else [run(a, sheet)]
+                total += sum(scalar(v) for v in vals if isinstance(v, (float, XErr)))
+            return total
+        if name in ("MIN", "MAX"):
+            vals = []
+            for a in args:
+                vals += [scalar(v) for v in area(a, sheet)[1] if isinstance(v, (float, XErr))] if a[0] == "ref" else [_num(run(a, sheet))]
+            return (min if name == "MIN" else max)(vals) if vals else 0.0
+        if name == "SUMIFS":
+            skey, values = area(args[0], sheet)
+            hits = None
+            for k in range(1, len(args), 2):
+                rkey, rng_vals = area(args[k], sheet)
+                crit = run(args[k + 1], sheet)
+                key = (rkey, type(crit).__name__, crit)
+                if key not in found:
+                    found[key] = {n for n, v in enumerate(rng_vals) if _matches(v, crit)}
+                hits = found[key] if hits is None else hits & found[key]
+                if not hits:
+                    return 0.0
+            return sum(values[n] for n in hits if isinstance(values[n], float))
+        if name == "MATCH":
+            what = run(args[0], sheet)
+            for n, v in enumerate(area(args[1], sheet)[1]):
+                if v is not None and _compare("=", v, what):
+                    return float(n + 1)
+            raise XErr("#N/A")
+        if name == "INDEX":
+            return scalar(area(args[0], sheet)[1][int(_num(run(args[1], sheet))) - 1])
+        if name == "N":
+            v = run(args[0], sheet)
+            return float(v) if isinstance(v, (float, bool)) else 0.0
+        if name == "ISNUMBER":
+            try:
+                return isinstance(run(args[0], sheet), float)
+            except XErr:
+                return False
+        if name == "OR":
+            return any([run(a, sheet) for a in args])
+        raise ValueError("unknown function: " + name)
+
+    return {(title, ref): cell(title, ref) for title, cells in sheets.items()
+            for ref, v in cells.items() if isinstance(v, str) and v.startswith("=")}
+
+
+def with_values(wb, content):
+    """በ openpyxl በተጻፈው ፋይል ውስጥ የቀመሮቹን ውጤት ያስገባል"""
+    values = formula_values(wb)
+    pat = re.compile(r'<c r="([A-Z]+\d+)"([^>]*)><f>(.*?)</f><v\s*(?:/>|>\s*</v>)</c>', re.S)
+    titles = {f"xl/worksheets/sheet{i}.xml": ws.title for i, ws in enumerate(wb.worksheets, 1)}
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(content)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            title = titles.get(item.filename)
+            if title:
+                def put(m):
+                    ref, attrs, f = m.groups()
+                    v = values[(title, ref)]
+                    if isinstance(v, XErr):
+                        t, text = ' t="e"', str(v)
+                    elif isinstance(v, bool):
+                        t, text = ' t="b"', "1" if v else "0"
+                    elif isinstance(v, str):
+                        t, text = ' t="str"', escape(v)
+                    else:
+                        t, text = "", repr(v)
+                    return f'<c r="{ref}"{attrs}{t}><f>{f}</f><v>{text}</v></c>'
+                data = pat.sub(put, data.decode("utf-8")).encode("utf-8")
+            dst.writestr(item, data)
+    return out.getvalue()
 
 
 def build(d):
@@ -499,4 +756,9 @@ def build(d):
     c(s,32,1,"እስከ ዛሬ የተሠራ %",bold=True,size=10); c(s,32,2,"=IF(B31=0,0,H8/B31)",fmt=P,size=10)
     width(s,{"A":28,"B":15,"C":15,"D":15,"E":15,"F":15,"G":15,"H":17,"J":3}); page(s,None,1)
     wb.calculation.fullCalcOnLoad = True
-    buf = io.BytesIO(); wb.save(buf); return buf.getvalue()
+    buf = io.BytesIO(); wb.save(buf)
+    try:
+        return with_values(wb, buf.getvalue())
+    except Exception:
+        logging.exception("DCBA: የቀመር ውጤት ማስላት አልተቻለም")
+        return buf.getvalue()

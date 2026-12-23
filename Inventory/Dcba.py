@@ -1,0 +1,490 @@
+# -*- coding: utf-8 -*-
+"""DCBA (Daily Cost Benefit Analysis) ኤክሴል ማዘጋጃ። ይህ ፋይል ከ bot.py ጎን ይቀመጣል።"""
+import io
+import re
+
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter as L
+from openpyxl.worksheet.datavalidation import DataValidation
+
+CATS = ["ሌበር","ማቴሪያል","ማሽነሪ","Pipe & Fitting","ሠራተኛ","ስቴሽነሪ","ነዳጅ","አስተዳደራዊ","ልዩ ልዩ"]
+INDIRECT_MONEY = ("አስተዳደራዊ", "ልዩ ልዩ")
+LAB = [("Carpenter",1200),("Mason",1200),("Barbender",1200),("Daily Labour",400),("Guard",1200),("Gang Leader",1200),("Water Curing",125),("Timekeeper",550),("Mincibet",550),("Fuel Boy",100)]
+MAT = [("Cement (qtl)",1460),("Sand (m3)",600),("Gravel (m3)",1610),("Stone (m3)",0),("Water Stopper (m)",3413.4),("Selected Material (m3)",70),("Timber (pcs)",478),("ሌላ 1",None),("ሌላ 2",None)]
+MAC = [("Dozer",12800),("Crane Truck",18566.98),("Loader",4148.88),("Compressor Pump",2500),("Dump Truck",8960.01),("Mosa Welding Machine",337),("AC Welding Machine",111),("HDPE Welding Machine",600),("Welding Generator",152),("Light Vehicle",4148.88)]
+PIPE = [("Fuel Filter","pcs",3913),("Inner Tube 7.5*16","pcs",3000),("Boots","pcs",4000),("Bushing","pcs",4000),("Benzin","Liter",300)]
+STAFF = [("Project Manager",714),("Site Engineer",0),("Office Engineer",714),("Construction Foreman",714),("Store Person",533),("Mobile Cashier",533),("Plumber 1",613),("Driver/Operator",533)]
+STAT = [("Note Book","No",65),("Paper","desta",869),("Bic Pen","pen",1086),("Kaki Envelope","Pcs",13),("Printer Toner 59A","No",4173),("Ring","No",286),("Stamp Ink","No",38),("ካርቦን","ቁጥር",690)]
+FUEL = [("Fuel","lt",177),("Benzil 1","lt",250),("Benzil 2","lt",150),("Grease","kg",800)]
+
+DEFAULTS = {
+    "ሌበር": [(a, "ሰው-ቀን", b) for a, b in LAB], "ማቴሪያል": [(a, "", b) for a, b in MAT if b is not None],
+    "ማሽነሪ": [(a, "", b) for a, b in MAC], "Pipe & Fitting": PIPE, "ሠራተኛ": [(a, "No", b) for a, b in STAFF],
+    "ስቴሽነሪ": STAT, "ነዳጅ": FUEL, "አስተዳደራዊ": [], "ልዩ ልዩ": [],
+}
+
+# የስታንዳርድ ግብአት ስም → DCBA ዓምድ
+LABOR_KEYS = (("carpent|አናጢ", "Carpenter"), ("mason|ግንበኛ", "Mason"), ("bar ?bend|ብረት", "Barbender"),
+              ("daily|labou?rer|የቀን", "Daily Labour"), ("guard|ጥበቃ", "Guard"), ("gang|leader", "Gang Leader"),
+              ("curing", "Water Curing"), ("time ?keep", "Timekeeper"))
+MATERIAL_KEYS = (("cement|ሲሚንቶ", "Cement (qtl)"), ("^sand|river sand|አሸዋ", "Sand (m3)"),
+                 ("gravel|aggregate|ጠጠር", "Gravel (m3)"), ("^stone|ድንጋይ", "Stone (m3)"))
+
+
+def map_resource(category, name, unit):
+    """(ምድብ, ስም, መለኪያ, ማባዣ) ወይም None (ነዳጅ እና ሌላ ምድብ)"""
+    cat = {"labor": "ሌበር", "material": "ማቴሪያል", "machine": "ማሽነሪ"}.get(category)
+    if not cat:
+        return None
+    low = " ".join(str(name).lower().split())
+    u = re.sub(r"[\s.^]", "", str(unit or "").lower()).replace("³", "3")
+    if cat == "ሌበር":
+        for pat, col in LABOR_KEYS:
+            if re.search(pat, low):
+                return cat, col, "ሰው-ቀን", 1
+    if cat == "ማቴሪያል":
+        for pat, col in MATERIAL_KEYS:
+            if re.search(pat, low):
+                if col.startswith("Cement"):
+                    if u in ("qt", "qtl", "quintal", "ኩንታል"):
+                        return cat, col, "qtl", 1
+                    if u in ("kg", "ኪግ"):
+                        return cat, col, "qtl", 0.01
+                elif u == "m3":
+                    return cat, col, "m3", 1
+                break
+    for col, _, _ in DEFAULTS[cat]:
+        if col.lower() == low:
+            return cat, col, unit, 1
+    return cat, str(name)[:60], unit or "", 1
+
+
+def merged_rates(d):
+    """ነባሪ ዋጋዎች + በመዝገብና በስታንዳርድ የመጡ ስሞች። በመዝገብ የገባ የመጨረሻ ዋጋ ይቀድማል።"""
+    out = {cat: [list(x) for x in DEFAULTS[cat]] for cat in DEFAULTS}
+    index = {(cat, x[0]): x for cat in out for x in out[cat]}
+    def add(cat, name, unit):
+        if (cat, name) not in index:
+            index[(cat, name)] = [name, unit, None]
+            out.setdefault(cat, []).append(index[(cat, name)])
+        return index[(cat, name)]
+    for it in d["items"]:
+        for (cat, name) in it["norms"]:
+            add(cat, name, (d.get("units") or {}).get((cat, name), ""))
+    for row in d["cost"]:
+        cat, name, price = row[4], row[5], row[7]
+        entry = add(cat, name, "")
+        if price:
+            entry[2] = price
+    return out
+
+
+def safe(v):
+    """ተጠቃሚ የጻፈው ጽሑፍ እንደ ቀመር እንዳይሠራ"""
+    if isinstance(v, str) and v.startswith(("=", "+", "-", "@")):
+        return " " + v
+    return v
+
+
+def pad(lst, n, blank):
+    return lst + [blank] * (n - len(lst))
+
+
+thin = Side(style="thin", color="808080"); BOX = Border(left=thin, right=thin, top=thin, bottom=thin)
+def st(x, bold=False, bg=None, fmt=None, color="000000", al=None, wrap=False, box=True, size=9):
+    x.font = Font(name="Arial", bold=bold, color=color, size=size)
+    if bg: x.fill = PatternFill("solid", fgColor=bg)
+    if fmt: x.number_format = fmt
+    if box: x.border = BOX
+    x.alignment = Alignment(horizontal=al, vertical="center", wrap_text=wrap)
+def c(ws, r, col, v=None, **k):
+    x = ws.cell(r, col, v); st(x, **k); return x
+def head(ws, r1, c1, v, r2=None, c2=None):
+    r2, c2 = r2 or r1, c2 or c1
+    for r in range(r1, r2+1):
+        for k in range(c1, c2+1): st(ws.cell(r, k), True, "D9E1F2", al="center", wrap=True)
+    ws.cell(r1, c1).value = v
+    if (r1, c1) != (r2, c2): ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
+INP = dict(bg="FFF2CC", color="0000FF")
+M = '#,##0.00;(#,##0.00);"-"'; Q = '#,##0.##;-#,##0.##;"-"'; P = '0.0%;-0.0%;"-"'
+def width(ws, d):
+    for k, v in d.items(): ws.column_dimensions[k].width = v
+def page(ws, title_rows=None, tall=0):
+    ws.page_setup.orientation = "landscape"; ws.page_setup.paperSize = 9
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = tall
+    if title_rows: ws.print_title_rows = title_rows
+
+
+def build(d):
+    """d: project, site, overhead, date(ቀን,ወር,ዓ.ም), contract, items, work, cost, units"""
+    ITEMS = d["items"]
+    NI = len(ITEMS) + 5; I0 = 8; I1 = I0 + NI - 1; TR = I1 + 1
+    wb = Workbook()
+    names = ["ሰመሪ ኦፍ ሰመሪ","ዴይሊ ሰመሪ","ዊክሊ ሰመሪ","DCBA","Measurement","Labor","Material","Machinery","Pipe & Fitting",
+             "Project Staff","Stationery","Fuel & Lubricant","መዝገብ ሥራ","መዝገብ ወጪ","ኖርም","BOQ","ዋጋዎች"]
+    S = {n: wb.create_sheet(n) for n in names}; wb.remove(wb["Sheet"])
+    sos, daily, week, dcba, meas, lab, mat, mac, pipe, staff, stat, fuel, lw, lc, norm, boq, price = S.values()
+    SOS = "'ሰመሪ ኦፍ ሰመሪ'"
+    D_KEY = f"{SOS}!$J$4"                       # የሪፖርት ቀን ቁልፍ
+    def title(ws, sub, datecol):
+        c(ws,1,1,"Amhara Water Works Construction Enterprise", bold=True, box=False, size=12)
+        c(ws,2,1,"Daily Cost Benefit Analysis Format — "+sub, bold=True, box=False, size=11)
+        c(ws,3,1,f'="Project Name: "&{SOS}!$B$3', bold=True, box=False)
+        c(ws,4,1,f'="Specific Site: "&{SOS}!$B$4', bold=True, box=False)
+        c(ws,4,datecol,f'="Date: "&{SOS}!$F$4&" / "&{SOS}!$G$4&" / "&{SOS}!$H$4', bold=True, box=False)
+
+    # ---------------- ዋጋዎች
+    LAB = [("Carpenter",1200),("Mason",1200),("Barbender",1200),("Daily Labour",400),("Guard",1200),("Gang Leader",1200),("Water Curing",125),("Timekeeper",550),("Mincibet",550),("Fuel Boy",100)]
+    MAT = [("Cement (qtl)",1460),("Sand (m3)",600),("Gravel (m3)",1610),("Stone (m3)",0),("Water Stopper (m)",3413.4),("Selected Material (m3)",70),("Timber (pcs)",478),("ሌላ 1",None),("ሌላ 2",None)]
+    MAC = [("Dozer",12800),("Crane Truck",18566.98),("Loader",4148.88),("Compressor Pump",2500),("Dump Truck",8960.01),("Mosa Welding Machine",337),("AC Welding Machine",111),("HDPE Welding Machine",600),("Welding Generator",152),("Light Vehicle",4148.88)]
+    PIPE = [("Fuel Filter","pcs",3913),("Inner Tube 7.5*16","pcs",3000),("Boots","pcs",4000),("Bushing","pcs",4000),("Benzin","Liter",300)]
+    STAFF = [("Project Manager",714),("Site Engineer",0),("Office Engineer",714),("Construction Foreman",714),("Store Person",533),("Mobile Cashier",533),("Plumber 1",613),("Driver/Operator",533)]
+    STAT = [("Note Book","No",65),("Paper","desta",869),("Bic Pen","pen",1086),("Kaki Envelope","Pcs",13),("Printer Toner 59A","No",4173),("Ring","No",286),("Stamp Ink","No",38),("ካርቦን","ቁጥር",690)]
+    FUEL = [("Fuel","lt",177),("Benzil 1","lt",250),("Benzil 2","lt",150),("Grease","kg",800)]
+    def pad(lst, n, blank): return lst + [blank]*(n-len(lst))
+    cat_rates = merged_rates(d)
+    def block(cat, minimum):
+        lst = [tuple(x) for x in cat_rates[cat]]
+        return pad(lst, max(minimum, len(lst)), (None, None, None))
+    GROUPS = [("ሌበር",block("ሌበር",0)), ("ማቴሪያል",block("ማቴሪያል",0)), ("ማሽነሪ",block("ማሽነሪ",0)),
+              ("Pipe & Fitting",block("Pipe & Fitting",25)), ("ሠራተኛ",block("ሠራተኛ",20)),
+              ("ስቴሽነሪ",block("ስቴሽነሪ",20)), ("ነዳጅ",block("ነዳጅ",10))]
+    for k,h in enumerate(["ዓይነት","ስም","መለኪያ","የአንዱ ዋጋ","ቁልፍ","Qty (ሠራተኛ)"],1): head(price,1,k,h)
+    r = 2; PR = {}
+    for cat, items in GROUPS:
+        PR[cat] = []
+        for name, unit, val in items:
+            c(price,r,1,cat); c(price,r,2,safe(name),**INP); c(price,r,3,safe(unit),**INP); c(price,r,4,val,fmt=M,**INP)
+            c(price,r,5,f'=IF(B{r}="","",A{r}&"|"&B{r})', color="808080")
+            if cat == "ሠራተኛ": c(price,r,6,1 if name else None,**INP)
+            PR[cat].append(r); r += 1
+    PEND = r-1
+    width(price, {"A":16,"B":28,"C":10,"D":14,"E":34,"F":14}); price.freeze_panes="A2"
+
+    # ---------------- BOQ
+    for k,h in enumerate(["Item No.","Work Description","Unit","Qty","Unit Rate","Amount","Weightage"],1): head(boq,7,k,h)
+    c(boq,1,1,"የ BOQ ሥራዎች (እስከ ሪፖርቱ ቀን ምዝገባ ያላቸው)", bold=True, box=False, size=11)
+    for i in range(NI):
+        r = I0+i; it = ITEMS[i] if i < len(ITEMS) else None
+        it = it and {**it, "item_no": safe(it["item_no"]), "description": safe(it["description"]), "unit": safe(it["unit"])}
+        c(boq,r,1,it and it["item_no"],**INP); c(boq,r,2,it and it["description"],**INP); c(boq,r,3,it and it["unit"],**INP)
+        c(boq,r,4,it and it["qty"],fmt=Q,**INP); c(boq,r,5,it and it["rate"],fmt=M,**INP)
+        c(boq,r,6,f"=D{r}*E{r}",fmt=M); c(boq,r,7,f"=IF($F${TR+1}=0,0,F{r}/$F${TR+1})",fmt=P)
+    c(boq,TR+1,2,"የውል ጠቅላላ ዋጋ (ሁሉም BOQ)",bold=True); c(boq,TR+1,6,d["contract"],bold=True,fmt=M)
+    width(boq, {"A":9,"B":70,"C":7,"D":11,"E":12,"F":15,"G":11}); boq.freeze_panes="C8"
+    ITEMREF = f"BOQ!$A${I0}:$A${I1}"
+    def itemcols(ws, r, i):
+        br = I0+i
+        for k,col in enumerate("ABC",1): c(ws,r,k,f'=IF(BOQ!{col}{br}="","",BOQ!{col}{br})', wrap=False)
+
+    # ---------------- መዝገቦች
+    NW, NC = len(d["work"]) + 200, len(d["cost"]) + 300
+    def keyf(r): return f'=IF(OR(A{r}="",B{r}="",C{r}=""),"",C{r}*10000+B{r}*100+A{r})'
+    for k,h in enumerate(["ቀን","ወር","ዓ.ም","Item No.","Plan መጠን","የተሠራ መጠን","ቁልፍ","Unit Rate","Plan ብር","የተሠራ ብር","ማስታወሻ"],1): head(lw,1,k,h)
+    for r in range(2,NW+2):
+        for k in (1,2,3,4,5,6,11): c(lw,r,k,None,**INP)
+        lw.cell(r,4).number_format="@"
+        c(lw,r,7,keyf(r),color="808080")
+        c(lw,r,8,f'=IF(D{r}="","",IFERROR(INDEX(BOQ!$E${I0}:$E${I1},MATCH(D{r},{ITEMREF},0)),"ኮድ የለም"))',fmt=M)
+        c(lw,r,9,f'=IF(ISNUMBER(H{r}),N(E{r})*H{r},0)',fmt=M); c(lw,r,10,f'=IF(ISNUMBER(H{r}),N(F{r})*H{r},0)',fmt=M)
+    width(lw, {"A":6,"B":6,"C":7,"D":11,"E":12,"F":13,"G":11,"H":12,"I":14,"J":14,"K":30}); lw.freeze_panes="A2"
+    for k,h in enumerate(["ቀን","ወር","ዓ.ም","Item No. (ካለ)","ዓይነት","ስም","Used መጠን","ዋጋ (በእጅ፤ አማራጭ)","Req (Pipe ብቻ)","ቁልፍ","ዋጋ","Used ብር","Req ብር (Pipe)"],1): head(lc,1,k,h)
+    for r in range(2,NC+2):
+        for k in range(1,10): c(lc,r,k,None,**INP)
+        lc.cell(r,4).number_format="@"
+        c(lc,r,10,keyf(r),color="808080")
+        c(lc,r,11,f'=IF(E{r}="","",IF(H{r}<>"",H{r},IFERROR(INDEX(ዋጋዎች!$D$2:$D${PEND},MATCH(E{r}&"|"&F{r},ዋጋዎች!$E$2:$E${PEND},0)),0)))',fmt=M)
+        c(lc,r,12,f'=IF(J{r}="",0,N(G{r})*N(K{r}))',fmt=M); c(lc,r,13,f'=IF(J{r}="",0,N(I{r})*N(K{r}))',fmt=M)
+    dv = DataValidation(type="list", formula1='"'+",".join(CATS)+'"', allow_blank=True); lc.add_data_validation(dv); dv.add(f"E2:E{NC+1}")
+    width(lc, {"A":6,"B":6,"C":7,"D":13,"E":15,"F":26,"G":11,"H":17,"I":13,"J":11,"K":12,"L":14,"M":14}); lc.freeze_panes="A2"
+    def rng(ws, col, n): return f"'{ws.title}'!${col}$2:${col}${n+1}"
+    WK, WI, WP, WE, WPB, WEB = [rng(lw,x,NW) for x in "GDEFIJ"]
+    CK, CI, CC, CN, CQ, CRQ, CA, CRA = [rng(lc,x,NC) for x in "JDEFGILM"]
+    def upto(k): return f'{k},"<="&{D_KEY}'
+    def on(k): return f'{k},{D_KEY}'
+
+    # ---------------- ኖርም
+    RES, c0 = [], 4
+    for cat in ("ሌበር","ማቴሪያል","ማሽነሪ"):
+        lst = [x[0] for x in cat_rates[cat]]; RES.append((cat, lst, c0)); c0 += len(lst)
+    c(norm,1,1,"ኖርም፦ ለ 1 መለኪያ ሥራ የሚያስፈልግ (Req = የተሠራ መጠን × ኖርም)። ከስታንዳርድ ጋር የተገናኙት ራሳቸው ተሞልተዋል።", bold=True, color="C00000", box=False, size=11)
+    for k,h in enumerate(["Item No.","Work Description","Unit"],1): head(norm,5,k,h,7,k)
+    for cat, lst, c0 in RES:
+        head(norm,5,c0,cat,5,c0+len(lst)-1)
+        for j,n in enumerate(lst):
+            head(norm,6,c0+j,f"=ዋጋዎች!B{PR[cat][j]}",7,c0+j); width(norm,{L(c0+j):11})
+    for i in range(NI):
+        r=I0+i; itemcols(norm,r,i)
+        for cat,lst,c0 in RES:
+            for j in range(len(lst)): c(norm,r,c0+j,None,fmt='0.###',**INP)
+    for i,it in enumerate(ITEMS):
+        for (cat,name),v in it["norms"].items():
+            for cc,lst,c0 in RES:
+                if cc==cat and name in lst: norm.cell(I0+i, c0+lst.index(name)).value = v
+    width(norm,{"A":9,"B":45,"C":6}); norm.freeze_panes="D8"
+
+    for r,row in enumerate(d["work"],2):
+        day,mon,yr,item,plan,done = row
+        for k,v in zip((1,2,3,4,5,6),(day,mon,yr,safe(item),plan or None,done or None)): lw.cell(r,k).value=v
+    for r,row in enumerate(d["cost"],2):
+        day,mon,yr,item,cat,name,qty,pr_,req = row
+        for k,v in zip(range(1,10),(day,mon,yr,safe(item),cat,safe(name),qty,pr_,req)): lc.cell(r,k).value=v
+
+    # ---------------- Measurement
+    title(meas,"Physical Work Progress (Measurement Certificate)",16)
+    H=[("Item No.",1),("Work Description",2),("Unit",3),("Qty",4),("Weightage",5)]
+    for h,k in H: head(meas,5,k,h,7,k)
+    head(meas,5,6,"Plan & Progress in Quantity",5,13); head(meas,5,14,"Unit Rate",7,14); head(meas,5,15,"Plan & Progress in Birr",5,18)
+    for k,h in ((6,"Plan"),(8,"Plan %"),(10,"Achievement"),(12,"Achievement %")): head(meas,6,k,h,6,k+1)
+    head(meas,6,15,"Plan",6,16); head(meas,6,17,"Achievement",6,18)
+    for k in (6,8,10,12,15,17): head(meas,7,k,"This Day"); head(meas,7,k+1,"Until this Day")
+    for i in range(NI):
+        r=I0+i; br=I0+i; itemcols(meas,r,i)
+        blank=f'$A{r}=""'
+        def f(k,expr,fmt): c(meas,r,k,f'=IF({blank},0,{expr})',fmt=fmt)
+        f(4,f"BOQ!D{br}",Q); f(5,f"BOQ!G{br}",P)
+        f(6,f"SUMIFS({WP},{WI},$A{r},{on(WK)})",Q); f(7,f"SUMIFS({WP},{WI},$A{r},{upto(WK)})",Q)
+        f(10,f"SUMIFS({WE},{WI},$A{r},{on(WK)})",Q); f(11,f"SUMIFS({WE},{WI},$A{r},{upto(WK)})",Q)
+        for k,sc in ((8,"F"),(9,"G"),(12,"J"),(13,"K")): f(k,f"IF(D{r}=0,0,{sc}{r}/D{r})",P)
+        f(14,f"BOQ!E{br}",M)
+        for k,sc in ((15,"F"),(16,"G"),(17,"J"),(18,"K")): f(k,f"{sc}{r}*N{r}",M)
+    c(meas,TR+1,2,"TOTAL FOR THE PROJECT",bold=True)
+    for k in (15,16,17,18): c(meas,TR+1,k,f"=SUM({L(k)}{I0}:{L(k)}{I1})",bold=True,fmt=M)
+    width(meas,{"A":8,"B":45,"C":6,"D":10,"E":9,"N":11,"O":12,"P":13,"Q":12,"R":13})
+    for k in range(6,14): width(meas,{L(k):9})
+    meas.freeze_panes="D8"; page(meas,"5:7")
+
+    # ---------------- Labor / Material / Machinery
+    RS = {}
+    for ws,(cat,lst,nc0),label in ((lab,RES[0],"Labor utilization (Labor sheet)"),(mat,RES[1],"Material utilization"),(mac,RES[2],"Machinery utilization (Machinery sheet)")):
+        n=len(lst); first_c=5; cost_c=first_c+2*n; end=cost_c+4
+        title(ws,label,cost_c)
+        for k,h in enumerate(["Item No.","Work Description","Unit","Quantity Executed"],1): head(ws,5,k,h,7,k)
+        head(ws,5,first_c,f"{cat} Utilization (This Day)",5,cost_c-1)
+        head(ws,5,cost_c,f"{cat} Cost",5,cost_c+3); head(ws,5,end,"Remark",7,end)
+        head(ws,6,cost_c,"This day",6,cost_c+1); head(ws,6,cost_c+2,"Until This day",6,cost_c+3)
+        for k,h in enumerate(["Req.","Used","Req.","Used"]): head(ws,7,cost_c+k,h); width(ws,{L(cost_c+k):13})
+        c(ws,8,4,"Rate",bold=True,al="right")
+        for k in (1,2,3): c(ws,8,k,None)
+        for j in range(n):
+            pc=first_c+2*j; head(ws,6,pc,f"=ዋጋዎች!B{PR[cat][j]}",6,pc+1); head(ws,7,pc,"Req."); head(ws,7,pc+1,"Used")
+            c(ws,8,pc,f"=N(ዋጋዎች!D{PR[cat][j]})",bold=True,fmt=M,al="center"); c(ws,8,pc+1,None); ws.merge_cells(start_row=8,start_column=pc,end_row=8,end_column=pc+1)
+            width(ws,{L(pc):8,L(pc+1):8})
+        top=I0+1; last=top+NI-1; unas=last+1; tot=unas+1
+        for i in range(NI):
+            r=top+i; br=I0+i; itemcols(ws,r,i)
+            c(ws,r,4,f"=Measurement!J{br}",fmt=Q)
+            rq=[]; uq=[]
+            for j in range(n):
+                pc=first_c+2*j; nl=L(nc0+j)
+                c(ws,r,pc,f"=$D{r}*N(ኖርም!{nl}{br})",fmt=Q)
+                c(ws,r,pc+1,f'=IF($A{r}="",0,SUMIFS({CQ},{CI},$A{r},{CC},"{cat}",{CN},ዋጋዎች!$B${PR[cat][j]},{on(CK)}))',fmt=Q)
+            rate_sum="+".join(f"N(ኖርም!{L(nc0+j)}{br})*{L(first_c+2*j)}$8" for j in range(n))
+            c(ws,r,cost_c,"="+"+".join(f"{L(first_c+2*j)}{r}*{L(first_c+2*j)}$8" for j in range(n)),fmt=M)
+            c(ws,r,cost_c+1,f'=IF($A{r}="",0,SUMIFS({CA},{CI},$A{r},{CC},"{cat}",{on(CK)}))',fmt=M)
+            c(ws,r,cost_c+2,f"=Measurement!K{br}*({rate_sum})",fmt=M)
+            c(ws,r,cost_c+3,f'=IF($A{r}="",0,SUMIFS({CA},{CI},$A{r},{CC},"{cat}",{upto(CK)}))',fmt=M)
+            c(ws,r,end,None,**INP)
+        c(ws,unas,2,"በአይተም ያልተመደበ",color="C00000")
+        c(ws,unas,cost_c+1,f'=SUMIFS({CA},{CC},"{cat}",{on(CK)})-SUM({L(cost_c+1)}{top}:{L(cost_c+1)}{last})',fmt=M)
+        c(ws,unas,cost_c+3,f'=SUMIFS({CA},{CC},"{cat}",{upto(CK)})-SUM({L(cost_c+3)}{top}:{L(cost_c+3)}{last})',fmt=M)
+        c(ws,tot,2,"TOTAL FOR THE PROJECT",bold=True)
+        for k in range(cost_c,cost_c+4): c(ws,tot,k,f"=SUM({L(k)}{top}:{L(k)}{unas})",bold=True,fmt=M)
+        width(ws,{"A":8,"B":40,"C":6,"D":11,L(end):16}); ws.freeze_panes="E9"; page(ws,"5:8")
+        RS[cat]=(ws.title,cost_c,top,tot)
+
+    # ---------------- Pipe & Fitting
+    title(pipe,"Pipe and Fitting Cost utilization sheet",10)
+    for k,h in enumerate(["No.","Description","Unit","Unit Price"],1): head(pipe,5,k,h,7,k)
+    head(pipe,5,5,"Pipe and Fitting Qty",5,8); head(pipe,5,9,"Pipe and Fitting Cost",5,12)
+    for k in (5,7,9,11): head(pipe,6,k,"This day" if k in (5,9) else "Until This day",6,k+1); head(pipe,7,k,"Req."); head(pipe,7,k+1,"Used")
+    for i,pr in enumerate(PR["Pipe & Fitting"]):
+        r=8+i; c(pipe,r,1,i+1)
+        for k,col in ((2,"B"),(3,"C")): c(pipe,r,k,f'=IF(ዋጋዎች!{col}{pr}="","",ዋጋዎች!{col}{pr})')
+        c(pipe,r,4,f"=N(ዋጋዎች!D{pr})",fmt=M)
+        for k,src_,cond,fmt in ((5,CRQ,on(CK),Q),(6,CQ,on(CK),Q),(7,CRQ,upto(CK),Q),(8,CQ,upto(CK),Q),(9,CRA,on(CK),M),(10,CA,on(CK),M),(11,CRA,upto(CK),M),(12,CA,upto(CK),M)):
+            c(pipe,r,k,f'=IF($B{r}="",0,SUMIFS({src_},{CC},"Pipe & Fitting",{CN},$B{r},{cond}))',fmt=fmt)
+    pt=8+len(PR["Pipe & Fitting"]); c(pipe,pt,2,"TOTAL FOR THE PROJECT",bold=True)
+    for k in range(9,13): c(pipe,pt,k,f"=SUM({L(k)}8:{L(k)}{pt-1})",bold=True,fmt=M)
+    width(pipe,{"A":6,"B":30,"C":8,"D":12}); [width(pipe,{L(k):11}) for k in range(5,13)]; pipe.freeze_panes="E8"; page(pipe,"5:7")
+
+    # ---------------- Staff / Stationery / Fuel
+    def simple(ws,cat,label,heads,kind):
+        title(ws,label,7)
+        for k,h in enumerate(heads,1): head(ws,6,k,h,7,k)
+        for i,pr in enumerate(PR[cat]):
+            r=8+i; c(ws,r,1,i+1); c(ws,r,2,f'=IF(ዋጋዎች!B{pr}="","",ዋጋዎች!B{pr})'); c(ws,r,3,f'=IF(ዋጋዎች!C{pr}="","",ዋጋዎች!C{pr})')
+            sq=lambda src_,cond: f'IF($B{r}="",0,SUMIFS({src_},{CC},"{cat}",{CN},$B{r},{cond}))'
+            if kind=="staff":
+                c(ws,r,4,f"=N(ዋጋዎች!F{pr})",fmt=Q); c(ws,r,5,"="+sq(CQ,on(CK)),fmt=Q); c(ws,r,6,f"=N(ዋጋዎች!D{pr})",fmt=M)
+                c(ws,r,7,"="+sq(CA,on(CK)),fmt=M); c(ws,r,8,"="+sq(CA,upto(CK)),fmt=M)
+            else:
+                c(ws,r,4,f"=N(ዋጋዎች!D{pr})",fmt=M); c(ws,r,5,"="+sq(CQ,on(CK)),fmt=Q); c(ws,r,6,"="+sq(CQ,upto(CK)),fmt=Q)
+                c(ws,r,7,"="+sq(CA,on(CK)),fmt=M); c(ws,r,8,"="+sq(CA,upto(CK)),fmt=M)
+            c(ws,r,9,None,**INP)
+        t=8+len(PR[cat]); c(ws,t,2,"Grand Total",bold=True)
+        for k in (7,8): c(ws,t,k,f"=SUM({L(k)}8:{L(k)}{t-1})",bold=True,fmt=M)
+        width(ws,{"A":6,"B":28,"C":8,"D":12,"E":14,"F":14,"G":14,"H":15,"I":16}); ws.freeze_panes="C8"; page(ws,"6:7")
+        return t
+    stf=simple(staff,"ሠራተኛ","Project Staff",["S.No.","Title","Unit","Qty","Working Day (This day)","Daily Perdiem","Total cost This day","Until This day","Remark"],"staff")
+    stt=simple(stat,"ስቴሽነሪ","Stationery and Other cost",["S.No.","Title","Unit","Unit Price","Qty This day","Qty Until This day","Price This day","Price Until This day","Remark"],"q")
+    fut=simple(fuel,"ነዳጅ","Project Fuel & Lubricant utilization",["Sr.No","Lub.","Unit","Unit cost","Qty This day","Qty Until This day","Cost This day","Until This day","Remark"],"q")
+
+    # ---------------- DCBA (ዋና ሰመሪ)
+    title(dcba,"Summary",24)
+    for k,h in ((1,"Item No."),(2,"Work Description")): head(dcba,5,k,h,7,k)
+    head(dcba,5,3,"Plan & Progress in Birr",5,6); head(dcba,6,3,"Plan (Birr)",6,4); head(dcba,6,5,"Executed (Birr)",6,6)
+    COSTS=["Material Cost","Labour Cost","Machinery Cost used","Fuel and Lubricant Cost","Pipe and Fitting Cost Used","Staff cost used","Project Administrative Cost","Miscellaneous Cost Used","Stationery Cost","Overhead"]
+    head(dcba,5,7,"Costs in Birr",5,6+2*len(COSTS))
+    for j,n in enumerate(COSTS): head(dcba,6,7+2*j,n,6,8+2*j)
+    pf=7+2*len(COSTS)
+    head(dcba,5,pf,"Profit / Loss in Birr",5,pf+5); head(dcba,6,pf,"Planned Profit",6,pf+1); head(dcba,6,pf+2,"Expected",6,pf+3); head(dcba,6,pf+4,"Actual",6,pf+5)
+    head(dcba,5,pf+6,"Remark",7,pf+6)
+    for k in range(3,pf+6): head(dcba,7,k,"This day" if (k-3)%2==0 else "Until this day")
+    top=I0; last=I1; unas=TR; tot=TR+1
+    OH=f"{SOS}!$B$5"
+    def cost_ref(j,r,i,period):   # period 0=this day, 1=until
+        name=COSTS[j]
+        if name in ("Material Cost","Labour Cost","Machinery Cost used"):
+            cat={"Material Cost":"ማቴሪያል","Labour Cost":"ሌበር","Machinery Cost used":"ማሽነሪ"}[name]
+            sh,cc,rt,tt=RS[cat]; return f"'{sh}'!{L(cc+1+2*period)}{rt+i}" if i is not None else f"'{sh}'!{L(cc+1+2*period)}{rt+NI}"
+        return None
+    def total_of(j,period):
+        name=COSTS[j]
+        cond = on(CK) if period==0 else upto(CK)
+        if name=="Pipe and Fitting Cost Used": return f"'Pipe & Fitting'!{'J' if period==0 else 'L'}{pt}"
+        if name=="Staff cost used": return f"'Project Staff'!{'GH'[period]}{stf}"
+        if name=="Stationery Cost": return f"Stationery!{'GH'[period]}{stt}"
+        if name=="Fuel and Lubricant Cost": return f"'Fuel & Lubricant'!{'GH'[period]}{fut}"
+        if name=="Project Administrative Cost": return f'SUMIFS({CA},{CC},"አስተዳደራዊ",{cond})'
+        if name=="Miscellaneous Cost Used": return f'SUMIFS({CA},{CC},"ልዩ ልዩ",{cond})'
+        if name=="Overhead": return f"N({OH})*Measurement!{'QR'[period]}{tot}"
+        cat={"Material Cost":"ማቴሪያል","Labour Cost":"ሌበር","Machinery Cost used":"ማሽነሪ"}[name]
+        sh,cc,rt,tt=RS[cat]; return f"'{sh}'!{L(cc+1+2*period)}{tt}"
+    DIRECT=3
+    for i in range(NI+1):
+        r=I0+i; isun=(i==NI)
+        if isun:
+            c(dcba,r,1,None); c(dcba,r,2,"ያልተከፋፈለ (ሥራ ባልተመዘገበ ጊዜ)",color="C00000")
+        else:
+            itemcols(dcba,r,i); dcba.cell(r,3).value=None
+        for p in (0,1):
+            if not isun:
+                c(dcba,r,3+p,f"=Measurement!{'OP'[p]}{I0+i}",fmt=M); c(dcba,r,5+p,f"=Measurement!{'QR'[p]}{I0+i}",fmt=M)
+            else: c(dcba,r,3+p,None); c(dcba,r,5+p,None)
+        for j in range(len(COSTS)):
+            for p in (0,1):
+                k=7+2*j+p; ex=f"{L(5+p)}"
+                if j<DIRECT:
+                    f="="+cost_ref(j,r,None if isun else i,p)
+                elif isun:
+                    f=f"=IF({ex}${tot}=0,{total_of(j,p)},0)"
+                else:   # በተሠራው ዋጋ ድርሻ ይከፋፈላል
+                    f=f"=IF({ex}${tot}=0,0,{total_of(j,p)}*{ex}{r}/{ex}${tot})"
+                c(dcba,r,k,f,fmt=M)
+        for p in (0,1):
+            cost_sum="+".join(f"{L(7+2*j+p)}{r}" for j in range(len(COSTS)))
+            indirect="+".join(f"{L(7+2*j+p)}{r}" for j in range(DIRECT,len(COSTS)))
+            if isun:
+                c(dcba,r,pf+p,None); req="0"
+            else:
+                req="+".join(f"'{RS[x][0]}'!{L(RS[x][1]+2*p)}{RS[x][2]+i}" for x in ("ሌበር","ማቴሪያል","ማሽነሪ"))
+                # Planned = Plan ብር − (Plan መጠን × ኖርም ወጪ)
+                unit="+".join(f"SUMPRODUCT(ኖርም!{L(c0)}{I0+i}:{L(c0+len(lst)-1)}{I0+i}*N(+0))" for _,lst,c0 in [])
+                perunit="+".join(f"N(ኖርም!{L(c0+m)}{I0+i})*'{RS[cat][0]}'!{L(5+2*m)}$8" for cat,lst,c0 in RES for m in range(len(lst)))
+                c(dcba,r,pf+p,f"={L(3+p)}{r}-Measurement!{'FG'[p]}{I0+i}*({perunit})",fmt=M)
+            c(dcba,r,pf+2+p,f"={L(5+p)}{r}-({req})-({indirect})",fmt=M)
+            c(dcba,r,pf+4+p,f"={L(5+p)}{r}-({cost_sum})",fmt=M)
+        c(dcba,r,pf+6,None,**INP)
+    c(dcba,tot,1,None); c(dcba,tot,2,"TOTAL FOR THE PROJECT",bold=True,bg="E2EFDA")
+    for k in range(3,pf+6): c(dcba,tot,k,f"=SUM({L(k)}{I0}:{L(k)}{TR})",bold=True,fmt=M,bg="E2EFDA")
+    width(dcba,{"A":8,"B":40}); [width(dcba,{L(k):11}) for k in range(3,pf+6)]; width(dcba,{L(pf+6):16})
+    dcba.freeze_panes="C8"; page(dcba,"5:7")
+
+    # ---------------- ዴይሊ እና ሰመሪ ኦፍ ሰመሪ
+    LINES=[("ገቢ (የተሠራ ሥራ)",None),("ማቴሪያል","ማቴሪያል"),("ሌበር","ሌበር"),("ማሽነሪ","ማሽነሪ"),("ነዳጅ እና ቅባት","ነዳጅ"),("Pipe & Fitting","Pipe & Fitting"),
+           ("ሠራተኛ (ፔርዲየም)","ሠራተኛ"),("አስተዳደራዊ","አስተዳደራዊ"),("ልዩ ልዩ","ልዩ ልዩ"),("ስቴሽነሪ","ስቴሽነሪ"),("Overhead",0)]
+    def amount(cat,lo,hi):
+        if cat is None: return f'SUMIFS({WEB},{WK},">="&{lo},{WK},"<="&{hi})'
+        if cat==0: return f"N({OH})*"+amount(None,lo,hi)
+        return f'SUMIFS({CA},{CC},"{cat}",{CK},">="&{lo},{CK},"<="&{hi})'
+    MB=f"({SOS}!$H$4*10000+{SOS}!$G$4*100)"
+    ALL = [a for a,_ in LINES] + ["ጠቅላላ ወጪ","ትርፍ / ኪሳራ"]
+    def pair(ws, r, k, lo, hi, show):
+        """ሁለት ዓምድ፦ This (lo..hi) እና Until this (መጀመሪያ..hi)"""
+        for j,(_,cat) in enumerate(LINES):
+            for p,low in enumerate((lo,"0")):
+                c(ws,r,k+2*j+p,f"=IF({show}>{D_KEY},0,{amount(cat,low,hi)})",fmt=M)
+        n=len(LINES)
+        for p in (0,1):
+            cost="+".join(f"{L(k+2*j+p)}{r}" for j in range(1,n))
+            c(ws,r,k+2*n+p,"="+cost,fmt=M,bold=True)
+            c(ws,r,k+2*n+2+p,f"={L(k+p)}{r}-{L(k+2*n+p)}{r}",fmt=M,bold=True)
+    title(daily,"ዴይሊ ሰመሪ (This day / Until this day)",12)
+    head(daily,6,1,"ቀን",7,1)
+    for j,n in enumerate(ALL):
+        head(daily,6,2+2*j,n,6,3+2*j); head(daily,7,2+2*j,"This day"); head(daily,7,3+2*j,"Until this day")
+    for day in range(1,31):
+        r=7+day; c(daily,r,1,day,al="center")
+        pair(daily,r,2,f"({MB}+$A{r})",f"({MB}+$A{r})",f"({MB}+$A{r})")
+    last_col = 1+2*len(ALL)
+    c(daily,38,1,"ድምር",bold=True,bg="E2EFDA")
+    for k in range(2,last_col+1):
+        if k%2==0: f=f"=SUM({L(k)}8:{L(k)}37)"
+        else: f=f"=INDEX({L(k)}8:{L(k)}37,{SOS}!$F$4)"
+        c(daily,38,k,f,bold=True,fmt=M,bg="E2EFDA")
+    width(daily,{"A":6}); [width(daily,{L(k):13}) for k in range(2,last_col+1)]; daily.freeze_panes="B8"; page(daily,"6:7")
+
+    WEEKS=((1,7),(8,14),(15,21),(22,30))
+    title(week,"ዊክሊ ሰመሪ (This week / Until this week)",8)
+    head(week,6,1,"ዝርዝር (ብር)",7,1)
+    for i,(a,b) in enumerate(WEEKS):
+        head(week,6,2+2*i,f"ሳምንት {i+1} ({a}–{b})",6,3+2*i); head(week,7,2+2*i,"This week"); head(week,7,3+2*i,"Until this week")
+    for n,name in enumerate(ALL):
+        r=8+n; bold = n==0 or n>=len(LINES)
+        c(week,r,1,name,bold=bold,size=10)
+        for i,(a,b) in enumerate(WEEKS):
+            for p in (0,1):
+                k=2+2*i+p; col=L(k)
+                if n < len(LINES):
+                    low = f"({MB}+{a})" if p==0 else "0"
+                    f=f"=IF(({MB}+{a})>{D_KEY},0,{amount(LINES[n][1],low,f'MIN({MB}+{b},{D_KEY})')})"
+                elif n == len(LINES): f=f"=SUM({col}9:{col}{7+len(LINES)})"
+                else: f=f"={col}8-{col}{7+len(LINES)+1}"
+                c(week,r,k,f,fmt=M,bold=bold,size=10)
+    width(week,{"A":26}); [width(week,{L(k):15}) for k in range(2,10)]; week.freeze_panes="B8"; page(week,None,1)
+
+    s=sos
+    c(s,1,1,"ሰመሪ ኦፍ ሰመሪ — Daily Cost Benefit Analysis",bold=True,box=False,size=14,color="1F4E78")
+    c(s,3,1,"Project Name",bold=True); c(s,3,2,safe(d["project"]),**INP)
+    c(s,4,1,"Specific Site",bold=True); c(s,4,2,safe(d["site"]),**INP)
+    c(s,5,1,"Overhead % (ከገቢ)",bold=True); c(s,5,2,d["overhead"],fmt="0.0%",**INP)
+    c(s,3,5,"የሪፖርት ቀን →",bold=True,al="right",box=False)
+    for k,h,v in ((6,"ቀን",d["date"][0]),(7,"ወር",d["date"][1]),(8,"ዓ.ም",d["date"][2])): head(s,3,k,h); c(s,4,k,v,al="center",bold=True,size=12,**INP)
+    c(s,4,10,"=H4*10000+G4*100+F4",color="FFFFFF",box=False)
+    heads=["ዝርዝር (ብር)","ሳምንት 1 (1–7)","ሳምንት 2 (8–14)","ሳምንት 3 (15–21)","ሳምንት 4 (22–30)","የወሩ ድምር","ዛሬ (This day)","እስከ ዛሬ (Until this day)"]
+    for k,h in enumerate(heads,1): head(s,7,k,h)
+    s.row_dimensions[7].height=30
+    def row(r,label,cells,bg=None,bold=False,fmt=M):
+        c(s,r,1,label,bg=bg,bold=bold,size=10)
+        for k,v in enumerate(cells,2): c(s,r,k,v,bg=bg,bold=bold,fmt=fmt,size=10)
+        s.row_dimensions[r].height=18
+    rows=[8]+list(range(10,20))
+    c(s,9,1,"ወጪዎች",bold=True,box=False,size=10)
+    for r,(label,cat) in zip(rows,LINES):
+        f=["="+amount(cat,f"({MB}+{a})",f"({MB}+{b})") for a,b in ((1,7),(8,14),(15,21),(22,30))]
+        f+=[f"=SUM(B{r}:E{r})","="+amount(cat,"$J$4","$J$4"),"="+amount(cat,"0","$J$4")]
+        row(r,label,f,"E2EFDA" if cat is None else None,cat is None)
+    C="BCDEFGH"
+    row(20,"ጠቅላላ ወጪ",[f"=SUM({x}10:{x}19)" for x in C],"D9E1F2",True)
+    row(21,"ትርፍ / ኪሳራ",[f"={x}8-{x}20" for x in C],"E2EFDA",True)
+    row(22,"ትርፍ ከገቢ %",[f"=IF({x}8=0,0,{x}21/{x}8)" for x in C],fmt=P)
+    row(23,"ውጤት",[f'=IF({x}21>0,"ትርፍ",IF({x}21<0,"ኪሳራ","-"))' for x in C],bold=True)
+    for r,t in ((25,"ያዘጋጀው: ______________________"),(27,"ያረጋገጠው: ______________________"),(29,"ያጸደቀው: ______________________")): c(s,r,1,t,box=False,size=10)
+    c(s,31,1,"የውል ጠቅላላ ዋጋ",bold=True,size=10); c(s,31,2,f"=BOQ!F{TR+1}",fmt=M,size=10)
+    c(s,32,1,"እስከ ዛሬ የተሠራ %",bold=True,size=10); c(s,32,2,"=IF(B31=0,0,H8/B31)",fmt=P,size=10)
+    width(s,{"A":28,"B":15,"C":15,"D":15,"E":15,"F":15,"G":15,"H":17,"J":3}); page(s,None,1)
+    wb.calculation.fullCalcOnLoad = True
+    buf = io.BytesIO(); wb.save(buf); return buf.getvalue()

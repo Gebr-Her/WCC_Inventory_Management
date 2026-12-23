@@ -1432,7 +1432,7 @@ document.head.insertAdjacentHTML("beforeend", `<style>
 dcbaReq = async () => {};                       // የድሮው ነጠላ ምርጫ አያስፈልግም
 const _dcbaOpen = dcbaOpen;
 dcbaOpen = async () => {
-  if (bq.selPid !== bq.pid) { bq.sel = new Map(); bq.selPid = bq.pid; }
+  if (bq.selPid !== bq.pid) { bq.sel = new Map(); bq.selBoq = new Set(); bq.selPid = bq.pid; }
   if (bq.work_item) bq.sel.set(+bq.work_item, bq.work_qty || "");
   await _dcbaOpen();
   const old = $("dw_item");
@@ -1440,19 +1440,50 @@ dcbaOpen = async () => {
   const box = old.closest(".f");
   box.nextElementSibling.remove(); $("dw_out").remove();
   box.outerHTML = `<div id="dw_item">
+    <div class="hrsec">1. BOQ ይምረጡ</div>
+    <div class="dw-list" id="dw_boqs">${bqGroups().map(([no, rows], i) =>
+      `<label><input type="checkbox" value="${i}"><span><b>BOQ ${esc(no)}</b>${rows[0].boq_name ? " — " + esc(rows[0].boq_name) : ""}
+       <span class="mini">(${rows.length} ስራ)</span></span></label>`).join("")}</div>
+    <div class="hrsec">2. ስራዎችን ይምረጡ</div><div class="note" id="dw_hint">መጀመሪያ ከላይ BOQ ይምረጡ።</div>
     <input id="dw_find" placeholder="🔎 ስራ ፈልግ (አይተም ቁጥር ወይም ስም)" autocomplete="off">
-    <div class="dw-list">${bqGroups().map(([no, rows]) => `<div class="dw-grp">BOQ ${esc(no)}</div>` + rows.map(r =>
+    <div class="dw-list" id="dw_items">${bqGroups().map(([no, rows]) => `<div class="dw-sec"><div class="dw-grp">BOQ ${esc(no)}</div>` + rows.map(r =>
       `<label data-h="${esc(norm(r.item_no + " " + r.description))}"><input type="checkbox" value="${r.id}">
        <span>${r.std_unit && !r.unit_mismatch ? "🔗 " : ""}<b>${esc(r.item_no)}</b> · ${esc(r.description.slice(-90))}
-       <span class="mini">(ቀሪ ${fmt(r.qty - r.done)} ${esc(r.unit)})</span></span></label>`).join("")).join("")}</div>
+       <span class="mini">(ቀሪ ${fmt(r.qty - r.done)} ${esc(r.unit)})</span></span></label>`).join("") + "</div>").join("")}</div>
     <div class="hrsec" id="dw_count"></div><div id="dw_cards"></div><div id="dw_total"></div>
     <button class="btn ok" style="width:100%" id="dw_save">✅ የተመረጡትን ሁሉ መዝግብ</button></div>`;
   $("dw_find").oninput = () => {
     const t = norm($("dw_find").value).split(" ");
-    document.querySelectorAll(".dw-list label").forEach(l =>
+    document.querySelectorAll("#dw_items label").forEach(l =>
       l.style.display = t.every(w => l.dataset.h.includes(w)) ? "flex" : "none");
   };
-  document.querySelectorAll(".dw-list input").forEach(c => {
+  const showBoqs = () => {
+    const groups = bqGroups();
+    document.querySelectorAll("#dw_items .dw-sec").forEach((d, i) => d.style.display = bq.selBoq.has(groups[i][0]) ? "" : "none");
+    const none = !bq.selBoq.size;
+    $("dw_hint").style.display = none ? "" : "none";
+    $("dw_find").style.display = $("dw_items").style.display = none ? "none" : "";
+  };
+  document.querySelectorAll("#dw_boqs input").forEach(c => {
+    const [no, rows] = bqGroups()[+c.value];
+    if (rows.some(r => bq.sel.has(r.id))) bq.selBoq.add(no);
+    c.checked = bq.selBoq.has(no);
+    c.onchange = () => {
+      if (c.checked) bq.selBoq.add(no);
+      else {
+        bq.selBoq.delete(no);                    // የዚህ BOQ ምርጫዎችም ይሰረዛሉ
+        rows.forEach(r => {
+          if (!bq.sel.delete(r.id)) return;
+          $("dw_c" + r.id).remove();
+          document.querySelector(`#dw_items input[value="${r.id}"]`).checked = false;
+        });
+        dwTotal();
+      }
+      showBoqs();
+    };
+  });
+  showBoqs();
+  document.querySelectorAll("#dw_items input").forEach(c => {
     c.onchange = () => {
       const id = +c.value;
       if (c.checked) { bq.sel.set(id, ""); dwAdd(id); }

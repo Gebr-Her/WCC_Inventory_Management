@@ -266,7 +266,9 @@ def role_in(uid, store_id):
         cur.execute("SELECT role FROM memberships WHERE user_id=%s AND store_id=%s",
                     (uid, store_id))
         r = cur.fetchone()
-        return r["role"] if r else None
+        if r:
+            return r["role"]
+    return ROLE_VIEWER if guest_on() and is_staff(uid) else None
 
 def can(uid, store_id, need):
     r = role_in(uid, store_id)
@@ -288,9 +290,10 @@ def my_stores(uid):
             cur.execute("SELECT id,name,is_hub,%s AS role FROM stores "
                         "WHERE active ORDER BY is_hub DESC, name", (ROLE_MANAGER,))
         else:
-            cur.execute("""SELECT s.id,s.name,s.is_hub,m.role FROM stores s
-                           JOIN memberships m ON m.store_id=s.id
-                           WHERE m.user_id=%s AND s.active
+            join = "LEFT JOIN" if guest_on() and is_staff(uid) else "JOIN"
+            cur.execute(f"""SELECT s.id,s.name,s.is_hub,COALESCE(m.role,'viewer') AS role FROM stores s
+                           {join} memberships m ON m.store_id=s.id AND m.user_id=%s
+                           WHERE s.active
                            ORDER BY s.is_hub DESC, s.name""", (uid,))
         return cur.fetchall()
 
@@ -806,6 +809,7 @@ def revoke_role(uid, target_id, store_id):
         cur = c.cursor()
         cur.execute("DELETE FROM memberships WHERE user_id=%s AND store_id=%s",
                     (target_id, store_id))
+        cur.execute("DELETE FROM report_subs WHERE user_id=%s AND store_id=%s", (target_id, store_id))
         audit(cur, uid, "role_revoke", store_id, f"{user_name(target_id)} ({target_id})")
 
 # ============================== የሪፖርት ምዝገባና ኤክሴል ==============================
@@ -2135,7 +2139,7 @@ def _project_role(uid, project_id):
 
 def _need(uid, project_id, allowed):
     role = _project_role(uid, _int(project_id, "ፕሮጀክት"))
-    if role not in allowed:
+    if role not in allowed and not (role == "viewer" and allowed is not PAY_ROLES):
         raise HRError("ይህን ለማድረግ ፈቃድ የለዎትም")
     return role
 
@@ -2941,8 +2945,8 @@ def boq_list(uid, b):
         if not money:
             it.pop("rate")
     return {"items": items, "payments": pays if money else [], "money": money,
-            "can_plan": role in MACH_ROLES, "can_done": role in ATT_ROLES,
-            "can_edit": role in EDIT_ROLES}
+            "can_plan": role in MACH_ROLES + ("viewer",), "can_done": role in ATT_ROLES + ("viewer",),
+            "can_edit": role in EDIT_ROLES + ("viewer",)}
 
 
 def boq_add(uid, b):
@@ -3503,6 +3507,205 @@ def boq_unauto(uid, b):
 
 HR_ACTIONS.update({"boq_auto": boq_auto, "boq_unauto": boq_unauto})
 
+# ===== ፈቃድ: ምክትል አድሚን + ኦን/ኦፍ =====
+ASK_ADMIN = "አድሚኑን ያማክሩ"
+PERMS = {"move": "ገቢ / ወጪ", "request": "ዕቃ መጠየቅ", "hr": "ሰራተኛ እና ክትትል",
+         "machine": "ማሽነሪ", "work": "BOQ ዕቅድ / ክፍያ", "dcba": "DCBA ምዝገባ",
+         "project": "ፕሮጀክት መጨመር"}
+PERM_ROLES = ("manager", "office_eng", "site_eng", "keeper")
+HR_SCHEMA += """
+CREATE TABLE IF NOT EXISTS perm_settings (
+    role TEXT NOT NULL, perm TEXT NOT NULL, enabled BOOLEAN NOT NULL,
+    PRIMARY KEY (role, perm));
+"""
+ACTION_PERM = {a: p for p, names in {
+    "hr": "employee_save employee_delete att_mark att_all",
+    "machine": "machine_save machine_delete mach_mark",
+    "work": "boq_add boq_entry_delete boq_link boq_pay boq_pay_delete boq_auto boq_unauto",
+    "dcba": "dcba_add dcba_delete dcba_work dcba_work_many",
+    "project": "project_save project_delete"}.items() for a in names.split()}
+POST_PERM = {"/api/move": "move", "/api/undo": "move", "/api/reorder": "move",
+             "/api/transfer": "request", "/api/decide": "move",
+             "/api/product/update": None, "/api/role": None, "/api/sub": None,
+             "/api/send_xlsx": None, "/api/project_xlsx": None}
+
+def _setting(role, perm, default):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT enabled FROM perm_settings WHERE role=%s AND perm=%s", (role, perm))
+        r = cur.fetchone()
+    return r["enabled"] if r else default
+
+def guest_on():
+    return _setting("guest", "view", True)
+
+def gate(uid, perm, role):
+    """አድሚንና ምክትል ሁሉን ይችላሉ፤ ሌሎች እንደ ሚናቸውና እንደ ማብሪያው"""
+    if is_admin(uid):
+        return
+    if role in (None, "viewer"):
+        raise BizError(ASK_ADMIN)
+    if perm and (role == "cashier" or not _setting(role, perm, perm != "project")):
+        raise BizError(ASK_ADMIN)
+
+def _one(sql, value):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute(sql, (_int(value),))
+        return cur.fetchone() or {}
+
+def _body_role(uid, b):
+    pid = b.get("project_id")
+    if b.get("item_id"):
+        pid = _one("SELECT project_id FROM boq_items WHERE id=%s", b["item_id"]).get("project_id")
+    elif b.get("employee_id"):
+        pid = _one("SELECT project_id FROM hr_employees WHERE id=%s", b["employee_id"]).get("project_id")
+    return _project_role(uid, _int(pid)) if pid else None
+
+def hr_dispatch(uid, action, body):
+    fn = HR_ACTIONS.get(action)
+    if not fn:
+        raise HRError("ያልታወቀ ድርጊት")
+    body = body or {}
+    if action in ACTION_PERM:
+        if action == "project_save" and not body.get("id"):
+            role = "manager" if is_manager_anywhere(uid) else None
+        else:
+            role = _body_role(uid, body)
+        gate(uid, ACTION_PERM[action], role)
+    return fn(uid, body)
+
+_project_save = HR_ACTIONS["project_save"]
+def _project_save_any(uid, b):
+    """ፈቃድ የተከፈተለት ፕሮጀክት ኃላፊ አዲስ ፕሮጀክት ይጨምራል፤ የራሱም ኃላፊ ይሆናል"""
+    if is_admin(uid) or b.get("id"):
+        return _project_save(uid, b)
+    name = (b.get("name") or "").strip()
+    if not name:
+        raise HRError("የፕሮጀክት ስም ያስፈልጋል")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("INSERT INTO stores (name) VALUES (%s) ON CONFLICT (name) DO NOTHING RETURNING id", (name,))
+        r = cur.fetchone()
+        if not r:
+            raise HRError("ይህ ስም አስቀድሞ አለ")
+        cur.execute("INSERT INTO store_products (store_id, product_id) SELECT %s, id FROM products WHERE active", (r["id"],))
+        cur.execute("INSERT INTO hr_projects (name, store_id) VALUES (%s,%s)", (name, r["id"]))
+        cur.execute("INSERT INTO memberships (user_id, store_id, role) VALUES (%s,%s,'manager')", (uid, r["id"]))
+        audit(cur, uid, "store_create", r["id"], name)
+    return {"ok": True}
+
+_employees = HR_ACTIONS["employees"]
+def _employees_safe(uid, b):
+    rows = _employees(uid, b)
+    if _project_role(uid, _int(b.get("project_id"))) == "viewer":
+        for r in rows:
+            r.pop("phone", None)
+    return rows
+
+def _need_super(uid):
+    if uid != SUPER_ADMIN:
+        raise HRError("ይህ ለዋናው አድሚን ብቻ ነው")
+
+def perm_get(uid, b):
+    _need_super(uid)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT tg_id, name, is_admin FROM users WHERE tg_id<>%s ORDER BY name", (SUPER_ADMIN,))
+        users = [{"id": r["tg_id"], "name": r["name"], "deputy": bool(r["is_admin"])} for r in cur.fetchall()]
+    return {"perms": PERMS, "users": users, "guest": guest_on(),
+            "roles": {r: ROLE_LABEL[r] for r in PERM_ROLES},
+            "on": {r: {p: _setting(r, p, p != "project") for p in PERMS} for r in PERM_ROLES}}
+
+def perm_set(uid, b):
+    _need_super(uid)
+    role, perm, on = b.get("role"), b.get("perm"), bool(b.get("on"))
+    if not ((role in PERM_ROLES and perm in PERMS) or (role, perm) == ("guest", "view")):
+        raise HRError("ልክ ያልሆነ ምርጫ")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO perm_settings VALUES (%s,%s,%s)
+                       ON CONFLICT (role, perm) DO UPDATE SET enabled=EXCLUDED.enabled""", (role, perm, on))
+        audit(cur, uid, "role_grant", None, f"ፈቃድ {role}/{perm}: {'በርቷል' if on else 'ጠፍቷል'}")
+    return {"ok": True}
+
+def perm_deputy(uid, b):
+    _need_super(uid)
+    target, on = _int(b.get("id")), bool(b.get("on"))
+    if target == SUPER_ADMIN:
+        raise HRError("ዋናው አድሚን አይቀየርም")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("UPDATE users SET is_admin=%s WHERE tg_id=%s", (on, target))
+        audit(cur, uid, "role_grant", None, f"ምክትል አድሚን {target}: {'ተሰጠ' if on else 'ተነሳ'}")
+    return {"ok": True}
+
+HR_ACTIONS.update({"project_save": _project_save_any, "employees": _employees_safe,
+                   "perm_get": perm_get, "perm_set": perm_set, "perm_deputy": perm_deputy})
+
+@web.middleware
+async def perm_mw(request, handler):
+    if request.method == "POST" and request.path in POST_PERM:
+        uid = auth(request)
+        try:
+            b = await request.json()
+            sid = b.get("store_id") or b.get("to_store")
+            if request.path == "/api/undo":
+                sid = _one("SELECT store_id FROM movements WHERE id=%s", b.get("id")).get("store_id")
+            if request.path == "/api/decide":
+                sid = (get_hub() or {}).get("id")
+            if b.get("project_id"):
+                role = _project_role(uid, _int(b["project_id"]))
+            else:
+                role = role_in(uid, int(sid)) if sid else None
+            gate(uid, POST_PERM[request.path], role)
+        except BizError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        except (ValueError, TypeError, AttributeError):
+            return web.json_response({"ok": False, "error": "ልክ ያልሆነ ጥያቄ"}, status=400)
+    return await handler(request)
+
+# ===== ስታፍ መለያ በስልክ ቁጥር =====
+from telegram import KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
+HR_SCHEMA += "\nALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;\n"
+
+def is_staff(uid):
+    """ስልኩ በንቁ ፕሮጀክት ስታፍ ዝርዝር ውስጥ ካለ"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT 1 FROM users u
+            JOIN hr_employees e ON right(regexp_replace(e.phone,'[^0-9]','','g'),9)
+                                 = right(regexp_replace(u.phone,'[^0-9]','','g'),9)
+            JOIN hr_projects p ON p.id=e.project_id AND p.active
+            WHERE u.tg_id=%s AND e.active AND e.emp_type='staff'
+              AND length(regexp_replace(e.phone,'[^0-9]','','g'))>=9 LIMIT 1""", (uid,))
+        return cur.fetchone() is not None
+
+_cmd_start = cmd_start
+async def cmd_start(update, ctx):
+    u = update.effective_user
+    upsert_user(u)
+    if is_admin(u.id) or my_stores(u.id):
+        return await _cmd_start(update, ctx)
+    kb = ReplyKeyboardMarkup([[KeyboardButton("📱 ስልክ ቁጥሬን ላክ", request_contact=True)]],
+                             resize_keyboard=True, one_time_keyboard=True)
+    await update.message.reply_text(
+        "🔒 ይህ ለድርጅቱ ስታፍ ብቻ ነው። ስታፍ መሆንዎን ለማረጋገጥ ከታች ያለውን ቁልፍ ይጫኑ።\n"
+        f"የእርስዎ አይዲ: {u.id}", reply_markup=kb)
+
+async def on_contact(update, ctx):
+    u, ct = update.effective_user, update.message.contact
+    if ct.user_id != u.id:          # የሌላ ሰው ስልክ መላክ አይቻልም
+        return await update.message.reply_text("❌ የራስዎን ስልክ በቁልፉ ይላኩ።")
+    upsert_user(u)
+    with db() as c:
+        c.cursor().execute("UPDATE users SET phone=%s WHERE tg_id=%s", (ct.phone_number, u.id))
+    if not (is_admin(u.id) or my_stores(u.id)):
+        return await update.message.reply_text(
+            "❌ ማየት አይችሉም። አድሚኑን ያማክሩ።", reply_markup=ReplyKeyboardRemove())
+    await update.message.reply_text("✅ ተረጋግጧል", reply_markup=ReplyKeyboardRemove())
+    await update.message.reply_text("ምን ማድረግ ይፈልጋሉ?", reply_markup=main_menu(u.id))
+
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
     """የቴሌግራም WebApp initData ፊርማ ማረጋገጥ። ትክክል ከሆነ user dict ይመልሳል።"""
@@ -3556,9 +3759,9 @@ def need_viewer(uid, sid):
 async def api_meta(request):
     uid = auth(request)
     return web.json_response({
-        "is_admin": is_admin(uid), "units": UNITS,
-        "categories": [c["name"] for c in list_categories()],
-        "suppliers": jsonable(list_suppliers())})
+        "is_admin": is_admin(uid), "is_super": uid == SUPER_ADMIN, "units": UNITS,
+        "categories": [c["name"] for c in list_categories()] if my_stores(uid) else [],
+        "suppliers": jsonable(list_suppliers()) if my_stores(uid) else []})
 
 @api
 async def api_stores(request):
@@ -3962,6 +4165,7 @@ def build_bot():
     app.add_handler(CommandHandler("norm", cmd_norm))
     app.add_handler(CommandHandler("calc", cmd_calc))
     app.add_handler(CallbackQueryHandler(cb_std_help, pattern=r"^std:help$"))
+    app.add_handler(MessageHandler(filters.CONTACT, on_contact))
     app.add_error_handler(on_error)
     return app
 
@@ -3972,7 +4176,7 @@ async def main():
     await bot_app.start()
     await bot_app.updater.start_polling(drop_pending_updates=True)
 
-    web_app = web.Application()
+    web_app = web.Application(middlewares=[perm_mw])
     web_app["bot"] = bot_app.bot
     web_app.add_routes([
         web.get("/", serve_health),

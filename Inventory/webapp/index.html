@@ -104,6 +104,7 @@ body { padding-bottom: 130px; }
     <button class="btn ghost" id="newproj" style="display:none;white-space:nowrap">➕</button>
     <button class="btn ghost" id="stdbtn" style="white-space:nowrap">📐 ስታንዳርድ</button>
     <button class="btn ghost" id="boqbtn" style="white-space:nowrap">📋 BOQ</button>
+    <button class="btn ghost" id="permbtn" style="display:none">🔐 ፈቃድ</button>
   </div>
   <div class="seg" id="secseg" style="display:none;margin:8px 0 0"></div>
 </header>
@@ -263,9 +264,9 @@ async function api(path, opt = {}) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
-const isManager = () => data && data.role === "manager";
-const canWrite = () => data && ["keeper", "manager"].includes(data.role);
-const canRequest = () => data && ["keeper", "manager", "office_eng", "site_eng"].includes(data.role);
+const isManager = () => data && ["manager", "viewer"].includes(data.role);
+const canWrite = () => data && ["keeper", "manager", "viewer"].includes(data.role);
+const canRequest = () => data && ["keeper", "manager", "office_eng", "site_eng", "viewer"].includes(data.role);
 const isHub = () => { const s = stores.find(x => x.id === cur); return !!(s && s.is_hub); };
 
 async function reloadProjects() {
@@ -287,12 +288,13 @@ function showEmpty() {
   hrP = null; cur = null; data = null;
   $("cards").innerHTML = ""; $("tabs").innerHTML = ""; $("secseg").style.display = "none";
   $("searchbar").style.display = "none"; $("chips").innerHTML = ""; $("cnt").textContent = "";
-  $("list").innerHTML = '<div class="empty">ምንም ፕሮጀክት ወይም ስቶር አልተመደበልዎትም።<br>ቁጥርዎን ለአስተዳዳሪው ይላኩ።</div>';
+  $("list").innerHTML = '<div class="empty">ምንም ፕሮጀክት ወይም ስቶር አልተመደበልዎትም።<br>ስታፍ ከሆኑ በቦቱ /start ብለው ስልክዎን ያጋሩ።</div>';
 }
 async function init() {
   [stores, meta] = await Promise.all([api("/api/stores"), api("/api/meta")]);
   await reloadProjects();
-  $("newproj").style.display = meta.is_admin ? "block" : "none";
+  $("newproj").style.display = "block";
+  $("permbtn").style.display = meta.is_super ? "block" : "none";
   $("newproj").onclick = () => projForm();
   $("store").onchange = e => choose(e.target.value);
   const v = buildSelect();
@@ -659,9 +661,9 @@ let hrP = null, hrPName = "", hrView = "emp", hrDay = todayStr(), hrMonth = toda
 let hrCache = { emps: [], att: [] }, hSave = null;
 
 const hrRole = () => (projects.find(x => x.id === hrP) || {}).my_role;
-const hrCanEdit = () => ["admin", "manager"].includes(hrRole());
-const hrCanMark = () => ["admin", "manager", "site_eng"].includes(hrRole());                 // ክትትል
-const hrCanMach = () => ["admin", "manager", "site_eng", "office_eng"].includes(hrRole());   // ማሽነሪ
+const hrCanEdit = () => ["admin", "manager", "viewer"].includes(hrRole());
+const hrCanMark = () => ["admin", "manager", "site_eng", "viewer"].includes(hrRole());                 // ክትትል
+const hrCanMach = () => ["admin", "manager", "site_eng", "office_eng", "viewer"].includes(hrRole());   // ማሽነሪ
 const gcount = x => `👨 ${x.male} · 👩 ${x.female}`;
 
 function noProject(el) {
@@ -993,7 +995,7 @@ empForm = id => {
 const _att = hrAtt;
 hrAtt = async () => {
   const html = await _att();
-  if (!hrCanEdit()) return html;
+  if (!hrCanEdit() || hrRole() === "viewer") return html;
   const s = await hr("summary", { project_id: hrP, month: hrDay.slice(0, 7) });
   const day = Object.fromEntries(hrCache.att.map(x => [x.id, x.status]));
   return html + `<div class="hrsec">${hrType === "daily" ? "💵 የቀን ክፍያ" : "🍽 የቀን አበል"} (ከክትትሉ)</div>` + s.attendance.map(a => `
@@ -1635,6 +1637,33 @@ dwReq = async card => {
     } catch (e) { bqFail(e); }
   }, 300); };
 };
+
+// ===== ፈቃድ (ለዋናው አድሚን) =====
+document.body.insertAdjacentHTML("beforeend", '<div class="stdpage" id="permpage"></div>');
+const sw = (label, on, attrs) => `<label class="row"><span>${esc(label)}</span>
+  <input type="checkbox" style="width:22px;height:22px;flex:none" ${on ? "checked" : ""} ${attrs}></label>`;
+async function permOpen() {
+  try {
+    const x = await hr("perm_get");
+    $("permpage").innerHTML = '<button class="btn ghost sm" id="perm_back">⬅️ ተመለስ</button>'
+      + '<h2>🔐 ፈቃድ</h2>' + sw("ሚና የሌለው ስታፍ ማየት ይችላል", x.guest, 'data-r="guest" data-p="view"')
+      + '<div class="hrsec">⭐ ምክትል አድሚን (ሙሉ ኃላፊነት)</div>'
+      + x.users.map(u => sw(u.name, u.deputy, `data-u="${u.id}"`)).join("")
+      + Object.entries(x.roles).map(([r, name]) => `<div class="hrsec">${esc(name)}</div>`
+        + Object.entries(x.perms).filter(([p]) => p !== "project" || r === "manager")
+          .map(([p, l]) => sw(l, x.on[r][p], `data-r="${r}" data-p="${p}"`)).join("")).join("");
+    $("perm_back").onclick = () => $("permpage").classList.remove("show");
+    $("permpage").querySelectorAll("input").forEach(c => c.onchange = async () => {
+      const d = c.dataset;
+      try {
+        if (d.u) await hr("perm_deputy", { id: +d.u, on: c.checked });
+        else await hr("perm_set", { role: d.r, perm: d.p, on: c.checked });
+      } catch (e) { c.checked = !c.checked; tg.showAlert("❌ " + e.message); }
+    });
+    $("permpage").classList.add("show");
+  } catch (e) { tg.showAlert("❌ " + e.message); }
+}
+$("permbtn").onclick = permOpen;
 
 init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>

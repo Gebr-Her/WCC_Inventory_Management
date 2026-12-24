@@ -324,6 +324,16 @@ def formula_values(wb):
             for a in args:
                 vals += [scalar(v) for v in area(a, sheet)[1] if isinstance(v, (float, XErr))] if a[0] == "ref" else [_num(run(a, sheet))]
             return (min if name == "MIN" else max)(vals) if vals else 0.0
+        if name == "SUMPRODUCT":
+            cols = [area(a, sheet)[1] for a in args]
+            total = 0.0
+            for row in zip(*cols):
+                p = 1.0
+                for v in row:
+                    v = scalar(v)
+                    p *= v if isinstance(v, float) else 0.0
+                total += p
+            return total
         if name == "SUMIFS":
             skey, values = area(args[0], sheet)
             hits = None
@@ -555,10 +565,10 @@ def build(d):
     ITEMS = d["items"]
     NI = len(ITEMS) + 5; I0 = 8; I1 = I0 + NI - 1; TR = I1 + 1
     wb = Workbook()
-    names = ["Summary of Summary","Daily Summary","Weekly Summary","Summary","Measurement","Labor","Material","Machinery","Pipe & Fitting",
+    names = ["Summary of Summary","Daily Summary","Summary","Measurement","Labor","Material","Machinery","Pipe & Fitting",
              "Project Staff","Stationery","Fuel & Lubricant","No Standard","Work Log","Cost Log","Norms","BOQ","Rates"]
     S = {n: wb.create_sheet(n) for n in names}; wb.remove(wb["Sheet"])
-    sos, daily, week, dcba, meas, lab, mat, mac, pipe, staff, stat, fuel, lw, lc, norm, boq, price = [v for k, v in S.items() if k != "No Standard"]
+    sos, daily, dcba, meas, lab, mat, mac, pipe, staff, stat, fuel, lw, lc, norm, boq, price = [v for k, v in S.items() if k != "No Standard"]
     SOS = "'Summary of Summary'"
     D_KEY = f"{SOS}!$J$4"                       # የሪፖርት ቀን ቁልፍ
     def title(ws, sub, datecol):
@@ -933,24 +943,6 @@ def build(d):
     base=f"({Y}*10000+{MO}*100"
     start=f"IF({MO}=1,({Y}-1)*10000+1226,{Y}*10000+({MO}-1)*100+26)"
     WEEKS=((start,f"{base}+2)"),(f"{base}+3)",f"{base}+9)"),(f"{base}+10)",f"{base}+16)"),(f"{base}+17)",f"{base}+25)"))
-    title(week,"Weekly Summary (This week / Until this week)",8)
-    head(week,6,1,"Description (Birr)",7,1)
-    for i,(a,b) in enumerate(WEEKS):
-        head(week,6,2+2*i,("Week 1 (26–2)","Week 2 (3–9)","Week 3 (10–16)","Week 4 (17–25)")[i],6,3+2*i); head(week,7,2+2*i,"This week"); head(week,7,3+2*i,"Until this week")
-    for n,name in enumerate(ALL):
-        r=8+n; bold = n==0 or n>=len(LINES)
-        c(week,r,1,name,bold=bold,size=10)
-        for i,(a,b) in enumerate(WEEKS):
-            for p in (0,1):
-                k=2+2*i+p; col=L(k)
-                if n < len(LINES):
-                    low = a if p==0 else "0"
-                    f=f"=IF({a}>{D_KEY},0,{amount(LINES[n][1],low,f'MIN({b},{D_KEY})')})"
-                elif n == len(LINES): f=f"=SUM({col}9:{col}{7+len(LINES)})"
-                else: f=f"={col}8-{col}{7+len(LINES)+1}"
-                c(week,r,k,f,fmt=M,bold=bold,size=10)
-    width(week,{"A":26}); [width(week,{L(k):15}) for k in range(2,10)]; week.freeze_panes="B8"; page(week,None,1)
-
     s=sos
     c(s,1,1,"Summary of Summary — Daily Cost Benefit Analysis (Birr)",bold=True,box=False,size=14,color="1F4E78")
     c(s,3,1,"Project Name",bold=True); c(s,3,2,safe(d["project"]),**INP)
@@ -982,6 +974,112 @@ def build(d):
     c(s,23,1,"Total Contract Amount",bold=True,size=10); c(s,23,2,f"=BOQ!F{TR+1}",fmt=M,size=10)
     c(s,24,1,"Executed to Date %",bold=True,size=10); c(s,24,2,"=IF(B23=0,0,H9/B23)",fmt=P,size=10)
     width(s,{"A":28,"B":15,"C":15,"D":15,"E":15,"F":15,"G":15,"H":17,"J":3,"K":3,"L":3}); page(s,None,1)
+
+    # ---------------- በየሺቱ ግርጌ የራሱ ሳምንታዊ ሰመሪ
+    WNAMES = ("Week 1 (26–2)","Week 2 (3–9)","Week 3 (10–16)","Week 4 (17–25)")
+    def span(i):
+        a, b = WEEKS[i]
+        return a, f"MIN({b},{D_KEY})"
+    def wsum(v, key, i, extra=""):
+        a, b = span(i)
+        return f'IF({a}>{D_KEY},0,SUMIFS({v}{extra},{key},">="&{a},{key},"<="&{b}))'
+    def weekly(ws, label, metrics, rows, total=True):
+        """metrics: የዓምድ ስሞች፤ rows: (ስም ቀመር, [ለእያንዳንዱ metric fn(ሳምንት) -> (ቀመር, ፎርማት)])"""
+        top = ws.max_row + 3; n = len(metrics)
+        c(ws,top,2,f"Weekly Summary — {label}",bold=True,box=False,size=11,color="1F4E78")
+        head(ws,top+1,2,"Description",top+2,2)
+        for i,w in enumerate(WNAMES + ("Month Total",)):
+            k = 3+n*i
+            head(ws,top+1,k,w,top+1,k+n-1)
+            for m,name in enumerate(metrics): head(ws,top+2,k+m,name)
+        r = first = top+3
+        for name, fns in rows:
+            c(ws,r,2,name)
+            for m,fn in enumerate(fns):
+                for i in range(4):
+                    f, fmt = fn(i); c(ws,r,3+n*i+m,"="+f,fmt=fmt)
+                c(ws,r,3+n*4+m,"="+"+".join(f"{L(3+n*i+m)}{r}" for i in range(4)),fmt=fmt,bold=True)
+            r += 1
+        if total and rows:
+            c(ws,r,2,"Total",bold=True,bg="E2EFDA")
+            for k in range(3,3+n*5):
+                # የተለያዩ መለኪያ ያላቸው መጠኖች አይደመሩም፤ ብር ብቻ
+                money = "Birr" in metrics[(k-3)%n]
+                c(ws,r,k,f"=SUM({L(k)}{first}:{L(k)}{r-1})" if money else None,fmt=M,bold=True,bg="E2EFDA")
+        for k in range(3,3+n*5):
+            if (ws.column_dimensions[L(k)].width or 0) < 14: ws.column_dimensions[L(k)].width = 14
+
+    # Norms ላይ፦ እያንዳንዱ ሥራ በየሳምንቱ የተሠራው መጠን (ለ Req ስሌት)
+    for i in range(4):
+        k = NORM_COST_COL+1+i
+        head(norm,5,k,f"Executed {WNAMES[i]}",7,k); width(norm,{L(k):18})
+        for j in range(NI):
+            if j in ACT:
+                r = I0+j
+                c(norm,r,k,"="+wsum(WE,WK,i,f",{WI},$A{r}"),fmt=Q)
+
+    def by_name(cat, i, v):
+        return lambda r_: wsum(v,CK,i,f',{CC},"{cat}",{CN},{r_}')
+
+    for ws,(cat,lst,nc0) in zip((lab,mat,mac),RES):
+        rows = []
+        for j in range(len(lst)):
+            pr = PR[cat][j]; ref = f"Rates!$B${pr}"; ncol = L(nc0+j)
+            def req(i, ncol=ncol):
+                e = L(NORM_COST_COL+1+i)
+                return f"SUMPRODUCT(Norms!${ncol}${I0}:${ncol}${I1},Norms!${e}${I0}:${e}${I1})"
+            rows.append((f"={ref}", [
+                lambda i, req=req: (req(i), Q),
+                lambda i, ref=ref, cat=cat: (by_name(cat,i,CQ)(ref), Q),
+                lambda i, req=req, pr=pr: (f"{req(i)}*N(Rates!$D${pr})", M),
+                lambda i, ref=ref, cat=cat: (by_name(cat,i,CA)(ref), M)]))
+        weekly(ws, ws.title, ["Req.","Used","Req. Birr","Used Birr"], rows)
+
+    rows = []
+    for pr in PR["Pipe & Fitting"]:
+        ref = f"Rates!$B${pr}"
+        if price.cell(pr,2).value:
+            rows.append((f"={ref}", [lambda i, v=v, ref=ref, f=f: (by_name("Pipe & Fitting",i,v)(ref), f)
+                                     for v,f in ((CRQ,Q),(CQ,Q),(CRA,M),(CA,M))]))
+    weekly(pipe, "Pipe & Fitting", ["Req.","Used","Req. Birr","Used Birr"], rows)
+
+    for ws,cat,qname in ((staff,"Staff","Days"),(stat,"Stationery","Qty"),(fuel,"Fuel","Qty")):
+        rows = []
+        for pr in PR[cat]:
+            ref = f"Rates!$B${pr}"
+            if price.cell(pr,2).value:
+                rows.append((f"={ref}", [lambda i, v=v, ref=ref, f=f, cat=cat: (by_name(cat,i,v)(ref), f)
+                                         for v,f in ((CQ,Q),(CA,M))]))
+        weekly(ws, ws.title, [qname,"Birr"], rows)
+
+    rows = []
+    for j in range(NI):
+        if j not in ACT: continue
+        ref = f"BOQ!$A${I0+j}"
+        rows.append((f'={ref}&" - "&BOQ!$B${I0+j}', [lambda i, v=v, ref=ref, f=f: (wsum(v,WK,i,f",{WI},{ref}"), f)
+                     for v,f in ((WP,Q),(WE,Q),(WPB,M),(WEB,M))]))
+    weekly(meas, "Measurement", ["Plan Qty","Done Qty","Plan Birr","Done Birr"], rows)
+
+    # Summary ሺት፦ ገቢ፣ ወጪ በዓይነት፣ ትርፍ/ኪሳራ
+    top = dcba.max_row + 3
+    c(dcba,top,2,"Weekly Summary — Summary",bold=True,box=False,size=11,color="1F4E78")
+    head(dcba,top+1,2,"Description (Birr)",top+2,2)
+    for i,w in enumerate(WNAMES):
+        head(dcba,top+1,3+2*i,w,top+1,4+2*i); head(dcba,top+2,3+2*i,"This week"); head(dcba,top+2,4+2*i,"Until this week")
+    first = top+3
+    for n,name in enumerate(ALL):
+        r = first+n; bold = n==0 or n>=len(LINES)
+        c(dcba,r,2,name,bold=bold)
+        for i,(a,b) in enumerate(WEEKS):
+            for p in (0,1):
+                k = 3+2*i+p; col = L(k)
+                if n < len(LINES):
+                    f = f"=IF({a}>{D_KEY},0,{amount(LINES[n][1], a if p==0 else '0', f'MIN({b},{D_KEY})')})"
+                elif n == len(LINES): f = f"=SUM({col}{first+1}:{col}{first+len(LINES)-1})"
+                else: f = f"={col}{first}-{col}{first+len(LINES)}"
+                c(dcba,r,k,f,fmt=M,bold=bold)
+    for k in range(3,11):
+        if (dcba.column_dimensions[L(k)].width or 0) < 15: dcba.column_dimensions[L(k)].width = 15
 
     # ---------------- ወርሃዊ ሰመሪ (Monthly Report)
     nc = NORM_COST_COL

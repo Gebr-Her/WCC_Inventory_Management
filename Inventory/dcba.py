@@ -122,7 +122,8 @@ def head(ws, r1, c1, v, r2=None, c2=None):
     ws.cell(r1, c1).value = v
     if (r1, c1) != (r2, c2): ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
 INP = dict(bg="FFF2CC", color="0000FF")
-M = '#,##0.00;(#,##0.00);"-"'; Q = '#,##0.##;-#,##0.##;"-"'; P = '0.0%;-0.0%;"-"'
+# ዜሮ የሆነ ሕዋስ ባዶ ይታያል
+M = '#,##0.00;(#,##0.00);""'; Q = '#,##0.##;-#,##0.##;""'; P = '0.0%;-0.0%;""'
 def width(ws, d):
     for k, v in d.items(): ws.column_dimensions[k].width = v
 def page(ws, title_rows=None, tall=0):
@@ -388,12 +389,13 @@ def with_values(wb, content):
 
 EN = {'ሌበር': 'Labour', 'ማቴሪያል': 'Material', 'ማሽነሪ': 'Machinery', 'Pipe & Fitting': 'Pipe & Fitting', 'ሠራተኛ': 'Staff', 'ስቴሽነሪ': 'Stationery', 'ነዳጅ': 'Fuel', 'አስተዳደራዊ': 'Administrative', 'ልዩ ልዩ': 'Miscellaneous'}
 WORDS = {"ሰው-ቀን": "man-day", "ካርቦን": "Carbon paper", "ቁጥር": "No", "ሌላ 1": "Other 1", "ሌላ 2": "Other 2"}
+MONTHS = ["መስከረም","ጥቅምት","ኅዳር","ታኅሣሥ","ጥር","የካቲት","መጋቢት","ሚያዝያ","ግንቦት","ሰኔ","ሐምሌ","ነሐሴ"]
 def tr(x):
     return WORDS.get(x, x)
 
 
 def build(d):
-    """d: project, site, overhead, date(ቀን,ወር,ዓ.ም), contract, items, work, cost, units"""
+    """d: project, site, overhead, date(ቀን,ወር,ዓ.ም), contract, items, work, cost, units, staff(አማራጭ)"""
     ITEMS = d["items"]
     NI = len(ITEMS) + 5; I0 = 8; I1 = I0 + NI - 1; TR = I1 + 1
     wb = Workbook()
@@ -411,14 +413,6 @@ def build(d):
         c(ws,4,datecol,f'="Date: "&{SOS}!$F$4&" / "&{SOS}!$G$4&" / "&{SOS}!$H$4', bold=True, box=False)
 
     # ---------------- ዋጋዎች
-    LAB = [("Carpenter",1200),("Mason",1200),("Barbender",1200),("Daily Labour",400),("Guard",1200),("Gang Leader",1200),("Water Curing",125),("Timekeeper",550),("Mincibet",550),("Fuel Boy",100)]
-    MAT = [("Cement (qtl)",1460),("Sand (m3)",600),("Gravel (m3)",1610),("Stone (m3)",0),("Water Stopper (m)",3413.4),("Selected Material (m3)",70),("Timber (pcs)",478),("Other 1",None),("Other 2",None)]
-    MAC = [("Dozer",12800),("Crane Truck",18566.98),("Loader",4148.88),("Compressor Pump",2500),("Dump Truck",8960.01),("Mosa Welding Machine",337),("AC Welding Machine",111),("HDPE Welding Machine",600),("Welding Generator",152),("Light Vehicle",4148.88)]
-    PIPE = [("Fuel Filter","pcs",3913),("Inner Tube 7.5*16","pcs",3000),("Boots","pcs",4000),("Bushing","pcs",4000),("Benzin","Liter",300)]
-    STAFF = [("Project Manager",714),("Site Engineer",0),("Office Engineer",714),("Construction Foreman",714),("Store Person",533),("Mobile Cashier",533),("Plumber 1",613),("Driver/Operator",533)]
-    STAT = [("Note Book","No",65),("Paper","desta",869),("Bic Pen","pen",1086),("Kaki Envelope","Pcs",13),("Printer Toner 59A","No",4173),("Ring","No",286),("Stamp Ink","No",38),("Carbon paper","No",690)]
-    FUEL = [("Fuel","lt",177),("Benzil 1","lt",250),("Benzil 2","lt",150),("Grease","kg",800)]
-    def pad(lst, n, blank): return lst + [blank]*(n-len(lst))
     cat_rates = {EN[k]: [(tr(n), tr(u), v) for n,u,v in rows] for k,rows in merged_rates(d).items()}
     def block(cat, minimum):
         lst = [tuple(x) for x in cat_rates[cat]]
@@ -440,7 +434,7 @@ def build(d):
 
     # ---------------- BOQ
     for k,h in enumerate(["Item No.","Work Description","Unit","Qty","Unit Rate","Amount","Weightage"],1): head(boq,7,k,h)
-    c(boq,1,1,"BOQ items with records up to the report date", bold=True, box=False, size=11)
+    c(boq,1,1,"All BOQ items", bold=True, box=False, size=11)
     for i in range(NI):
         r = I0+i; it = ITEMS[i] if i < len(ITEMS) else None
         it = it and {**it, "item_no": safe(it["item_no"]), "description": safe(it["description"]), "unit": safe(it["unit"])}
@@ -484,6 +478,7 @@ def build(d):
     RES, c0 = [], 4
     for cat in ("Labour","Material","Machinery"):
         lst = [x[0] for x in cat_rates[cat]]; RES.append((cat, lst, c0)); c0 += len(lst)
+    NORM_COST_COL = c0                          # ከመጨረሻው ግብአት ቀጥሎ ያለው ዓምድ
     c(norm,1,1,"Norms: resources per 1 unit of work (Req = executed qty × norm).", bold=True, color="C00000", box=False, size=11)
     for k,h in enumerate(["Item No.","Work Description","Unit"],1): head(norm,5,k,h,7,k)
     for cat, lst, c0 in RES:
@@ -534,15 +529,15 @@ def build(d):
     # ---------------- Labor / Material / Machinery
     RS = {}
     for ws,(cat,lst,nc0),label in ((lab,RES[0],"Labor utilization (Labor sheet)"),(mat,RES[1],"Material utilization"),(mac,RES[2],"Machinery utilization (Machinery sheet)")):
-        n=len(lst); first_c=5; cost_c=first_c+2*n; end=cost_c+4
+        n=len(lst); first_c=6; cost_c=first_c+2*n; end=cost_c+4
         title(ws,label,cost_c)
-        for k,h in enumerate(["Item No.","Work Description","Unit","Quantity Executed"],1): head(ws,5,k,h,7,k)
+        for k,h in enumerate(["Item No.","Work Description","Unit","BOQ Qty","Quantity Executed"],1): head(ws,5,k,h,7,k)
         head(ws,5,first_c,f"{cat} Utilization (This Day)",5,cost_c-1)
         head(ws,5,cost_c,f"{cat} Cost",5,cost_c+3); head(ws,5,end,"Remark",7,end)
         head(ws,6,cost_c,"This day",6,cost_c+1); head(ws,6,cost_c+2,"Until This day",6,cost_c+3)
         for k,h in enumerate(["Req.","Used","Req.","Used"]): head(ws,7,cost_c+k,h); width(ws,{L(cost_c+k):13})
-        c(ws,8,4,"Rate",bold=True,al="right")
-        for k in (1,2,3): c(ws,8,k,None)
+        c(ws,8,5,"Rate",bold=True,al="right")
+        for k in (1,2,3,4): c(ws,8,k,None)
         for j in range(n):
             pc=first_c+2*j; head(ws,6,pc,f"=Rates!B{PR[cat][j]}",6,pc+1); head(ws,7,pc,"Req."); head(ws,7,pc+1,"Used")
             c(ws,8,pc,f"=N(Rates!D{PR[cat][j]})",bold=True,fmt=M,al="center"); c(ws,8,pc+1,None); ws.merge_cells(start_row=8,start_column=pc,end_row=8,end_column=pc+1)
@@ -550,11 +545,10 @@ def build(d):
         top=I0+1; last=top+NI-1; unas=last+1; tot=unas+1
         for i in range(NI):
             r=top+i; br=I0+i; itemcols(ws,r,i)
-            c(ws,r,4,f"=Measurement!J{br}",fmt=Q)
-            rq=[]; uq=[]
+            c(ws,r,4,f"=BOQ!D{br}",fmt=Q); c(ws,r,5,f"=Measurement!J{br}",fmt=Q)
             for j in range(n):
                 pc=first_c+2*j; nl=L(nc0+j)
-                c(ws,r,pc,f"=$D{r}*N(Norms!{nl}{br})",fmt=Q)
+                c(ws,r,pc,f"=$E{r}*N(Norms!{nl}{br})",fmt=Q)
                 c(ws,r,pc+1,f'=IF($A{r}="",0,SUMIFS({CQ},{CI},$A{r},{CC},"{cat}",{CN},Rates!$B${PR[cat][j]},{on(CK)}))',fmt=Q)
             rate_sum="+".join(f"N(Norms!{L(nc0+j)}{br})*{L(first_c+2*j)}$8" for j in range(n))
             c(ws,r,cost_c,"="+"+".join(f"{L(first_c+2*j)}{r}*{L(first_c+2*j)}$8" for j in range(n)),fmt=M)
@@ -567,7 +561,7 @@ def build(d):
         c(ws,unas,cost_c+3,f'=SUMIFS({CA},{CC},"{cat}",{upto(CK)})-SUM({L(cost_c+3)}{top}:{L(cost_c+3)}{last})',fmt=M)
         c(ws,tot,2,"TOTAL FOR THE PROJECT",bold=True)
         for k in range(cost_c,cost_c+4): c(ws,tot,k,f"=SUM({L(k)}{top}:{L(k)}{unas})",bold=True,fmt=M)
-        width(ws,{"A":8,"B":40,"C":6,"D":11,L(end):16}); ws.freeze_panes="E9"; page(ws,"5:8")
+        width(ws,{"A":8,"B":40,"C":6,"D":11,"E":11,L(end):16}); ws.freeze_panes="F9"; page(ws,"5:8")
         RS[cat]=(ws.title,cost_c,top,tot)
 
     # ---------------- Pipe & Fitting
@@ -616,9 +610,9 @@ def build(d):
     for j,n in enumerate(COSTS): head(dcba,6,7+2*j,n,6,8+2*j)
     pf=7+2*len(COSTS)
     head(dcba,5,pf,"Profit / Loss in Birr",5,pf+5); head(dcba,6,pf,"Planned Profit",6,pf+1); head(dcba,6,pf+2,"Expected",6,pf+3); head(dcba,6,pf+4,"Actual",6,pf+5)
-    head(dcba,5,pf+6,"Remark",7,pf+6)
+    head(dcba,5,pf+6,"Remark",7,pf+6); head(dcba,5,pf+7,"BOQ Qty",7,pf+7)
     for k in range(3,pf+6): head(dcba,7,k,"This day" if (k-3)%2==0 else "Until this day")
-    top=I0; last=I1; unas=TR; tot=TR+1
+    unas=TR; tot=TR+1
     OH=f"{SOS}!$B$5"
     def cost_ref(j,r,i,period):   # period 0=this day, 1=until
         name=COSTS[j]
@@ -667,12 +661,12 @@ def build(d):
             else:
                 req="+".join(f"'{RS[x][0]}'!{L(RS[x][1]+2*p)}{RS[x][2]+i}" for x in ("Labour","Material","Machinery"))
                 # Planned = Plan ብር − (Plan መጠን × ኖርም ወጪ)
-                unit="+".join(f"SUMPRODUCT(Norms!{L(c0)}{I0+i}:{L(c0+len(lst)-1)}{I0+i}*N(+0))" for _,lst,c0 in [])
-                perunit="+".join(f"N(Norms!{L(c0+m)}{I0+i})*'{RS[cat][0]}'!{L(5+2*m)}$8" for cat,lst,c0 in RES for m in range(len(lst)))
+                perunit="+".join(f"N(Norms!{L(c0+m)}{I0+i})*'{RS[cat][0]}'!{L(6+2*m)}$8" for cat,lst,c0 in RES for m in range(len(lst)))
                 c(dcba,r,pf+p,f"={L(3+p)}{r}-Measurement!{'FG'[p]}{I0+i}*({perunit})",fmt=M)
             c(dcba,r,pf+2+p,f"={L(5+p)}{r}-({req})-({indirect})",fmt=M)
             c(dcba,r,pf+4+p,f"={L(5+p)}{r}-({cost_sum})",fmt=M)
         c(dcba,r,pf+6,None,**INP)
+        c(dcba,r,pf+7,None if isun else f"=BOQ!D{I0+i}",fmt=Q)
     c(dcba,tot,1,None); c(dcba,tot,2,"TOTAL FOR THE PROJECT",bold=True,bg="E2EFDA")
     for k in range(3,pf+6): c(dcba,tot,k,f"=SUM({L(k)}{I0}:{L(k)}{TR})",bold=True,fmt=M,bg="E2EFDA")
     width(dcba,{"A":8,"B":40}); [width(dcba,{L(k):11}) for k in range(3,pf+6)]; width(dcba,{L(pf+6):16})
@@ -765,6 +759,70 @@ def build(d):
     c(s,23,1,"Total Contract Amount",bold=True,size=10); c(s,23,2,f"=BOQ!F{TR+1}",fmt=M,size=10)
     c(s,24,1,"Executed to Date %",bold=True,size=10); c(s,24,2,"=IF(B23=0,0,H9/B23)",fmt=P,size=10)
     width(s,{"A":28,"B":15,"C":15,"D":15,"E":15,"F":15,"G":15,"H":17,"J":3,"K":3,"L":3}); page(s,None,1)
+
+    # ---------------- ወርሃዊ ሰመሪ (Monthly Report)
+    nc = NORM_COST_COL
+    head(norm,5,nc,"Unit Norm Cost",7,nc); width(norm,{L(nc):16})
+    for i in range(NI):
+        r = I0+i
+        cost = "+".join(f"N({L(k0+m)}{r})*'{RS[cat][0]}'!{L(6+2*m)}$8" for cat,lst,k0 in RES for m in range(len(lst)))
+        c(norm,r,nc,"="+(cost or "0"),fmt=M)
+    for k,h in ((12,"Unit Norm Cost"),(13,"Plan Cost"),(14,"Executed Norm Cost")): head(lw,1,k,h); width(lw,{L(k):16})
+    for r in range(2,NW+2):
+        c(lw,r,12,f'=IF(D{r}="",0,IFERROR(INDEX(Norms!${L(nc)}${I0}:${L(nc)}${I1},MATCH(D{r},{ITEMREF},0)),0))',fmt=M)
+        c(lw,r,13,f"=N(E{r})*L{r}",fmt=M); c(lw,r,14,f"=N(F{r})*L{r}",fmt=M)
+    WPC, WEC = rng(lw,"M",NW), rng(lw,"N",NW)
+
+    mr = wb.create_sheet("Monthly Report", 0); wb.active = 0
+    for r,text,size in ((1,"Amhara Water Works Construction Enterprise",14),(2,"Daily Cost Benefit Analysis Format",12),
+                        (3,"MONTHLY REPORT SUMMARY SHEET",12)):
+        c(mr,r,1,text,bold=True,box=False,size=size,al="center")
+        mr.merge_cells(start_row=r,start_column=1,end_row=r,end_column=12)
+    people = d.get("staff") or {}
+    d_, m_, y_ = d["date"]
+    month = 1 if m_*100+d_ >= 1226 else (m_+1 if d_ >= 26 else m_)
+    def line(r, left, right_label, right):
+        for a,b in ((1,8),(9,10),(11,12)): mr.merge_cells(start_row=r,start_column=a,end_row=r,end_column=b)
+        for k in range(1,13): c(mr,r,k,None,bold=True,size=10)
+        for k,v in ((1,left),(9,right_label),(11,right)): mr.cell(r,k).value = v
+    line(4, f'="Project Name: "&{SOS}!$B$3', "Office Engineer Name", safe(people.get("office_eng","")))
+    line(5, safe("P. Manager Name: "+people.get("manager","")), "Report period",
+         f'="26/"&IF({MO}=1,12,{MO}-1)&"/"&IF({MO}=1,{Y}-1,{Y})&" - 25/"&{MO}&"/"&{Y}')
+    line(6, safe("S. Engineer Name: "+people.get("site_eng","")), "Month", MONTHS[month-1])
+
+    for k,h in ((1,"No."),(2,"Period"),(7,"Expected Profit"),(12,"Remark")): head(mr,7,k,h,8,k)
+    for k,h,a,b in ((3,"Income (Birr)","Plan","Executed"),(5,"Expense (Birr)","Plan","Executed"),
+                    (8,"Profit (Birr)","Plan","Actual"),(10,"Physical (%)","Plan","Executed")):
+        head(mr,7,k,h,7,k+1); head(mr,8,k,a); head(mr,8,k+1,b)
+
+    P2 = '0.00%;-0.00%;""'
+    def S_(v, key, lo, hi, extra=""):
+        return f'SUMIFS({v},{key},">="&{lo},{key},"<="&{hi}{extra})'
+    def fill(r, lo, hi):
+        inc = S_(WEB,WK,lo,hi)
+        direct = "-".join(S_(CA,CK,lo,hi,f',{CC},"{x}"') for x in ("Labour","Material","Machinery"))
+        indirect = f"({S_(CA,CK,lo,hi)}-{direct}+N({OH})*{inc})"
+        for k,f,fmt in ((3,"="+S_(WPB,WK,lo,hi),M), (4,"="+inc,M), (5,"="+S_(WPC,WK,lo,hi),M),
+                        (6,f"={S_(CA,CK,lo,hi)}+N({OH})*{inc}",M),
+                        (7,f"=IF(D{r}=0,0,D{r}-{S_(WEC,WK,lo,hi)}-{indirect})",M),
+                        (8,f"=C{r}-E{r}",M), (9,f"=D{r}-F{r}",M),
+                        (10,f"=IF(BOQ!$F${TR+1}=0,0,C{r}/BOQ!$F${TR+1})",P2),
+                        (11,f"=IF(BOQ!$F${TR+1}=0,0,D{r}/BOQ!$F${TR+1})",P2)):
+            c(mr,r,k,f,fmt=fmt,size=10)
+        c(mr,r,12,None,**INP)
+    for i,(a,b) in enumerate(WEEKS):
+        r = 9+i; c(mr,r,1,i+1,al="center"); c(mr,r,2,f"Week {i+1}",bold=True,size=10); fill(r,a,b)
+    c(mr,13,1,None); c(mr,13,2,"THIS MONTH",bold=True,size=10)
+    for k in range(3,12): c(mr,13,k,f"=SUM({L(k)}9:{L(k)}12)",bold=True,fmt=P2 if k>9 else M,size=10)
+    c(mr,13,12,None,**INP)
+    c(mr,14,1,None); c(mr,14,2,"UNTIL PREVIOUS MONTH",bold=True,size=10,wrap=True); fill(14,"0",f"{start}-1")
+    c(mr,15,1,None); c(mr,15,2,"TOTAL UP TO THIS MONTH",bold=True,size=10,wrap=True)
+    for k in range(3,12): c(mr,15,k,f"={L(k)}13+{L(k)}14",bold=True,fmt=P2 if k>9 else M,size=10,bg="E2EFDA")
+    c(mr,15,12,None,**INP)
+    for r in range(9,16): mr.row_dimensions[r].height = 28
+    width(mr,{"A":6,"B":22,"G":16,"J":10,"K":10,"L":14}); [width(mr,{L(k):16}) for k in (3,4,5,6,8,9)]
+    page(mr,None,1)
+
     wb.calculation.fullCalcOnLoad = True
     buf = io.BytesIO(); wb.save(buf)
     try:

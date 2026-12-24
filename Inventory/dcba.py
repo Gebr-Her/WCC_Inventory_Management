@@ -565,18 +565,18 @@ def build(d):
     ITEMS = d["items"]
     NI = len(ITEMS) + 5; I0 = 8; I1 = I0 + NI - 1; TR = I1 + 1
     wb = Workbook()
-    names = ["Summary of Summary","Daily Summary","Summary","Measurement","Labor","Material","Machinery","Pipe & Fitting",
+    names = ["Summary","Measurement","Labor","Material","Machinery","Pipe & Fitting",
              "Project Staff","Stationery","Fuel & Lubricant","No Standard","Work Log","Cost Log","Norms","BOQ","Rates"]
     S = {n: wb.create_sheet(n) for n in names}; wb.remove(wb["Sheet"])
-    sos, daily, dcba, meas, lab, mat, mac, pipe, staff, stat, fuel, lw, lc, norm, boq, price = [v for k, v in S.items() if k != "No Standard"]
-    SOS = "'Summary of Summary'"
-    D_KEY = f"{SOS}!$J$4"                       # የሪፖርት ቀን ቁልፍ
+    dcba, meas, lab, mat, mac, pipe, staff, stat, fuel, lw, lc, norm, boq, price = [v for k, v in S.items() if k != "No Standard"]
+    MR = "'Monthly Report'"                      # ግብአቶቹ (ፕሮጀክት፣ ሳይት፣ ኦቨርሄድ፣ ቀን) እዚህ ሺት ላይ ናቸው
+    D_KEY = f"{MR}!$N$4"                       # የሪፖርት ቀን ቁልፍ
     def title(ws, sub, datecol):
-        c(ws,1,1,"Amhara Water Works Construction Enterprise", bold=True, box=False, size=12)
+        c(ws,1,1,"Water Works Corporation", bold=True, box=False, size=12)
         c(ws,2,1,"Daily Cost Benefit Analysis Format — "+sub, bold=True, box=False, size=11)
-        c(ws,3,1,f'="Project Name: "&{SOS}!$B$3', bold=True, box=False)
-        c(ws,4,1,f'="Specific Site: "&{SOS}!$B$4', bold=True, box=False)
-        c(ws,4,datecol,f'="Date: "&{SOS}!$F$4&" / "&{SOS}!$G$4&" / "&{SOS}!$H$4', bold=True, box=False)
+        c(ws,3,1,f'="Project Name: "&{MR}!$C$17', bold=True, box=False)
+        c(ws,4,1,f'="Specific Site: "&{MR}!$C$18', bold=True, box=False)
+        c(ws,4,datecol,f'="Date: "&{MR}!$C$20&" / "&{MR}!$C$21&" / "&{MR}!$C$22', bold=True, box=False)
 
     # ---------------- ዋጋዎች
     cat_rates = {EN[k]: [(tr(n), tr(u), v) for n,u,v in rows] for k,rows in merged_rates(d).items()}
@@ -843,7 +843,7 @@ def build(d):
     head(dcba,5,pf+6,"Remark",7,pf+6); head(dcba,5,pf+7,"BOQ Qty",7,pf+7)
     for k in range(3,pf+6): head(dcba,7,k,"This day" if (k-3)%2==0 else "Until this day")
     unas=TR; tot=TR+1
-    OH=f"{SOS}!$B$5"
+    OH=f"{MR}!$C$19"
     def cost_ref(j,r,i,period):   # period 0=this day, 1=until
         name=COSTS[j]
         if name in ("Material Cost","Labour Cost","Machinery Cost used"):
@@ -905,76 +905,18 @@ def build(d):
     width(dcba,{"A":8,"B":40}); [width(dcba,{L(k):11}) for k in range(3,pf+6)]; width(dcba,{L(pf+6):16})
     dcba.freeze_panes="C8"; page(dcba,"5:7")
 
-    # ---------------- ዴይሊ እና ሰመሪ ኦፍ ሰመሪ
+    # ---------------- የገቢና ወጪ መስመሮች (ለሳምንታዊ ሰመሪ)
     LINES=[("Income (Executed)",None),("Material","Material"),("Labour","Labour"),("Machinery","Machinery"),("Fuel & Lubricant","Fuel"),("Pipe & Fitting","Pipe & Fitting"),
            ("Staff (Per diem)","Staff"),("Administrative","Administrative"),("Miscellaneous","Miscellaneous"),("Stationery","Stationery"),("Overhead",0)]
     def amount(cat,lo,hi):
         if cat is None: return f'SUMIFS({WEB},{WK},">="&{lo},{WK},"<="&{hi})'
         if cat==0: return f"N({OH})*"+amount(None,lo,hi)
         return f'SUMIFS({CA},{CC},"{cat}",{CK},">="&{lo},{CK},"<="&{hi})'
-    MB=f"({SOS}!$H$4*10000+{SOS}!$G$4*100)"
     ALL = [a for a,_ in LINES] + ["Total Cost","Profit / Loss"]
-    def pair(ws, r, k, lo, hi, show):
-        """ሁለት ዓምድ፦ This (lo..hi) እና Until this (መጀመሪያ..hi)"""
-        for j,(_,cat) in enumerate(LINES):
-            for p,low in enumerate((lo,"0")):
-                c(ws,r,k+2*j+p,f"=IF({show}>{D_KEY},0,{amount(cat,low,hi)})",fmt=M)
-        n=len(LINES)
-        for p in (0,1):
-            cost="+".join(f"{L(k+2*j+p)}{r}" for j in range(1,n))
-            c(ws,r,k+2*n+p,"="+cost,fmt=M,bold=True)
-            c(ws,r,k+2*n+2+p,f"={L(k+p)}{r}-{L(k+2*n+p)}{r}",fmt=M,bold=True)
-    title(daily,"Daily Summary (This day / Until this day)",12)
-    head(daily,6,1,"Day",7,1)
-    for j,n in enumerate(ALL):
-        head(daily,6,2+2*j,n,6,3+2*j); head(daily,7,2+2*j,"This day"); head(daily,7,3+2*j,"Until this day")
-    for day in range(1,31):
-        r=7+day; c(daily,r,1,day,al="center")
-        pair(daily,r,2,f"({MB}+$A{r})",f"({MB}+$A{r})",f"({MB}+$A{r})")
-    last_col = 1+2*len(ALL)
-    c(daily,38,1,"Total",bold=True,bg="E2EFDA")
-    for k in range(2,last_col+1):
-        if k%2==0: f=f"=SUM({L(k)}8:{L(k)}37)"
-        else: f=f"=INDEX({L(k)}8:{L(k)}37,{SOS}!$F$4)"
-        c(daily,38,k,f,bold=True,fmt=M,bg="E2EFDA")
-    width(daily,{"A":6}); [width(daily,{L(k):13}) for k in range(2,last_col+1)]; daily.freeze_panes="B8"; page(daily,"6:7")
-
-    Y,MO=f"{SOS}!$L$4",f"{SOS}!$K$4"
+    Y,MO=f"{MR}!$P$4",f"{MR}!$O$4"
     base=f"({Y}*10000+{MO}*100"
     start=f"IF({MO}=1,({Y}-1)*10000+1226,{Y}*10000+({MO}-1)*100+26)"
     WEEKS=((start,f"{base}+2)"),(f"{base}+3)",f"{base}+9)"),(f"{base}+10)",f"{base}+16)"),(f"{base}+17)",f"{base}+25)"))
-    s=sos
-    c(s,1,1,"Summary of Summary — Daily Cost Benefit Analysis (Birr)",bold=True,box=False,size=14,color="1F4E78")
-    c(s,3,1,"Project Name",bold=True); c(s,3,2,safe(d["project"]),**INP)
-    c(s,4,1,"Specific Site",bold=True); c(s,4,2,safe(d["site"]),**INP)
-    c(s,5,1,"Overhead % (of income)",bold=True); c(s,5,2,d["overhead"],fmt="0.0%",**INP)
-    c(s,3,5,"Report date (E.C.)",bold=True,al="right",box=False)
-    for k,h,v in ((6,"Day",d["date"][0]),(7,"Month",d["date"][1]),(8,"Year",d["date"][2])): head(s,3,k,h); c(s,4,k,v,al="center",bold=True,size=12,**INP)
-    c(s,4,10,"=H4*10000+G4*100+F4",color="FFFFFF",box=False)
-    c(s,4,11,"=IF(G4*100+F4>=1226,1,IF(F4>=26,G4+1,G4))",color="FFFFFF",box=False)
-    c(s,4,12,"=H4+IF(G4*100+F4>=1226,1,0)",color="FFFFFF",box=False)
-    heads=["Description (Birr)","Week 1 (26–2)","Week 2 (3–9)","Week 3 (10–16)","Week 4 (17–25)","Month Total","This Day","Until This Day"]
-    for k,h in enumerate(heads,1): head(s,7,k,h)
-    s.row_dimensions[7].height=30
-    spans=list(WEEKS)+[None,("$J$4","$J$4"),("0","$J$4")]
-    def total(kind,lo,hi):
-        rng_=lambda v,k: f'SUMIFS({v},{k},">="&{lo},{k},"<="&{hi})'
-        if kind=="plan": return rng_(WPB,WK)
-        if kind=="income": return rng_(WEB,WK)
-        return rng_(CA,CK)+f"+N({OH})*"+rng_(WEB,WK)
-    for r,label,kind in ((8,"Plan","plan"),(9,"Income (Executed)","income"),(10,"Cost","cost")):
-        c(s,r,1,label,bold=True,size=10); s.row_dimensions[r].height=20
-        for k,span in enumerate(spans,2):
-            c(s,r,k,"="+(total(kind,*span) if span else f"SUM(B{r}:E{r})"),fmt=M,size=10)
-    for r,label,f,fmt in ((11,"Profit / Loss","{x}9-{x}10",M),(12,"Profit % of Income","IF({x}9=0,0,{x}11/{x}9)",P),
-                          (13,"Achievement % of Plan","IF({x}8=0,0,{x}9/{x}8)",P),(14,"Result",'IF({x}11>0,"Profit",IF({x}11<0,"Loss","-"))',None)):
-        c(s,r,1,label,bold=True,bg="E2EFDA",size=10)
-        for k,x in enumerate("BCDEFGH",2): c(s,r,k,"="+f.format(x=x),fmt=fmt,bg="E2EFDA",size=10)
-    for r,t in ((17,"Prepared by: ______________________"),(19,"Checked by: ______________________"),(21,"Approved by: ______________________")): c(s,r,1,t,box=False,size=10)
-    c(s,23,1,"Total Contract Amount",bold=True,size=10); c(s,23,2,f"=BOQ!F{TR+1}",fmt=M,size=10)
-    c(s,24,1,"Executed to Date %",bold=True,size=10); c(s,24,2,"=IF(B23=0,0,H9/B23)",fmt=P,size=10)
-    width(s,{"A":28,"B":15,"C":15,"D":15,"E":15,"F":15,"G":15,"H":17,"J":3,"K":3,"L":3}); page(s,None,1)
-
     # ---------------- በየሺቱ ግርጌ የራሱ ሳምንታዊ ሰመሪ
     WNAMES = ("Week 1 (26–2)","Week 2 (3–9)","Week 3 (10–16)","Week 4 (17–25)")
     def span(i):
@@ -1096,7 +1038,7 @@ def build(d):
     WPC, WEC = rng(lw,"M",NW), rng(lw,"N",NW)
 
     mr = wb.create_sheet("Monthly Report", 0); wb.active = 0
-    for r,text,size in ((1,"Amhara Water Works Construction Enterprise",14),(2,"Daily Cost Benefit Analysis Format",12),
+    for r,text,size in ((1,"Water Works Corporation",14),(2,"Daily Cost Benefit Analysis Format",12),
                         (3,"MONTHLY REPORT SUMMARY SHEET",12)):
         c(mr,r,1,text,bold=True,box=False,size=size,al="center")
         mr.merge_cells(start_row=r,start_column=1,end_row=r,end_column=12)
@@ -1107,7 +1049,7 @@ def build(d):
         for a,b in ((1,8),(9,10),(11,12)): mr.merge_cells(start_row=r,start_column=a,end_row=r,end_column=b)
         for k in range(1,13): c(mr,r,k,None,bold=True,size=10)
         for k,v in ((1,left),(9,right_label),(11,right)): mr.cell(r,k).value = v
-    line(4, f'="Project Name: "&{SOS}!$B$3', "Office Engineer Name", safe(people.get("office_eng","")))
+    line(4, f'="Project Name: "&{MR}!$C$17', "Office Engineer Name", safe(people.get("office_eng","")))
     line(5, safe("P. Manager Name: "+people.get("manager","")), "Report period",
          f'="26/"&IF({MO}=1,12,{MO}-1)&"/"&IF({MO}=1,{Y}-1,{Y})&" - 25/"&{MO}&"/"&{Y}')
     line(6, safe("S. Engineer Name: "+people.get("site_eng","")), "Month", MONTHS[month-1])
@@ -1143,6 +1085,26 @@ def build(d):
     c(mr,15,12,None,**INP)
     for r in range(9,16): mr.row_dimensions[r].height = 28
     width(mr,{"A":6,"B":22,"G":16,"J":10,"K":10,"L":14}); [width(mr,{L(k):16}) for k in (3,4,5,6,8,9)]
+    # ---------------- የሪፖርት ግብአቶች (ቢጫ ሕዋሶች)፣ ጠቅላላ ውል እና ፊርማ
+    day, mon, year = d["date"]
+    for r, label, value, fmt in ((17,"Project Name",safe(d["project"]),None), (18,"Specific Site",safe(d["site"]),None),
+                                 (19,"Overhead % (of income)",d["overhead"],"0.0%"), (20,"Report Day (E.C.)",day,None),
+                                 (21,"Report Month",mon,None), (22,"Report Year",year,None)):
+        c(mr,r,2,label,bold=True,size=10)
+        for k in range(3,7): c(mr,r,k,None,fmt=fmt,al="left",size=10,**INP)
+        mr.cell(r,3).value = value
+        mr.merge_cells(start_row=r,start_column=3,end_row=r,end_column=6)
+    # የተደበቁ ረዳት ቁልፎች፦ የሪፖርት ቀን፣ የሪፖርት ወር፣ ዓመት
+    c(mr,4,14,"=C22*10000+C21*100+C20",color="FFFFFF",box=False)
+    c(mr,4,15,"=IF(C21*100+C20>=1226,1,IF(C20>=26,C21+1,C21))",color="FFFFFF",box=False)
+    c(mr,4,16,"=C22+IF(C21*100+C20>=1226,1,0)",color="FFFFFF",box=False)
+    c(mr,23,2,"Total Contract Amount",bold=True,size=10)
+    for k in range(3,7): c(mr,23,k,None,fmt=M,al="left",size=10)
+    mr.cell(23,3).value = f"=BOQ!F{TR+1}"
+    mr.merge_cells("C23:F23")
+    for r,t in ((25,"Prepared by"),(27,"Checked by"),(29,"Approved by")):
+        c(mr,r,2,t+": ______________________",box=False,size=10)
+    mr.print_area = "A1:L29"
     page(mr,None,1)
 
     wb.calculation.fullCalcOnLoad = True

@@ -103,7 +103,7 @@ body { padding-bottom: 130px; }
     <select id="store" style="flex:1 0 100%"></select>
     <button class="btn ghost" id="newproj" style="display:none;white-space:nowrap">➕</button>
     <button class="btn ghost" id="stdbtn" style="white-space:nowrap">📐 ስታንዳርድ</button>
-    <button class="btn ghost" id="boqbtn" style="white-space:nowrap">📋 BOQ</button>
+    <button class="btn ghost" id="boqbtn" style="white-space:nowrap">📋 DCBA</button>
     <button class="btn ghost" id="permbtn" style="display:none">🔐 ፈቃድ</button>
   </div>
   <div class="seg" id="secseg" style="display:none;margin:8px 0 0"></div>
@@ -1083,7 +1083,7 @@ const bqCall = (a, b) => hr("boq_" + a, b);
 async function bqProjects() {
   bq.pid = bq.boq = bq.item = null; bq.dcba = false;
   bq.projects = await bqCall("projects");
-  bqShow('<h2>📋 BOQ — ፕሮጀክቶች</h2>' + (bq.projects.length ? bq.projects.map((p, i) =>
+  bqShow('<h2>📋 DCBA — ፕሮጀክቶች</h2>' + (bq.projects.length ? bq.projects.map((p, i) =>
     bqRow(`bqOpen(${i})`, "📁 " + esc(p.name), `${p.boqs} BOQ · ${p.items} ሥራ`,
       p.amount !== undefined ? bqPct(p.done_amount, p.amount) : "")).join("")
     : '<div class="empty">BOQ ገና አልገባም።<br>ቦቱ ውስጥ: አስተዳደር → የፕሮጀክት አስተዳደር → ከኤክሴል አስገባ</div>'));

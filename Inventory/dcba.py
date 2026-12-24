@@ -716,10 +716,11 @@ def build(d):
     # ---------------- Labor / Material / Machinery
     RS = {}
     for ws,(cat,lst,nc0),label in ((lab,RES[0],"Labor utilization (Labor sheet)"),(mat,RES[1],"Material utilization"),(mac,RES[2],"Machinery utilization (Machinery sheet)")):
-        n=len(lst); first_c=6; cost_c=first_c+2*n; end=cost_c+4
+        n=len(lst); first_c=6; until_c=first_c+2*n; cost_c=until_c+2*n; end=cost_c+4
         title(ws,label,cost_c)
         for k,h in enumerate(["Item No.","Work Description","Unit","BOQ Qty","Quantity Executed"],1): head(ws,5,k,h,7,k)
-        head(ws,5,first_c,f"{cat} Utilization (This Day)",5,cost_c-1)
+        head(ws,5,first_c,f"{cat} Utilization (This Day)",5,until_c-1)
+        head(ws,5,until_c,f"{cat} Utilization (Until This Day)",5,cost_c-1)
         head(ws,5,cost_c,f"{cat} Cost",5,cost_c+3); head(ws,5,end,"Remark",7,end)
         head(ws,6,cost_c,"This day",6,cost_c+1); head(ws,6,cost_c+2,"Until This day",6,cost_c+3)
         for k,h in enumerate(["Req.","Used","Req.","Used"]): head(ws,7,cost_c+k,h); width(ws,{L(cost_c+k):13})
@@ -729,6 +730,9 @@ def build(d):
             pc=first_c+2*j; head(ws,6,pc,f"=Rates!B{PR[cat][j]}",6,pc+1); head(ws,7,pc,"Req."); head(ws,7,pc+1,"Used")
             c(ws,8,pc,f"=N(Rates!D{PR[cat][j]})",bold=True,fmt=M,al="center"); c(ws,8,pc+1,None); ws.merge_cells(start_row=8,start_column=pc,end_row=8,end_column=pc+1)
             width(ws,{L(pc):8,L(pc+1):8})
+            uc=until_c+2*j; head(ws,6,uc,f"=Rates!B{PR[cat][j]}",6,uc+1); head(ws,7,uc,"Req."); head(ws,7,uc+1,"Used")
+            c(ws,8,uc,f"=N(Rates!D{PR[cat][j]})",bold=True,fmt=M,al="center"); c(ws,8,uc+1,None); ws.merge_cells(start_row=8,start_column=uc,end_row=8,end_column=uc+1)
+            width(ws,{L(uc):9,L(uc+1):9})
         top=I0+1; last=top+NI-1; unas=last+1; tot=unas+1
         for i in range(NI):
             r=top+i; br=I0+i; itemcols(ws,r,i)
@@ -737,6 +741,9 @@ def build(d):
                 pc=first_c+2*j; nl=L(nc0+j)
                 c(ws,r,pc,f"=$E{r}*N(Norms!{nl}{br})",fmt=Q)
                 c(ws,r,pc+1,f'=IF($A{r}="",0,SUMIFS({CQ},{CI},$A{r},{CC},"{cat}",{CN},Rates!$B${PR[cat][j]},{on(CK)}))',fmt=Q)
+                uc=until_c+2*j
+                c(ws,r,uc,f"=Measurement!K{br}*N(Norms!{nl}{br})",fmt=Q)
+                c(ws,r,uc+1,f'=IF($A{r}="",0,SUMIFS({CQ},{CI},$A{r},{CC},"{cat}",{CN},Rates!$B${PR[cat][j]},{upto(CK)}))',fmt=Q)
             rate_sum="+".join(f"N(Norms!{L(nc0+j)}{br})*{L(first_c+2*j)}$8" for j in range(n))
             c(ws,r,cost_c,"="+"+".join(f"{L(first_c+2*j)}{r}*{L(first_c+2*j)}$8" for j in range(n)),fmt=M)
             c(ws,r,cost_c+1,f'=IF($A{r}="",0,SUMIFS({CA},{CI},$A{r},{CC},"{cat}",{on(CK)}))',fmt=M)
@@ -747,6 +754,12 @@ def build(d):
         c(ws,unas,cost_c+1,f'=SUMIFS({CA},{CC},"{cat}",{on(CK)})-SUM({L(cost_c+1)}{top}:{L(cost_c+1)}{last})',fmt=M)
         c(ws,unas,cost_c+3,f'=SUMIFS({CA},{CC},"{cat}",{upto(CK)})-SUM({L(cost_c+3)}{top}:{L(cost_c+3)}{last})',fmt=M)
         c(ws,tot,2,"TOTAL FOR THE PROJECT",bold=True)
+        # የእያንዳንዱ ግብአት መጠን፦ በአይተም ያልተመደበ + ጠቅላላ ድምር
+        for j in range(n):
+            for start,when in ((first_c,on(CK)),(until_c,upto(CK))):
+                k=start+2*j; used_col=L(k+1)
+                c(ws,unas,k+1,f'=SUMIFS({CQ},{CC},"{cat}",{CN},Rates!$B${PR[cat][j]},{when})-SUM({used_col}{top}:{used_col}{last})',fmt=Q)
+                for col in (k,k+1): c(ws,tot,col,f"=SUM({L(col)}{top}:{L(col)}{unas})",bold=True,fmt=Q)
         for k in range(cost_c,cost_c+4): c(ws,tot,k,f"=SUM({L(k)}{top}:{L(k)}{unas})",bold=True,fmt=M)
         width(ws,{"A":8,"B":40,"C":6,"D":11,"E":11,L(end):16}); ws.freeze_panes="F9"; page(ws,"5:8")
         RS[cat]=(ws.title,cost_c,top,tot)

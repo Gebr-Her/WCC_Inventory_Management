@@ -13,7 +13,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 CATS = ["ሌበር","ማቴሪያል","ማሽነሪ","Pipe & Fitting","ሠራተኛ","ስቴሽነሪ","ነዳጅ","አስተዳደራዊ","ልዩ ልዩ"]
 INDIRECT_MONEY = ("አስተዳደራዊ", "ልዩ ልዩ")
-LAB = [("Carpenter",1200),("Mason",1200),("Barbender",1200),("Daily Labour",400),("Guard",1200),("Gang Leader",1200),("Water Curing",125),("Timekeeper",550),("Mincibet",550),("Fuel Boy",100)]
+LAB = [("Carpenter",1200),("Mason",1200),("Barbender",1200),("Daily Labour",400),("Guard",1200),("Gang Leader",1200),("Water Curing",125),("Mincibet",550),("Fuel Boy",100)]
 MAT = [("Cement (qtl)",1460),("Sand (m3)",600),("Gravel (m3)",1610),("Stone (m3)",0),("Water Stopper (m)",3413.4),("Selected Material (m3)",70),("Timber (pcs)",478),("ሌላ 1",None),("ሌላ 2",None)]
 MAC = [("Dozer",12800),("Crane Truck",18566.98),("Loader",4148.88),("Compressor Pump",2500),("Dump Truck",8960.01),("Mosa Welding Machine",337),("AC Welding Machine",111),("HDPE Welding Machine",600),("Welding Generator",152),("Light Vehicle",4148.88)]
 PIPE = [("Fuel Filter","pcs",3913),("Inner Tube 7.5*16","pcs",3000),("Boots","pcs",4000),("Bushing","pcs",4000),("Benzin","Liter",300)]
@@ -28,17 +28,34 @@ DEFAULTS = {
 }
 
 # ከ Project Staff ፔርዲየም የተወሰዱ ግምቶች (ዋጋዎች ሺት ወይም ሚኒ አፑ ላይ ይቀይሩ)
-DEFAULTS["ሌበር"] += [("Forman", "ሰው-ቀን", 714), ("Stor Keeper", "ሰው-ቀን", 533),
-                    ("Plumber", "ሰው-ቀን", 613), ("Light.V.D", "ሰው-ቀን", 533)]
+DEFAULTS["ሌበር"] += [("Plumber", "ሰው-ቀን", 613)]
 
 # የስታንዳርድ ግብአት ስም → DCBA ዓምድ
 LABOR_KEYS = (("carpent|አናጢ", "Carpenter"), ("mason|ግንበኛ", "Mason"), ("bar ?bend", "Barbender"),
               (r"^d\.? ?labou?r|daily|የቀን", "Daily Labour"), ("guard|ጥበቃ", "Guard"), ("gang", "Gang Leader"),
-              ("curing", "Water Curing"), ("time ?keep", "Timekeeper"), ("fu[el]{2} ?boy", "Fuel Boy"))
+              ("curing", "Water Curing"), ("fu[el]{2} ?boy", "Fuel Boy"))
 MATERIAL_KEYS = (("cement|ሲሚንቶ", "Cement (qtl)"), ("^sand|river sand|አሸዋ", "Sand (m3)"),
                  ("^(coarse )?gravel|aggregate|ጠጠር", "Gravel (m3)"), ("^stone|ድንጋይ", "Stone (m3)"))
 MACHINE_KEYS = {"dozer": "Dozer", "crane": "Crane Truck", "loader": "Loader", "dump truck": "Dump Truck",
                 "hdpe welding machine": "HDPE Welding Machine", "light vehicle": "Light Vehicle"}
+
+
+# ከሌበር (DL) ሙሉ በሙሉ የተወገዱ፤ አጻጻፍ ቢለያይም (ነጥብ፣ ክፍተት) ይያዛሉ
+REMOVED_LABOR = re.compile(r"sto?re?keeper|timekeeper|fore?man|mixeroper|mechanic|machineoper|truckmix|"
+                           r"batch(ing)?plant|surveyor|lightvd|lightvehicledriver|sh[aoe]+w[aoe]*r?truck|vibratoroper")
+
+
+def removed_labor(name):
+    return bool(REMOVED_LABOR.match(re.sub(r"[^a-z]", "", str(name or "").lower())))
+
+
+def without_removed(d):
+    """የተወገዱትን የሌበር ስሞች ከኖርምና ከወጪ መዝገብ ያወጣል"""
+    lab = ("ሌበር", "Labour")
+    return {**d,
+            "items": [{**it, "norms": {k: v for k, v in it["norms"].items()
+                                       if not (k[0] in lab and removed_labor(k[1]))}} for it in d["items"]],
+            "cost": [r for r in d["cost"] if not (r[4] in lab and removed_labor(r[5]))]}
 
 
 def map_resource(category, name, unit):
@@ -49,6 +66,8 @@ def map_resource(category, name, unit):
     low = " ".join(str(name).lower().split())
     u = re.sub(r"[\s.^]", "", str(unit or "").lower()).replace("³", "3")
     if cat == "ሌበር":
+        if removed_labor(name):
+            return None
         for pat, col in LABOR_KEYS:
             if re.search(pat, low):
                 return cat, col, "ሰው-ቀን", 1
@@ -77,6 +96,7 @@ def map_resource(category, name, unit):
 
 def merged_rates(d):
     """ነባሪ ዋጋዎች + በመዝገብና በስታንዳርድ የመጡ ስሞች። በመዝገብ የገባ የመጨረሻ ዋጋ ይቀድማል።"""
+    d = without_removed(d)
     out = {cat: [list(x) for x in DEFAULTS[cat]] for cat in DEFAULTS}
     index = {(cat, x[0]): x for cat in out for x in out[cat]}
     def add(cat, name, unit):
@@ -562,6 +582,7 @@ def match_std(description, unit="", items=()):
 
 def build(d):
     """d: project, site, overhead, date(ቀን,ወር,ዓ.ም), contract, items, work, cost, units, staff(አማራጭ)"""
+    d = without_removed(d)
     ITEMS = d["items"]
     NI = len(ITEMS) + 5; I0 = 8; I1 = I0 + NI - 1; TR = I1 + 1
     wb = Workbook()

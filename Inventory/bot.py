@@ -3307,13 +3307,12 @@ def dcba_export(uid, b):
                        WHERE project_id=%s AND day<=%s ORDER BY day, id""", (pid, day))
         costs = cur.fetchall()
         used = sorted({r["item_id"] for r in list(entries) + list(costs) if r["item_id"]})
-        items = []
-        if used:
-            cur.execute("""SELECT i.id, i.boq_no, i.item_no, i.description, i.unit, i.qty, i.rate,
-                               i.std_code, s.unit AS std_unit
-                           FROM boq_items i LEFT JOIN std_items s ON s.code=i.std_code
-                           WHERE i.id = ANY(%s) ORDER BY i.id""", (used,))
-            items = cur.fetchall()
+        # ሙሉ BOQ ይገባል፤ ኖርም የሚሞላው ሥራ/ወጪ ለተመዘገበባቸው ብቻ ነው
+        cur.execute("""SELECT i.id, i.boq_no, i.item_no, i.description, i.unit, i.qty, i.rate,
+                           i.std_code, s.unit AS std_unit
+                       FROM boq_items i LEFT JOIN std_items s ON s.code=i.std_code
+                       WHERE i.project_id=%s ORDER BY i.id""", (pid,))
+        items = cur.fetchall()
     if not entries and not costs:
         raise HRError("እስከዚህ ቀን ምንም የተመዘገበ ሥራ ወይም ወጪ የለም")
     codes, units, out_items = {}, {}, []
@@ -3321,7 +3320,7 @@ def dcba_export(uid, b):
         code = f"B{it['boq_no']}/{it['item_no']}"
         codes[it["id"]] = code
         norms = {}
-        for key, (need, unit) in _std_resources(it).items():
+        for key, (need, unit) in (_std_resources(it) if it["id"] in used else {}).items():
             norms[key], units[key] = need, unit
         out_items.append({"item_no": code, "description": it["description"], "unit": it["unit"],
                           "qty": float(it["qty"]), "rate": float(it["rate"]), "norms": norms})
@@ -3912,7 +3911,8 @@ async def api_hr(request):
         body = {}
     action = request.match_info["action"]
     if action == "dcba_export":
-        fname, content, no_price = dcba_export(uid, body or {})
+        # ትልቅ BOQ ሲሆን ቦቱ እንዳይቆም በሌላ thread ይሰራል
+        fname, content, no_price = await asyncio.to_thread(dcba_export, uid, body or {})
         caption = "📊 DCBA — ኤክሴሉን በኮምፒውተር ወይም በ Excel አፕ ይክፈቱ"
         if no_price:
             caption += "\n⚠️ ዋጋ የሌላቸው (ዋጋዎች ሺት ላይ ይሙሉ): " + ", ".join(no_price[:8])

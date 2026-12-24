@@ -394,15 +394,169 @@ def tr(x):
     return WORDS.get(x, x)
 
 
+# ================ BOQ ሥራ ስም → ስታንዳርድ ኮድ ማዛመጃ
+STD_PREFIX = "WWC-"
+
+
+def match_norm(s):
+    s = " ".join(str(s or "").lower().split())
+    return s.replace("³", "3").replace("²", "2")
+
+
+def match_kind(t):
+    # ቅደም ተከተሉ ወሳኝ ነው፦ "formwork for C-25 concrete column" ፎርምወርክ እንጂ ኮንክሪት አይደለም
+    for kind, pat in (
+        ("formwork", r"form ?-?work|shutter|ፎርም ?ወርክ"),
+        ("rebar", r"reinf|re-?bar|deformed bar|ፌሮ"),
+        ("hardcore", r"hard ?-?cor|ሃርድ ?ኮር|ሀርድ ?ኮር"),
+        ("masonry", r"mason|ግንብ"),
+        ("hcb", r"\bh[cb]{2}\b|hollow"),
+        ("plaster", r"plaster|ልስን"),
+        ("pipe", r"pipe|fitting|ቧንቧ"),
+        ("concrete", r"concrete|ኮንክሪት|አርማታ|\bc ?- ?\d{1,2}\b"),
+    ):
+        if re.search(pat, t):
+            return kind
+    return None
+
+
+def match_height(t):
+    """'low' (≤3ሜ / ሰብ ስትራክቸር)፣ 'high'፣ ወይም None"""
+    if re.search(r"above (the )?ground (level|floor)? ?slab", t):
+        return None
+    if re.search(r"above|super|\bover\b|>\s*=?\s*[23]|3\s*-\s*8|በላይ", t):
+        return "high"
+    if re.search(r"below|sub[ -]?struct|under|<\s*=?\s*[23]|0\s*-\s*3|up ?to|በታች|ድረስ", t):
+        return "low"
+    return None
+
+
+def match_pick(codes, why):
+    codes = [STD_PREFIX + c for c in codes]
+    return (codes[0] if len(codes) == 1 else None), codes, why
+
+
+def match_formwork(t):
+    off = bool(re.search(r"dismant|remov|strik|ማፍረስ|መፍታት", t))
+    if re.search(r"column|ኮለም|ምሰሶ", t):
+        m = ("002-05", "002-06")
+    elif re.search(r"ground beam|grade beam|footing|foundation|መሠረት|መሰረት", t):
+        m = ("002-03", "002-04")
+    elif re.search(r"lint[el]{2}|beam|ቢም", t):
+        m = ("002-07", "002-08")
+    elif re.search(r"wall|reservoir|ግድግዳ", t):
+        m = ("002-14", "002-15")
+    elif re.search(r"ground (floor )?slab", t):
+        m = ("002-01", "002-02")
+    elif re.search(r"slab|ስላብ", t):
+        if "steel panel" in t:
+            return match_pick([] if off else ["002-11"], "ስላብ፣ ስቲል ፓነል")
+        m = ("002-12", "002-13") if "sheet metal" in t else ("002-09", "002-10")
+    else:
+        return match_pick([], "ፎርምወርክ፦ አባሉ (column/beam/slab/wall) አልተጠቀሰም")
+    return match_pick([m[off]], "ፎርምወርክ" + (" ማፍረስ" if off else ""))
+
+
+def match_concrete(t):
+    if re.search(r"lean|1\s*:\s*4\s*:\s*8|\bc ?- ?[57]\b", t):
+        return match_pick(["004-01"], "ሊን ኮንክሪት")
+    g = re.search(r"\bc ?- ?(\d{2})\b", t)
+    if not g:
+        return match_pick([], "ኮንክሪት፦ ግሬድ (C-..) አልተጠቀሰም")
+    g, h = int(g.group(1)), match_height(t)
+    floor = bool(re.search(r"floor|slab on|ground slab|ወለል", t))
+    vertical = bool(re.search(r"column|wall|roof|reservoir|ኮለም|ግድግዳ", t))
+    why = f"ኮንክሪት C-{g}"
+
+    if re.search(r"kg ?/ ?m3|ኪ\.?ግ|batch|truck mix", t):      # ባቺንግ ፕላንት ተከታታይ
+        series = {20: (["004-15", "004-16"], ["004-17"]),
+                  25: (["004-18", "004-19", "004-20"], ["004-21"]),
+                  30: (["004-22"], ["004-23"]),
+                  35: (["004-24"], ["004-24"])}.get(g)
+        if not series:
+            return match_pick([], why + "፦ በስታንዳርዱ የለም")
+        low, high = series
+        return match_pick(high if h == "high" else low if h == "low" else list(dict.fromkeys(low + high)), why)
+
+    if g in (10, 15, 20):
+        return match_pick([{10: "004-02", 15: "004-03", 20: "004-04"}[g]], why)
+    series = {25: ("004-05", "004-06", ["004-07"]),
+              30: ("004-08", "004-09", ["004-10", "004-11"]),
+              35: ("004-12", "004-13", ["004-14"])}.get(g)
+    if not series:
+        return match_pick([], why + "፦ በስታንዳርዱ የለም")
+    fl, low, high = series
+    if floor:
+        return match_pick([fl], why + "፣ ወለል")
+    if h == "low":
+        return match_pick([low], why + "፣ ዝቅተኛ ከፍታ")
+    if h == "high":
+        if g == 30 and re.search(r"(>|above)\s*=?\s*3", t):
+            return match_pick(["004-11"], why + "፣ >3ሜ")
+        if g == 30 and re.search(r"(>|above)\s*=?\s*2", t):
+            return match_pick(["004-10"], why + "፣ >2ሜ")
+        return match_pick(high, why + "፣ ከፍ ያለ")
+    return match_pick([low, *high] if vertical else [fl, low, *high], why + "፦ ከፍታ/አባል ይምረጡ")
+
+
+def match_hardcore(t):
+    nums = [int(n) for n in re.findall(r"(\d{2})(?=\s*(?:cm|ሳ\.?ሜ|-|up))", t)]
+    if nums and 20 <= min(nums) and max(nums) <= 25:
+        return match_pick(["005-17"], "ሃርድኮር 20-25ሳ.ሜ")
+    if nums and 30 <= min(nums) and max(nums) <= 40:
+        return match_pick(["005-18"], "ሃርድኮር 30-40ሳ.ሜ")
+    return match_pick(["005-17", "005-18"], "ሃርድኮር፦ ውፍረት ይምረጡ")
+
+
+def match_rebar(t):
+    dias = (6, 8, 10, 12, 14, 16, 20, 24, 32)
+    m = re.search(r"(?:ø|#|φ|dia\.?|diameter)\s*-?\s*(\d{1,2})(?!\d)", t)
+    if not m or int(m.group(1)) not in dias:
+        return match_pick([], "ብረት፦ ዲያሜትር አልተጠቀሰም")
+    i, h = dias.index(int(m.group(1))), match_height(t)
+    low, high = f"003-{i + 1:02d}", f"003-{i + 10:02d}"
+    return match_pick([high] if h == "high" else [low] if h == "low" else [low, high], f"ብረት Ø{m.group(1)}")
+
+
+MATCH_RULES = {"formwork": match_formwork, "concrete": match_concrete, "hardcore": match_hardcore, "rebar": match_rebar}
+MATCH_UNITS = {"formwork": "m2", "concrete": "m3", "hardcore": "m2", "rebar": "kg"}
+
+
+def match_std(description, unit="", items=()):
+    """(code ወይም None, አማራጮች, ምክንያት)። items = standard.json ["items"]"""
+    t = match_norm(description)
+    kind = match_kind(t)
+    u = re.sub(r"[ .^]", "", match_norm(unit))
+    if kind in MATCH_RULES:
+        if u and u != MATCH_UNITS[kind]:
+            return None, [], f"መለኪያ አይገጥምም፦ {kind} {MATCH_UNITS[kind]} ነው፣ BOQ ላይ {unit}"
+        return MATCH_RULES[kind](t)
+    # ሌሎች ሥራዎች፦ ከተመሳሳይ ዓይነት ውስጥ ብቻ በቃላት ተመሳሳይነት፤ ምርጫው የተጠቃሚ ነው
+    words = lambda s: set(re.findall(r"[a-z0-9.:/]+|[\u1200-\u137f]+", match_norm(s)))
+    a, scored = words(t), []
+    for it in items:
+        if match_kind(match_norm(it["name"])) != kind or (u and re.sub(r"[ .^]", "", match_norm(it["unit"])) != u):
+            continue
+        b = words(it["name"])
+        score = len(a & b) / len(a | b) if a | b else 0
+        if score >= 0.25:
+            scored.append((score, it["code"]))
+    codes = [c for _, c in sorted(scored, reverse=True)[:5]]
+    exact = [it["code"] for it in items if match_norm(it["name"]) == t]
+    if len(exact) == 1:
+        return exact[0], exact, "ስሙ በትክክል ይገጥማል"
+    return None, codes, "ከአማራጮቹ ይምረጡ" if codes else "አልተገኘም"
+
+
 def build(d):
     """d: project, site, overhead, date(ቀን,ወር,ዓ.ም), contract, items, work, cost, units, staff(አማራጭ)"""
     ITEMS = d["items"]
     NI = len(ITEMS) + 5; I0 = 8; I1 = I0 + NI - 1; TR = I1 + 1
     wb = Workbook()
     names = ["Summary of Summary","Daily Summary","Weekly Summary","Summary","Measurement","Labor","Material","Machinery","Pipe & Fitting",
-             "Project Staff","Stationery","Fuel & Lubricant","Work Log","Cost Log","Norms","BOQ","Rates"]
+             "Project Staff","Stationery","Fuel & Lubricant","No Standard","Work Log","Cost Log","Norms","BOQ","Rates"]
     S = {n: wb.create_sheet(n) for n in names}; wb.remove(wb["Sheet"])
-    sos, daily, week, dcba, meas, lab, mat, mac, pipe, staff, stat, fuel, lw, lc, norm, boq, price = S.values()
+    sos, daily, week, dcba, meas, lab, mat, mac, pipe, staff, stat, fuel, lw, lc, norm, boq, price = [v for k, v in S.items() if k != "No Standard"]
     SOS = "'Summary of Summary'"
     D_KEY = f"{SOS}!$J$4"                       # የሪፖርት ቀን ቁልፍ
     def title(ws, sub, datecol):
@@ -449,7 +603,11 @@ def build(d):
         for k,col in enumerate("ABC",1): c(ws,r,k,f'=IF(BOQ!{col}{br}="","",BOQ!{col}{br})', wrap=False)
 
     # ---------------- መዝገቦች
-    NW, NC = len(d["work"]) + 200, len(d["cost"]) + 300
+    # ኖርም የሌላቸው የተሠሩ ሥራዎች፦ "No Standard" ሉህ ላይ Req እና Used ይሞላሉ
+    done_codes = {row[3] for row in d["work"] if row[5]}
+    missing = [(i, it) for i, it in enumerate(ITEMS) if not it["norms"] and it["item_no"] in done_codes]
+    FILL = [(i, it, cat) for i, it in missing for cat in ("Labour","Material","Machinery") for _ in range(3)]
+    NW, NC = len(d["work"]) + 200, len(d["cost"]) + 300 + len(FILL)
     def keyf(r): return f'=IF(OR(A{r}="",B{r}="",C{r}=""),"",C{r}*10000+B{r}*100+A{r})'
     for k,h in enumerate(["Day","Month","Year","Item No.","Plan Qty","Executed Qty","Key","Unit Rate","Plan Birr","Executed Birr","Note"],1): head(lw,1,k,h)
     for r in range(2,NW+2):
@@ -501,6 +659,35 @@ def build(d):
     for r,row in enumerate(d["cost"],2):
         day,mon,yr,item,cat,name,qty,pr_,req = row
         for k,v in zip(range(1,10),(day,mon,yr,safe(item),EN.get(cat,cat),safe(tr(name)),qty,pr_,req)): lc.cell(r,k).value=v
+
+    # ---------------- No Standard (በእጅ የሚሞላ)
+    ns = S["No Standard"]
+    c(ns,1,1,"ስታንዳርድ የሌላቸው ሥራዎች፦ ቢጫ ሕዋሶችን ይሙሉ (የሪፖርቱ ቀን Required እና Used)። ስም ከዝርዝሩ ይምረጡ።", bold=True, box=False, color="C00000", size=11)
+    for k,h in enumerate(["Item No.","Work Description","Category","Name","Unit","Executed Qty","Required Qty","Used Qty","Price (optional)","Check"],1): head(ns,3,k,h)
+    names_dv = DataValidation(type="list", formula1=f"Rates!$B$2:$B${PEND}", allow_blank=True); ns.add_data_validation(names_dv)
+    cat_dv = DataValidation(type="list", formula1='"Labour,Material,Machinery"', allow_blank=True); ns.add_data_validation(cat_dv)
+    base_row = len(d["cost"]) + 2
+    for n,(i,it,cat) in enumerate(FILL):
+        r, lr, br = 4+n, base_row+n, I0+i
+        c(ns,r,1,safe(it["item_no"])); c(ns,r,2,safe(it["description"])); c(ns,r,3,cat,**INP)
+        c(ns,r,4,None,**INP); c(ns,r,5,None,**INP); c(ns,r,6,f"=Measurement!J{br}",fmt=Q)
+        for k,fmt in ((7,Q),(8,Q),(9,M)): c(ns,r,k,None,fmt=fmt,**INP)
+        c(ns,r,10,f'=IF(D{r}="",IF(G{r}&H{r}="","","Name?"),"OK")')
+        cat_dv.add(f"C{r}"); names_dv.add(f"D{r}")
+        ref = f"'No Standard'!"
+        for k,v in zip((1,2,3), d["date"]): lc.cell(lr,k).value = v
+        for k,col in ((4,"A"),(5,"C"),(6,"D"),(7,"H"),(8,"I")):
+            lc.cell(lr,k).value = f'=IF({ref}H{r}="","",{ref}{col}{r})'
+            lc.cell(lr,k).number_format = "General"
+    if not FILL: c(ns,4,1,"ሁሉም የተሠሩ ሥራዎች ኖርም አላቸው።", box=False)
+    width(ns,{"A":12,"B":50,"C":13,"D":26,"E":10,"F":13,"G":14,"H":12,"I":15,"J":8}); ns.freeze_panes="C4"
+    nsr = lambda col: f"'No Standard'!${col}$4:${col}${3+max(len(FILL),1)}"
+    for i,it in missing:                  # የተሞላው Required → Norms (ለ 1 መለኪያ)
+        r = I0+i; base = f"IF(Measurement!J{r}>0,Measurement!J{r},Measurement!K{r})"
+        for cat,lst,c0 in RES:
+            for j,name in enumerate(lst):
+                col = L(c0+j)
+                norm.cell(r,c0+j).value = f'=IF({base}=0,0,SUMIFS({nsr("G")},{nsr("A")},$A{r},{nsr("C")},"{cat}",{nsr("D")},{col}$6)/{base})'
 
     # ---------------- Measurement
     title(meas,"Physical Work Progress (Measurement Certificate)",16)

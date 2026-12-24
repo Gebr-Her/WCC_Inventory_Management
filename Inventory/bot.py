@@ -3740,14 +3740,18 @@ def jsonable(o):
     return o
 
 def api(handler):
-    """BizError ን ወደ 400 JSON ይለውጣል"""
+    """ስህተቶችን ወደ JSON ይለውጣል"""
     async def wrapper(request):
         try:
             return await handler(request)
+        except web.HTTPException:
+            raise
         except BizError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
-        except (KeyError, ValueError, TypeError):
-            return web.json_response({"ok": False, "error": "ልክ ያልሆነ ጥያቄ"}, status=400)
+        except Exception as e:
+            log.exception("API error: %s", request.path)
+            return web.json_response(
+                {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}, status=500)
     return wrapper
 
 def need_viewer(uid, sid):

@@ -253,6 +253,8 @@ def formula_values(wb):
         if key in done:
             return done[key]
         v = sheets[sheet].get(ref)
+        if v is None:
+            return None
         if isinstance(v, str) and v.startswith("="):
             try:
                 if v not in parsed:
@@ -568,6 +570,18 @@ def build(d):
 
     # ---------------- ዋጋዎች
     cat_rates = {EN[k]: [(tr(n), tr(u), v) for n,u,v in rows] for k,rows in merged_rates(d).items()}
+    active = {r[3] for r in d["work"]} | {r[3] for r in d["cost"]}
+    ACT = {i for i, it in enumerate(ITEMS) if it["item_no"] in active}
+    used_res = {(EN.get(k, k), tr(n)) for it in ITEMS for (k, n) in it["norms"]}
+    used_res |= {(EN.get(r[4], r[4]), tr(r[5])) for r in d["cost"]}
+    worked = {r[3] for r in d["work"] if r[5]}
+    # ኖርም የሌለው የተሠራ ሥራ ካለ "No Standard" ላይ ማንኛውንም ግብአት ለመምረጥ ሁሉም ዓምዶች ይቀራሉ
+    need_all = any(not it["norms"] and it["item_no"] in worked for it in ITEMS)
+    NCOL = {}
+    for cat in ("Labour", "Material", "Machinery"):
+        cat_rates[cat].sort(key=lambda x: (cat, x[0]) not in used_res)
+        n_used = sum((cat, x[0]) in used_res for x in cat_rates[cat])
+        NCOL[cat] = len(cat_rates[cat]) if need_all else max(1, n_used)
     def block(cat, minimum):
         lst = [tuple(x) for x in cat_rates[cat]]
         return pad(lst, max(minimum, len(lst)), (None, None, None))
@@ -635,7 +649,7 @@ def build(d):
     # ---------------- ኖርም
     RES, c0 = [], 4
     for cat in ("Labour","Material","Machinery"):
-        lst = [x[0] for x in cat_rates[cat]]; RES.append((cat, lst, c0)); c0 += len(lst)
+        lst = [x[0] for x in cat_rates[cat][:NCOL[cat]]]; RES.append((cat, lst, c0)); c0 += len(lst)
     NORM_COST_COL = c0                          # ከመጨረሻው ግብአት ቀጥሎ ያለው ዓምድ
     c(norm,1,1,"Norms: resources per 1 unit of work (Req = executed qty × norm).", bold=True, color="C00000", box=False, size=11)
     for k,h in enumerate(["Item No.","Work Description","Unit"],1): head(norm,5,k,h,7,k)
@@ -645,6 +659,7 @@ def build(d):
             head(norm,6,c0+j,f"=Rates!B{PR[cat][j]}",7,c0+j); width(norm,{L(c0+j):11})
     for i in range(NI):
         r=I0+i; itemcols(norm,r,i)
+        if i not in ACT: continue
         for cat,lst,c0 in RES:
             for j in range(len(lst)): c(norm,r,c0+j,None,fmt='0.###',**INP)
     for i,it in enumerate(ITEMS):
@@ -702,6 +717,9 @@ def build(d):
         blank=f'$A{r}=""'
         def f(k,expr,fmt): c(meas,r,k,f'=IF({blank},0,{expr})',fmt=fmt)
         f(4,f"BOQ!D{br}",Q); f(5,f"BOQ!G{br}",P)
+        if i not in ACT:
+            f(14,f"BOQ!E{br}",M)
+            continue
         f(6,f"SUMIFS({WP},{WI},$A{r},{on(WK)})",Q); f(7,f"SUMIFS({WP},{WI},$A{r},{upto(WK)})",Q)
         f(10,f"SUMIFS({WE},{WI},$A{r},{on(WK)})",Q); f(11,f"SUMIFS({WE},{WI},$A{r},{upto(WK)})",Q)
         for k,sc in ((8,"F"),(9,"G"),(12,"J"),(13,"K")): f(k,f"IF(D{r}=0,0,{sc}{r}/D{r})",P)
@@ -736,7 +754,9 @@ def build(d):
         top=I0+1; last=top+NI-1; unas=last+1; tot=unas+1
         for i in range(NI):
             r=top+i; br=I0+i; itemcols(ws,r,i)
-            c(ws,r,4,f"=BOQ!D{br}",fmt=Q); c(ws,r,5,f"=Measurement!J{br}",fmt=Q)
+            c(ws,r,4,f"=BOQ!D{br}",fmt=Q)
+            if i not in ACT: continue
+            c(ws,r,5,f"=Measurement!J{br}",fmt=Q)
             for j in range(n):
                 pc=first_c+2*j; nl=L(nc0+j)
                 c(ws,r,pc,f"=$E{r}*N(Norms!{nl}{br})",fmt=Q)
@@ -839,6 +859,9 @@ def build(d):
             c(dcba,r,1,None); c(dcba,r,2,"Unallocated (no executed work)",color="C00000")
         else:
             itemcols(dcba,r,i); dcba.cell(r,3).value=None
+        if not isun and i not in ACT:
+            c(dcba,r,pf+7,f"=BOQ!D{I0+i}",fmt=Q)
+            continue
         for p in (0,1):
             if not isun:
                 c(dcba,r,3+p,f"=Measurement!{'OP'[p]}{I0+i}",fmt=M); c(dcba,r,5+p,f"=Measurement!{'QR'[p]}{I0+i}",fmt=M)
@@ -965,6 +988,7 @@ def build(d):
     head(norm,5,nc,"Unit Norm Cost",7,nc); width(norm,{L(nc):16})
     for i in range(NI):
         r = I0+i
+        if i not in ACT: continue
         cost = "+".join(f"N({L(k0+m)}{r})*'{RS[cat][0]}'!{L(6+2*m)}$8" for cat,lst,k0 in RES for m in range(len(lst)))
         c(norm,r,nc,"="+(cost or "0"),fmt=M)
     for k,h in ((12,"Unit Norm Cost"),(13,"Plan Cost"),(14,"Executed Norm Cost")): head(lw,1,k,h); width(lw,{L(k):16})

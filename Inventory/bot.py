@@ -27,7 +27,7 @@
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
 """
 import html
-import os, io, re, json, math, hmac, time, hashlib, logging, asyncio, urllib.parse
+import os, io, re, json, math, hmac, time, base64, hashlib, logging, asyncio, urllib.parse
 from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 from decimal import Decimal
@@ -4176,7 +4176,7 @@ def build_bot():
 async def main():
     init_db()
     bot_app = build_bot()
-    web_app = web.Application(middlewares=[perm_mw])
+    web_app = web.Application(middlewares=[perm_mw], client_max_size=12 * 1024 * 1024)   # ድሮይንግ ለመጫን
     forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ (ሰንጠረዦቹንም ይፈጥራል)
     xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
     await bot_app.initialize()
@@ -4235,9 +4235,14 @@ button{background:var(--blue);color:#fff;border:0;font-weight:600}button.sec{bac
 label,small{color:var(--mute);font-size:12px}.tabs button{background:var(--card);color:var(--ink)}.tabs button.on{background:var(--blue);color:#fff}
 .li{display:flex;justify-content:space-between;gap:8px;border-top:1px solid #9aa6b833;padding:8px 0}.li button{width:auto;padding:4px 10px}
 b.num{float:right}
+#viewer{display:none;position:sticky;top:0;z-index:5;background:var(--card);border-radius:12px;padding:6px;margin:8px 0;box-shadow:0 3px 10px #0003}
+#viewer .row button{padding:6px}#pages{overflow:auto;height:42vh;background:#fff;border-radius:8px}
+#viewer.big #pages{height:75vh}#pages img,#pages canvas{display:block;width:100%;height:auto;margin-bottom:6px}
+#vname{color:var(--mute);font-size:12px;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 </style></head><body>
 <select id="proj"></select>
 <div class="row tabs"><button data-t="take">📐 ቴክ ኦፍ</button><button data-t="pay">💳 ፔመንት</button><button data-t="cash">💵 ፔቲ ካሽ</button></div>
+<div id="viewer"><small id="vname"></small><div class="row"><button class="sec" id="zout">➖</button><button class="sec" id="zin">➕</button><button class="sec" id="vbig">↕️</button><button class="sec" id="vclose">✕</button></div><div id="pages"></div></div>
 <div id="view"></div>
 <script>
 const tg=window.Telegram&&Telegram.WebApp;tg&&tg.ready(),tg&&tg.expand();
@@ -4255,6 +4260,47 @@ async function busy(btn,fn){btn.disabled=true;try{await fn()}catch(e){}btn.disab
 function on(id,fn){const e=$(id);if(e)e.onclick=()=>busy(e,fn)}
 const xlsx=async(b)=>{await api("export",b);say("✅ ኤክሴሉ በቴሌግራም ተልኮልዎታል")};
 
+// ---------- ድሮይንግ ----------
+const PDFJS="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+let DID=null,ZOOM=1,VURL=null,SEQ=0;
+const zoom=z=>{ZOOM=Math.min(6,Math.max(1,z));$("pages").querySelectorAll("img,canvas").forEach(e=>e.style.width=ZOOM*100+"%")};
+function closeDrawing(){SEQ++;DID=null;$("viewer").style.display="none";$("pages").innerHTML="";if(VURL)URL.revokeObjectURL(VURL);VURL=null}
+const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=no;document.head.appendChild(s)});
+async function openDrawing(id){
+  closeDrawing();const seq=SEQ;
+  const d=await api("dr_get",{id});if(seq!=SEQ)return;
+  DID=id;ZOOM=1;$("viewer").style.display="block";$("vname").textContent="📎 "+d.name;
+  const bytes=Uint8Array.from(atob(d.data),c=>c.charCodeAt(0)),box=$("pages");
+  if(d.mime!="application/pdf"){VURL=URL.createObjectURL(new Blob([bytes],{type:d.mime}));const img=new Image();img.src=VURL;box.appendChild(img);return}
+  box.textContent="PDF በመክፈት ላይ...";
+  try{
+    if(!window.pdfjsLib)await loadScript(PDFJS+"pdf.min.js");
+    pdfjsLib.GlobalWorkerOptions.workerSrc=PDFJS+"pdf.worker.min.js";
+    const pdf=await pdfjsLib.getDocument({data:bytes,isEvalSupported:false}).promise;if(seq!=SEQ)return;box.textContent="";
+    for(let n=1;n<=Math.min(pdf.numPages,20);n++){
+      const page=await pdf.getPage(n),v=page.getViewport({scale:1}),vp=page.getViewport({scale:Math.min(3,2200/v.width)});
+      const c=document.createElement("canvas");c.width=vp.width;c.height=vp.height;c.style.width=ZOOM*100+"%";
+      if(seq!=SEQ)return;box.appendChild(c);await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise}
+    if(pdf.numPages>20)box.append("… የመጀመሪያዎቹ 20 ገጾች ብቻ ታይተዋል")
+  }catch(e){if(seq==SEQ)box.textContent="PDF መክፈት አልተቻለም። ኢንተርኔትዎን ያረጋግጡ።"}}
+$("zin").onclick=()=>zoom(ZOOM*1.4);$("zout").onclick=()=>zoom(ZOOM/1.4);
+$("vbig").onclick=()=>$("viewer").classList.toggle("big");$("vclose").onclick=closeDrawing;
+const b64=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(",")[1]);r.onerror=no;r.readAsDataURL(f)});
+async function drawings(){
+  const item=val("item"),L=await api("dr_list",{item_id:item});if(item!=val("item")||!$("drlist"))return;
+  $("drlist").innerHTML=L.map(x=>`<div class="li"><div>${x.mime=="application/pdf"?"📄":"🖼"} ${esc(x.name)}<br><small>${x.item_no?"አይተም "+esc(x.item_no):"ለመላው ፕሮጀክት"}${x.mine?" · ለዚህ ሥራ":""}</small></div><div class="row" style="flex:0"><button data-open="${x.id}">👁</button><button class="sec" data-rm="${x.id}">✕</button></div></div>`).join("")||"<div><small>ድሮይንግ የለም</small></div>";
+  $("drlist").querySelectorAll("[data-open]").forEach(e=>e.onclick=()=>busy(e,()=>openDrawing(+e.dataset.open)));
+  $("drlist").querySelectorAll("[data-rm]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ድሮይንጉ ይሰረዝ?"))return;await api("dr_delete",{id:e.dataset.rm});if(DID==e.dataset.rm)closeDrawing();await drawings()}))}
+async function upload(files){
+  const item=$("drproj").checked?null:val("item");let last=null;
+  try{for(const f of files){
+    if(f.size>8*1024*1024){say(f.name+"፦ ከ 8 MB ይበልጣል");continue}
+    $("drmsg").textContent="⏳ በመጫን ላይ፦ "+f.name;
+    last=(await api("dr_add",{item_id:item,name:f.name,data:await b64(f)})).id}
+  }finally{if($("drmsg"))$("drmsg").textContent="";if($("drfile"))$("drfile").value=""}
+  await drawings();if(last)await openDrawing(last)}
+document.addEventListener("paste",e=>{const f=[...(e.clipboardData?.files||[])];if(f.length&&$("drfile")){e.preventDefault();upload(f).catch(()=>{})}});
+
 async function take(){
   ITEMS=await api("items");
   if(!ITEMS.length){$("view").innerHTML='<div class="card">ይህ ፕሮጀክት BOQ የለውም። መጀመሪያ BOQ ኤክሴሉን ያስገቡ።</div>';return}
@@ -4264,6 +4310,8 @@ async function take(){
   ${field("loc","ቦታ / መግለጫ")}<div class="row">${field("t","T (ብዛት)","number")}${field("l","ርዝመት","number")}${field("w","ስፋት","number")}${field("h","ቁመት","number")}</div>
   ${field("day","ቀን","date",M.today)}<div>ብዛት፦ <b class="num" id="q">0</b></div><button id="save">መዝግብ</button></div>
   <div class="card" id="list"></div>
+  <div class="card"><b>📎 ድሮይንጎች</b><label style="display:block"><input type="checkbox" id="drproj" style="width:auto"> ለመላው ፕሮጀክት (ለአንድ ሥራ ብቻ ካልሆነ)</label>
+  <input type="file" id="drfile" accept="image/png,image/jpeg,image/webp,application/pdf" multiple><small id="drmsg">ስክሪንሾት፣ ፎቶ ወይም PDF (እስከ 8 MB)</small><div id="drlist"></div></div>
   ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}
   <button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>`;
   const cur=()=>ITEMS.find(i=>i.id==val("item"));
@@ -4274,13 +4322,16 @@ async function take(){
     $("left").innerHTML=`ውል ${fmt(i.qty)} · የተሠራ ${fmt(done)} · ${left<0?"⚠️ ከውል ያለፈ "+fmt(-left):"ቀሪ "+fmt(left)} ${esc(i.unit)}`;
     if($("open"))$("open").value=+i.opening||"";calc();
     const L=await api("tk_list",{item_id:i.id});
-    $("list").innerHTML="<b>የገቡ ልኬቶች</b>"+(L.length?L.map(x=>`<div class="li"><div>${esc(x.location)||"—"}<br><small>${esc(x.day)} · ${["t","l","w","h"].map(k=>x[k]).filter(v=>v!=null).join(" × ")} = ${fmt(x.qty)}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join(""):"<div><small>የለም</small></div>");
+    $("list").innerHTML="<b>የገቡ ልኬቶች</b>"+(L.length?L.map(x=>`<div class="li"><div>${esc(x.location)||"—"}<br><small>${esc(x.day)} · ${["t","l","w","h"].map(k=>x[k]).filter(v=>v!=null).join(" × ")} = ${fmt(x.qty)}</small>${x.drawing_id?` <a href="#" data-dr="${x.drawing_id}">📎</a>`:""}</div><button class="sec" data-del="${x.id}">✕</button></div>`).join(""):"<div><small>የለም</small></div>");
+    $("list").querySelectorAll("[data-dr]").forEach(e=>e.onclick=ev=>{ev.preventDefault();openDrawing(+e.dataset.dr).catch(()=>{})});
+    drawings().catch(()=>{});
     $("list").querySelectorAll("[data-del]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ይሰረዝ?"))return;await api("tk_delete",{item_id:i.id,id:e.dataset.del});await reload()}))}
   async function reload(){ITEMS=await api("items");await pick()}
   function fill(){$("item").innerHTML=ITEMS.filter(i=>i.boq_no==val("bill")).map(i=>`<option value="${i.id}">${esc(i.item_no)} — ${esc(i.description.slice(0,70))}</option>`).join("");pick()}
   $("bill").onchange=fill;$("item").onchange=pick;fill();
-  on("save",async()=>{await api("tk_add",{item_id:val("item"),location:val("loc"),t:val("t"),l:val("l"),w:val("w"),h:val("h"),day:val("day")});["loc","t","l","w","h"].forEach(k=>$(k).value="");await reload()});
+  on("save",async()=>{await api("tk_add",{item_id:val("item"),location:val("loc"),t:val("t"),l:val("l"),w:val("w"),h:val("h"),day:val("day"),drawing_id:DID});["loc","t","l","w","h"].forEach(k=>$(k).value="");await reload()});
   on("openb",async()=>{await api("opening_set",{item_id:val("item"),qty:val("open")});await reload();say("✅ ተቀምጧል")});
+  $("drfile").onchange=e=>upload([...e.target.files]).catch(()=>{});
   on("x",()=>xlsx({what:"takeoff"}))}
 
 async function pay(day){
@@ -4324,7 +4375,7 @@ async function cash(){
 function show(){
   const allowed={take:P.take,pay:P.pay,cash:P.cash};if(!allowed[tab])tab=Object.keys(allowed).find(k=>allowed[k]);
   document.querySelectorAll(".tabs button").forEach(b=>{b.hidden=!allowed[b.dataset.t];b.className=b.dataset.t==tab?"on":""});
-  $("view").innerHTML="";({take,pay,cash})[tab]().catch(()=>{})}
+  closeDrawing();$("view").innerHTML="";({take,pay,cash})[tab]().catch(()=>{})}
 document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{if(P){tab=b.dataset.t;show()}});
 (async()=>{M=await api("projects");CY=M.year;CM=M.month;
   if(!M.projects.length){$("view").innerHTML='<div class="card">ፈቃድ ያለዎት ፕሮጀክት የለም።</div>';return}
@@ -4381,6 +4432,16 @@ def _build_forms():
         heads NUMERIC(10,2), qty NUMERIC(16,3), price NUMERIC(16,2),
         amount NUMERIC(16,2) NOT NULL, by_user BIGINT);
     """
+    SCHEMA += """
+    CREATE TABLE IF NOT EXISTS fm_drawing (
+        id SERIAL PRIMARY KEY,
+        project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+        item_id INT REFERENCES boq_items(id) ON DELETE SET NULL,
+        name TEXT NOT NULL, mime TEXT NOT NULL, size INT NOT NULL, data BYTEA NOT NULL,
+        by_user BIGINT, created_at TIMESTAMP DEFAULT NOW());
+    ALTER TABLE fm_takeoff ADD COLUMN IF NOT EXISTS drawing_id INT REFERENCES fm_drawing(id) ON DELETE SET NULL;
+    """
+    MAX_DRAWING = 8 * 1024 * 1024
     INFO_KEYS = ("client", "consultant", "contractor_rep", "consultant_rep", "manager", "engineer")
 
 
@@ -4472,20 +4533,25 @@ def _build_forms():
         if not 0 < qty < 1e12:
             err("ብዛቱ ልክ አይደለም")
         day = A["_day"](b.get("day"))
+        drawing = None
+        if b.get("drawing_id"):
+            drawing = A["_int"](b["drawing_id"], "ድሮይንግ")
+            if not query("SELECT 1 AS x FROM fm_drawing WHERE id=%s AND project_id=%s", (drawing, it["project_id"])):
+                err("ድሮይንጉ አልተገኘም")
         with A["db"]() as c:                 # ሁለቱም ወይም ምንም
             cur = c.cursor()
             cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
                            VALUES (%s,'done',%s,%s,%s) RETURNING id""", (it["id"], qty, day, uid))
             eid = cur.fetchone()["id"]
-            cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h)
-                           VALUES (%s,%s,%s,%s,%s,%s)""",
-                        (eid, text(b.get("location"), "ቦታ", False), *dims))
+            cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                        (eid, text(b.get("location"), "ቦታ", False), *dims, drawing))
         return {"ok": True, "qty": qty}
 
 
     def tk_list(uid, b):
         it, _ = the_item(uid, b.get("item_id"), TAKE_ROLES + CASH_ROLES)
-        return query("""SELECT t.id, t.location, t.t, t.l, t.w, t.h, e.qty, e.day FROM fm_takeoff t
+        return query("""SELECT t.id, t.location, t.t, t.l, t.w, t.h, t.drawing_id, e.qty, e.day FROM fm_takeoff t
                         JOIN boq_entries e ON e.id=t.entry_id WHERE e.item_id=%s ORDER BY t.id DESC""",
                      (it["id"],))
 
@@ -4521,6 +4587,70 @@ def _build_forms():
         run(f"""INSERT INTO fm_info (project_id, {','.join(INFO_KEYS)}) VALUES (%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT (project_id) DO UPDATE SET {','.join(f'{k}=EXCLUDED.{k}' for k in INFO_KEYS)}""",
             (pid, *vals))
+        return {"ok": True}
+
+
+    # ============================== ድሮይንግ ==============================
+    def file_type(data):
+        """ዓይነቱ የሚታወቀው በፋይሉ ይዘት እንጂ በስሙ አይደለም"""
+        if data.startswith(b"\x89PNG"):
+            return "image/png"
+        if data.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "image/webp"
+        if data.startswith(b"%PDF"):
+            return "application/pdf"
+        return None
+
+
+    def dr_add(uid, b):
+        pid, role = need(uid, b.get("project_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        item_id = None
+        if b.get("item_id"):
+            it, _ = the_item(uid, b["item_id"], TAKE_ROLES)
+            if it["project_id"] != pid:
+                err("ሥራው የዚህ ፕሮጀክት አይደለም")
+            item_id = it["id"]
+        try:
+            data = base64.b64decode(str(b.get("data") or ""), validate=True)
+        except ValueError:
+            err("ፋይሉ አልተነበበም")
+        if not data or len(data) > MAX_DRAWING:
+            err("ፋይሉ ከ 8 MB መብለጥ የለበትም")
+        mime = file_type(data)
+        if not mime:
+            err("ፎቶ (PNG, JPG, WEBP) ወይም PDF ብቻ ይላኩ። DWG ከሆነ ወደ PDF ይቀይሩት")
+        r = query("""INSERT INTO fm_drawing (project_id, item_id, name, mime, size, data, by_user)
+                     VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                  (pid, item_id, text(b.get("name"), "ስም", False) or "drawing", mime, len(data), data, uid))
+        return {"ok": True, "id": r[0]["id"]}
+
+
+    def dr_list(uid, b):
+        """የፕሮጀክቱ ድሮይንጎች በሙሉ (የተመረጠው ሥራ ያላቸው ቀድመው)"""
+        pid, _ = need(uid, b.get("project_id"), TAKE_ROLES + CASH_ROLES)
+        item_id = A["_int"](b.get("item_id") or 0)
+        return query("""SELECT d.id, d.name, d.mime, i.item_no, COALESCE(d.item_id=%s, FALSE) AS mine
+                        FROM fm_drawing d LEFT JOIN boq_items i ON i.id=d.item_id
+                        WHERE d.project_id=%s ORDER BY mine DESC, d.id DESC""", (item_id, pid))
+
+
+    def dr_get(uid, b):
+        pid, _ = need(uid, b.get("project_id"), TAKE_ROLES + CASH_ROLES)
+        r = query("SELECT name, mime, data FROM fm_drawing WHERE id=%s AND project_id=%s",
+                  (A["_int"](b.get("id")), pid))
+        if not r:
+            err("ድሮይንጉ አልተገኘም")
+        return {"name": r[0]["name"], "mime": r[0]["mime"],
+                "data": base64.b64encode(bytes(r[0]["data"])).decode()}
+
+
+    def dr_delete(uid, b):
+        pid, role = need(uid, b.get("project_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        run("DELETE FROM fm_drawing WHERE id=%s AND project_id=%s", (A["_int"](b.get("id")), pid))
         return {"ok": True}
 
 
@@ -4732,8 +4862,9 @@ def _build_forms():
     def takeoff_xlsx(pid, day):
         name, info = context(pid)
         recs = query("""SELECT i.boq_no, i.boq_name, i.item_no, i.description, i.unit,
-                            t.location, t.t, t.l, t.w, t.h, e.qty, e.day
+                            t.location, t.t, t.l, t.w, t.h, e.qty, e.day, d.name AS drawing
                         FROM fm_takeoff t JOIN boq_entries e ON e.id=t.entry_id
+                        LEFT JOIN fm_drawing d ON d.id=t.drawing_id
                         JOIN boq_items i ON i.id=e.item_id
                         WHERE i.project_id=%s AND e.day<=%s ORDER BY i.id, e.day, t.id""", (pid, day))
         if not recs:
@@ -4756,7 +4887,7 @@ def _build_forms():
                 for x in lines:
                     dims = [None if x[k] is None else float(x[k]) for k in ("t", "l", "w", "h")]
                     q = f'=ROUND(PRODUCT(D{r}:G{r}),3)'
-                    row_out(ws, r, [None, safe(x["location"]), safe(x["unit"])] + dims + [q, str(x["day"])])
+                    row_out(ws, r, [None, safe(x["location"]), safe(x["unit"])] + dims + [q, safe(str(x["day"]) + (f" · {x['drawing']}" if x["drawing"] else ""))])
                     r += 1
                 row_out(ws, r, [None, "Total", None, None, None, None, None, f"=SUM(H{first}:H{r-1})", None], True)
                 r += 1
@@ -4927,7 +5058,7 @@ def _build_forms():
 
 
     ACTIONS = {f.__name__: f for f in (
-        projects, items, tk_add, tk_list, tk_delete, opening_set, info_get, info_set,
+        projects, items, dr_add, dr_list, dr_get, dr_delete, tk_add, tk_list, tk_delete, opening_set, info_get, info_set,
         pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete)}
 
 

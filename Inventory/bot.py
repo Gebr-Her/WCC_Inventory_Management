@@ -5316,47 +5316,6 @@ def _build_xls():
         return f"የተሠራ ሥራ {len(entries)}፣ ወጪ {costs}"
 
 
-    # በፕሮጀክት ስሞች ውስጥ ብዙ ጊዜ የሚገኙ፣ ፕሮጀክቱን የማይለዩ ቃላት
-    COMMON_WORDS = set("town city water supply project boq payment pay certificate no final draft xlsx xlsm "
-                       "and of the for ፕሮጀክት ውሃ ዉሃ አቅርቦት ከተማ ፔመንት የ".split())
-
-
-    def name_words(name):
-        return {w for w in title(name).split() if w not in COMMON_WORDS and len(w) > 2 and not w.isdigit()}
-
-
-    def pick_project(names, item_nos, projects, items):
-        """ፕሮጀክቱን ራሱ ይለያል፦ ሙሉ ስም → ተመሳሳይ ቃል (ለምሳሌ ግሽራቤል) → የአይተም ቁጥሮች"""
-        have = {}
-        for i in items:
-            have.setdefault(i["project_id"], set()).add(norm(i["item_no"]))
-        pool = [p for p in projects if p["id"] in have]
-        if not pool:
-            raise B["BizError"]("ምንም BOQ የገባለት ፕሮጀክት የለም፤ መጀመሪያ BOQ ያስገቡ")
-        for name in names:
-            exact = [p for p in pool if title(p["name"]) == title(name)]
-            if len(exact) == 1:
-                return exact[0]
-        similar = []
-        for name in names:
-            words = name_words(name)
-            similar = [p for p in pool if words & name_words(p["name"])]
-            if similar:
-                break
-        if len(similar) == 1:
-            return similar[0]
-        if len(pool) == 1:
-            return pool[0]
-        cand = similar or pool
-        score = {p["id"]: len(item_nos & have[p["id"]]) for p in cand}
-        best = max(score.values())
-        top = [p for p in cand if score[p["id"]] == best]
-        if len(top) == 1 and best and (similar or best >= 0.8 * len(item_nos)):
-            return top[0]
-        raise B["BizError"]("የትኛው ፕሮጀክት እንደሆነ መለየት አልተቻለም። ከእነዚህ አንዱን መግለጫ (caption) ላይ ጽፈው "
-                            "ፋይሉን ይላኩ:\n" + "\n".join("• " + p["name"] for p in cand[:15]))
-
-
     def pick_bill(sheet, hint, sheet_nos, mine):
         """የሺቱ BOQ ቁጥር፦ የአይተም ቁጥሮች፣ የሺቱ ስም እና «Bill No» ርዕስ አንድ ላይ ይታያሉ"""
         lead = re.match(r"\D*?(\d+)", sheet)
@@ -5376,20 +5335,19 @@ def _build_xls():
         return top[0] if len(top) == 1 and any(best) else None
 
 
-    def imp_pay(uid, cur, rows, caption="", file_name=""):
+    def imp_pay(uid, cur, rows, project_id=None):
         cur.execute("SELECT id, name FROM hr_projects WHERE active")
         projects = cur.fetchall()
         cur.execute("""SELECT i.id, i.project_id, i.boq_no, i.boq_name, i.item_no, i.description FROM boq_items i
                        JOIN hr_projects p ON p.id=i.project_id AND p.active""")
         items = cur.fetchall()
 
-        first = rows[0][1] if rows else None
-        if not first:
+        if not rows:
             raise B["BizError"]("ከርዕሱ በታች የቀድሞ መጠን (previous qty) ያለው ረድፍ የለም")
-        names = [n for n in ((caption or "").strip(), txt(first, "project"), first["_ctx"].get("project", ""),
-                             re.sub(r"\.xls[xm]$", "", file_name or "", flags=re.I)) if n]
-        project = pick_project(names, {norm(txt(r, "item_no")) for _, r in rows if txt(r, "item_no")},
-                               projects, items)
+        project = next((p for p in projects if p["id"] == project_id), None)
+        if not project:
+            raise B["BizError"]("መጀመሪያ ፕሮጀክት ይምረጡ")
+        in_file = txt(rows[0][1], "project") or rows[0][1]["_ctx"].get("project", "")
         cur.execute("SELECT 1 FROM fm_cert WHERE project_id=%s LIMIT 1", (project["id"],))
         if cur.fetchone():
             raise B["BizError"](f"«{project['name']}» ፔመንት ተዘግቶበታል፤ መነሻ አይቀየርም")
@@ -5441,6 +5399,8 @@ def _build_xls():
             cur.execute("""INSERT INTO fm_opening (item_id, qty) VALUES (%s,%s)
                            ON CONFLICT (item_id) DO UPDATE SET qty=EXCLUDED.qty""", (item_id, round(qty, 3)))
         msg = f"ፕሮጀክት «{project['name']}»፦ የ {len(totals)} አይተሞች መነሻ።"
+        if in_file:
+            msg += f"\nፋይሉ ላይ የተጻፈው ስም: {in_file}"
         if skipped:
             msg += f"\n⚠️ ያልተመሳሰሉ {len(skipped)} ረድፎች ተዘለዋል: " + "፣ ".join(skipped[:10])
         return msg + "\nፔመንቱን በ «ቴክ ኦፍ · ፔመንት» አፕ ላይ ይዝጉ"
@@ -5501,7 +5461,7 @@ def _build_xls():
         return B["boq_import"](uid, None, (data, [], 0, []))
 
 
-    def run_import(uid, kind, content, file_name="", caption=""):
+    def run_import(uid, kind, content, file_name="", caption="", project_id=None):
         wb = load_workbook(io.BytesIO(content), data_only=True)
         if kind == "boq":
             msg = imp_boq(uid, wb, file_name, caption)
@@ -5517,7 +5477,7 @@ def _build_xls():
         fn = {"store": imp_store, "dcba": imp_dcba, "take": imp_take, "pay": imp_pay, "cash": imp_cash}[kind]
         with B["db"]() as c:      # ሁሉም ወይም ምንም
             cur = c.cursor()
-            msg = fn(uid, cur, rows, caption, file_name) if kind == "pay" else fn(uid, cur, rows)
+            msg = fn(uid, cur, rows, project_id) if kind == "pay" else fn(uid, cur, rows)
             B["audit"](cur, uid, "import", None, f"{KINDS[kind]}: {msg}")
         return f"✅ {KINDS[kind]} ገብቷል: {msg}"
 
@@ -5536,13 +5496,42 @@ def _build_xls():
         raise ApplicationHandlerStop
 
 
+    def project_keyboard():
+        with B["db"]() as c:
+            cur = c.cursor()
+            cur.execute("""SELECT p.id, p.name FROM hr_projects p WHERE p.active
+                           AND EXISTS (SELECT 1 FROM boq_items i WHERE i.project_id=p.id)
+                           ORDER BY p.name LIMIT 90""")
+            found = cur.fetchall()
+        if not found:
+            return None
+        return Kb([[Btn("🏗 " + p["name"], callback_data=f"xim:pay:{p['id']}")] for p in found] + [B["BACK"]])
+
+
     async def pick(update, ctx):
         q = update.callback_query
         await q.answer()
-        kind = q.data.split(":")[1]
+        parts = q.data.split(":")
+        kind = parts[1]
         if B["is_admin"](q.from_user.id):
             ctx.user_data.clear()
             ctx.user_data["xkind"] = kind
+            if kind == "pay":
+                if len(parts) < 3:          # መጀመሪያ ፕሮጀክት ይመረጣል
+                    kb = project_keyboard()
+                    await q.edit_message_text("🏗 ፕሮጀክት ይምረጡ:" if kb else "BOQ የገባለት ፕሮጀክት የለም፤ መጀመሪያ BOQ ያስገቡ።",
+                                              reply_markup=kb or Kb([B["BACK"]]))
+                    raise ApplicationHandlerStop
+                pid = int(parts[2])
+                ctx.user_data["xpid"] = pid
+                with B["db"]() as c:
+                    cur = c.cursor()
+                    cur.execute("SELECT name FROM hr_projects WHERE id=%s", (pid,))
+                    found = cur.fetchone()
+                await q.edit_message_text(
+                    f"{KINDS[kind]}\n🏗 የተመረጠ ፕሮጀክት: {found['name'] if found else '?'}\n"
+                    "የፔመንት ኤክሴሉን (.xlsx / .xlsm) ይላኩ።", reply_markup=Kb([B["BACK"]]))
+                raise ApplicationHandlerStop
             need = ("item no፣ previous qty (ወይም መነሻ)" if kind == "pay"
                     else "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split()))
             await q.edit_message_text(f"{KINDS[kind]}\nየኤክሴል ፋይሉን (.xlsx / .xlsm) ይላኩ።\nግዴታ ርዕሶች: {need}",
@@ -5555,6 +5544,11 @@ def _build_xls():
         if not kind or not B["is_admin"](uid):
             return                      # ያለ ምርጫ ሲላክ የድሮው ማስገቢያ ይሠራል
         doc = update.message.document
+        pid = ctx.user_data.get("xpid")
+        if kind == "pay" and not pid:
+            await update.message.reply_text("መጀመሪያ ፕሮጀክት ይምረጡ፤ ከዚያ ፋይሉን እንደገና ይላኩ።",
+                                            reply_markup=project_keyboard() or B["main_menu"](uid))
+            raise ApplicationHandlerStop
         try:
             if not (doc.file_name or "").lower().endswith((".xlsx", ".xlsm")):
                 raise B["BizError"](".xlsx ወይም .xlsm ፋይል ይላኩ")
@@ -5562,7 +5556,7 @@ def _build_xls():
             content = bytes(await f.download_as_bytearray())
             await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... ደግመው አይላኩ።")
             # ትልቅ ፋይል ቦቱን እንዳያቆመው በሌላ thread ይሰራል
-            msg = await asyncio.to_thread(run_import, uid, kind, content, doc.file_name, update.message.caption)
+            msg = await asyncio.to_thread(run_import, uid, kind, content, doc.file_name, update.message.caption, pid)
             ctx.user_data.clear()
         except B["BizError"] as e:
             msg = f"❌ {e}"
@@ -5683,6 +5677,7 @@ def _build_xls():
     async def leave(update, ctx):
         """ወደ ምናሌ ሲመለሱ የጀመሩት ምርጫ ይሰረዛል"""
         ctx.user_data.pop("xkind", None)
+        ctx.user_data.pop("xpid", None)
         ctx.user_data.pop("xdel", None)
 
 

@@ -5028,6 +5028,9 @@ def _build_xls():
         "boq_no": "boq no|boq|boq ቁጥር|bill no|bill|ቢል|ቢል ቁጥር",
         "item_no": "item no|item|item number|አይተም ቁጥር|አይተም|ተ ቁ|s no|no",
         "desc": "description|work description|description of work|item description|የሥራ ዝርዝር|ዝርዝር",
+        "unit": "unit|መለኪያ",
+        "rate": "unit rate|unit price|rate|የአንዱ ዋጋ|ነጠላ ዋጋ",
+        "contract": "agreement qty|agreement quantity|contract qty|contract quantity|boq qty|original qty|የውል መጠን|qty|quantity",
         "before": "መነሻ|መነሻ ብዛት|ቀደም የተሠራ|ቀደም የተሰራ|previous qty|previous quantity|prev qty|"
                   "previously executed qty|previous executed qty|previously executed quantity|"
                   "qty previous|executed previous|up to previous qty|previous|previously executed|"
@@ -5082,9 +5085,11 @@ def _build_xls():
             for i, cells in enumerate(grid[start:], start + 1):
                 r = {f: (cells[k] if k < len(cells) else None) for f, k in cols.items()}
                 # የክፍል ርዕስ፣ ድምርና የፊርማ ረድፎች ይዘለላሉ
-                if not re.fullmatch(r"-?[\d,]*\.?\d+", txt(r, "before")):
-                    continue
-                no = txt(r, "item_no")
+                no, before = txt(r, "item_no"), txt(r, "before")
+                if not re.fullmatch(r"-?[\d,]*\.?\d+", before):
+                    # ቀድሞ ያልተሠራ (ባዶ) ሥራ፦ አይተም ቁጥርና መለኪያ ካለው ብቻ ይያዛል
+                    if before not in ("", "-") or not (no and txt(r, "unit")):
+                        continue
                 if no and not any(ch.isdigit() for ch in no) and len(no) > 4:
                     continue
                 nth[no] = nth.get(no, 0) + 1
@@ -5335,7 +5340,7 @@ def _build_xls():
         return top[0] if len(top) == 1 and any(best) else None
 
 
-    def imp_pay(uid, cur, rows, project_id=None):
+    def imp_pay(uid, cur, rows, project_id=None, missing=None):
         cur.execute("SELECT id, name FROM hr_projects WHERE active")
         projects = cur.fetchall()
         cur.execute("""SELECT i.id, i.project_id, i.boq_no, i.boq_name, i.item_no, i.description FROM boq_items i
@@ -5361,10 +5366,10 @@ def _build_xls():
                 bill_of[r["_sheet"]] = pick_bill(r["_sheet"], r["_ctx"].get("boq_no", ""),
                                                  sheet_nos[r["_sheet"]], mine)
 
-        skipped = []
+        skipped, absent = [], []
 
         def row(r):
-            qty = round(num(r, "before"), 3)
+            qty = 0.0 if txt(r, "before") == "-" else round(num(r, "before", 0), 3)
             no, column = txt(r, "item_no"), txt(r, "boq_no")
             bill = column or bill_of[r["_sheet"]]
             key = norm(no or f"R{r['_row']}")
@@ -5378,14 +5383,14 @@ def _build_xls():
                 close = [i for i in hit if title(i["description"].split("›")[-1]) == want]
                 hit = close or hit
             if len(hit) != 1:
-                if not no or not qty:          # ቁጥር የሌለው ወይም 0 የሆነ ረድፍ ሥራውን አያቆምም
-                    if qty:
-                        skipped.append(f"{r['_sheet']} ረድፍ {r['_row']}")
-                    return None
-                raise Bad(f"አይተም {no} " + ("በ BOQ ውስጥ አልተገኘም" if not hit else "በብዙ BOQ አለ"))
+                if no and not hit:                # BOQ ውስጥ የሌለ (ተጨማሪ ሥራ ሊሆን ይችላል)
+                    absent.append(new_item(r, no, qty, bill))
+                elif qty:
+                    skipped.append(f"{r['_sheet']} ረድፍ {r['_row']}")
+                return None
             return hit[0]["id"], qty, r["_exceed"]
         data = [d for d in each(rows, row) if d]
-        if not data:
+        if not data and not absent:
             raise B["BizError"](f"ከ«{project['name']}» BOQ ጋር የተመሳሰለ አይተም የለም")
         totals, seen = {}, set()
         for item_id, qty, exceed in data:          # «Exceeding» ሺት ከውል ያለፈውን ብቻ ስለሚይዝ ይደመራል
@@ -5403,7 +5408,92 @@ def _build_xls():
             msg += f"\nፋይሉ ላይ የተጻፈው ስም: {in_file}"
         if skipped:
             msg += f"\n⚠️ ያልተመሳሰሉ {len(skipped)} ረድፎች ተዘለዋል: " + "፣ ".join(skipped[:10])
+        if absent:
+            # በዋናውና በ «Exceeding» ሺት ያለ አንድ ሥራ አንድ ጊዜ ብቻ ይቆጠራል
+            unique = list({(norm(x["bill"]), norm(x["item_no"]), x["nth"]): x for x in absent}.values())
+            shown = "፣ ".join(f"{x['bill']}/{x['item_no']}" for x in unique[:25])
+            msg += (f"\n\n❓ BOQ ውስጥ የሌሉ {len(unique)} አይተሞች አልገቡም: {shown}"
+                    + (" ..." if len(unique) > 25 else ""))
+            if len(unique) > len(data):
+                have = "፣ ".join(f"{i['boq_no']}/{i['item_no']}" for i in mine[:12])
+                msg += ("\n\n⚠️ አብዛኛው አይተም አልተገኘም። ተጨማሪ ሥራ ሳይሆን የተለየ BOQ ሊሆን ይችላል፤ "
+                        "ከመጨመርዎ በፊት ያረጋግጡ።\nበዚህ ፕሮጀክት BOQ ያሉት (ቢል/አይተም): " + (have or "ምንም የለም"))
+            if missing is not None:
+                missing.extend(absent)
         return msg + "\nፔመንቱን በ «ቴክ ኦፍ · ፔመንት» አፕ ላይ ይዝጉ"
+
+
+    def new_item(r, no, qty, bill):
+        """BOQ ውስጥ የሌለ ሥራ መረጃ፤ «ጨምር» ከተጫነ ይመዘገባል"""
+        def number(f):
+            try:
+                return num(r, f, 0)
+            except Bad:
+                return 0.0
+        lead = re.match(r"\D*?(\d+)", r["_sheet"])
+        name = re.sub(r"^(?:exceeding)?[\s\d).:_-]+", "", r["_sheet"], flags=re.I) or r["_sheet"]
+        return {"bill": bill or (lead.group(1) if lead else r["_sheet"][:30]), "bill_name": name[:120],
+                "item_no": no, "description": (txt(r, "desc") or "-")[:400], "unit": txt(r, "unit") or "-",
+                "rate": number("rate"), "contract": 0.0 if r["_exceed"] else number("contract"),
+                "before": qty, "exceed": r["_exceed"], "nth": r["_nth"]}
+
+
+    def add_missing(uid, project_id, missing):
+        """BOQ ውስጥ ያልነበሩትን ይጨምራል፤ መነሻቸውንም ይመዘግባል"""
+        merged = {}
+        for x in missing:          # የ «Exceeding» ሺት ረድፍ ከዋናው ጋር ይደመራል
+            key = (norm(x["bill"]), norm(x["item_no"]), x["nth"])
+            if key in merged:
+                old = merged[key]
+                old["before"] += x["before"]
+                old["contract"] = max(old["contract"], x["contract"])
+            else:
+                merged[key] = dict(x)
+        with B["db"]() as c:
+            cur = c.cursor()
+            cur.execute("SELECT 1 FROM fm_cert WHERE project_id=%s LIMIT 1", (project_id,))
+            if cur.fetchone():
+                raise B["BizError"]("ፔመንት ተዘግቷል፤ አልተጨመረም")
+            added = 0
+            for x in merged.values():
+                no = x["item_no"] if x["nth"] == 1 else f"{x['item_no']} ({x['nth']})"
+                cur.execute("""INSERT INTO boq_items (project_id, boq_no, boq_name, item_no, description,
+                                   unit, qty, rate) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                               ON CONFLICT (project_id, boq_no, item_no) DO NOTHING RETURNING id""",
+                            (project_id, x["bill"], x["bill_name"], no, x["description"], x["unit"],
+                             x["contract"], x["rate"]))
+                got = cur.fetchone()
+                if not got:
+                    continue
+                added += 1
+                cur.execute("INSERT INTO fm_opening (item_id, qty) VALUES (%s,%s)",
+                            (got["id"], round(x["before"], 3)))
+            B["audit"](cur, uid, "import", None, f"ከፔመንት ፋይል BOQ ላይ {added} አይተም ተጨመረ")
+        msg = f"✅ {added} አይተሞች ተጨምረዋል፤ መነሻቸውም ገብቷል።"
+        no_rate = sum(1 for x in merged.values() if not x["rate"])
+        if no_rate:
+            msg += f"\n⚠️ {no_rate} አይተሞች ዋጋ (Unit Price) የላቸውም፤ ሳይሞላ ፔመንት ላይ 0 ብር ይሆናሉ።"
+        return msg
+
+
+    async def add_button(update, ctx):
+        q = update.callback_query
+        await q.answer()
+        pending = ctx.user_data.pop("xadd", None)          # ሁለት ጊዜ እንዳይጨመር
+        if not B["is_admin"](q.from_user.id):
+            raise ApplicationHandlerStop
+        if q.data == "xadd:no":
+            msg = "እሺ፣ አልተጨመሩም።"
+        elif not pending:
+            msg = "ጊዜው አልፏል፤ የፔመንት ፋይሉን እንደገና ይላኩ።"
+        else:
+            try:
+                msg = await asyncio.to_thread(add_missing, q.from_user.id, *pending)
+            except B["BizError"] as e:
+                msg = f"❌ {e}"
+        await q.edit_message_reply_markup(reply_markup=None)
+        await q.message.reply_text(msg, reply_markup=B["main_menu"](q.from_user.id))
+        raise ApplicationHandlerStop
 
 
     def imp_cash(uid, cur, rows):
@@ -5461,7 +5551,7 @@ def _build_xls():
         return B["boq_import"](uid, None, (data, [], 0, []))
 
 
-    def run_import(uid, kind, content, file_name="", caption="", project_id=None):
+    def run_import(uid, kind, content, file_name="", caption="", project_id=None, missing=None):
         wb = load_workbook(io.BytesIO(content), data_only=True)
         if kind == "boq":
             msg = imp_boq(uid, wb, file_name, caption)
@@ -5477,7 +5567,7 @@ def _build_xls():
         fn = {"store": imp_store, "dcba": imp_dcba, "take": imp_take, "pay": imp_pay, "cash": imp_cash}[kind]
         with B["db"]() as c:      # ሁሉም ወይም ምንም
             cur = c.cursor()
-            msg = fn(uid, cur, rows, project_id) if kind == "pay" else fn(uid, cur, rows)
+            msg = fn(uid, cur, rows, project_id, missing) if kind == "pay" else fn(uid, cur, rows)
             B["audit"](cur, uid, "import", None, f"{KINDS[kind]}: {msg}")
         return f"✅ {KINDS[kind]} ገብቷል: {msg}"
 
@@ -5549,6 +5639,7 @@ def _build_xls():
             await update.message.reply_text("መጀመሪያ ፕሮጀክት ይምረጡ፤ ከዚያ ፋይሉን እንደገና ይላኩ።",
                                             reply_markup=project_keyboard() or B["main_menu"](uid))
             raise ApplicationHandlerStop
+        absent = []
         try:
             if not (doc.file_name or "").lower().endswith((".xlsx", ".xlsm")):
                 raise B["BizError"](".xlsx ወይም .xlsm ፋይል ይላኩ")
@@ -5556,14 +5647,22 @@ def _build_xls():
             content = bytes(await f.download_as_bytearray())
             await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... ደግመው አይላኩ።")
             # ትልቅ ፋይል ቦቱን እንዳያቆመው በሌላ thread ይሰራል
-            msg = await asyncio.to_thread(run_import, uid, kind, content, doc.file_name, update.message.caption, pid)
+            msg = await asyncio.to_thread(run_import, uid, kind, content, doc.file_name, update.message.caption, pid, absent)
             ctx.user_data.clear()
         except B["BizError"] as e:
             msg = f"❌ {e}"
         except Exception as e:
             B["log"].exception("ኤክሴል ማስገባት")
             msg = f"❌ አልተሳካም: {type(e).__name__}"
-        await update.message.reply_text(msg[:4000], reply_markup=B["main_menu"](uid))
+        markup = B["main_menu"](uid)
+        if absent and msg.startswith("✅"):
+            ctx.user_data["xadd"] = (pid, absent)
+            count = len({(norm(x["bill"]), norm(x["item_no"]), x["nth"]) for x in absent})
+            markup = Kb([[Btn(f"➕ የሌሉትን {count} አይተሞች ጨምር", callback_data="xadd:yes")],
+                         [Btn("❌ አትጨምር", callback_data="xadd:no")]])
+        if len(msg) > 4000:
+            msg = msg[:3990] + "..."
+        await update.message.reply_text(msg, reply_markup=markup)
         raise ApplicationHandlerStop
 
 
@@ -5687,6 +5786,7 @@ def _build_xls():
             c.cursor().execute("CREATE TABLE IF NOT EXISTS xls_imports (key TEXT PRIMARY KEY)")
         for handler in (CallbackQueryHandler(menu, pattern=r"^adm:import$"),
                         CallbackQueryHandler(pick, pattern=r"^xim:"),
+                        CallbackQueryHandler(add_button, pattern=r"^xadd:"),
                         CallbackQueryHandler(project_buttons, pattern=r"^xp:"),
                         MessageHandler(filters.Document.ALL, document),
                         MessageHandler(filters.TEXT & ~filters.COMMAND, confirm_name)):

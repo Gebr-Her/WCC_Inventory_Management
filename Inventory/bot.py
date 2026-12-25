@@ -6176,6 +6176,148 @@ def _build_xls():
         raise ApplicationHandlerStop
 
 
+    # የድርጅቱ የፔቲ ካሽ ፎርም («Pity Cash» እና «የሠራተኛ ክፍያ መጠየቂያ» ሺቶች)
+    CASH_MONTHS = ("መስከረም", "ጥቅምት", "ኅዳር|ህዳር|ሕዳር", "ታኅሣሥ|ታህሳስ|ታሕሳስ|ታኅሳስ", "ጥር", "የካቲት",
+                   "መጋቢት", "ሚያዝያ|ሚያዚያ", "ግንቦት", "ሰኔ", "ሐምሌ|ሀምሌ|ሃምሌ", "ነሐሴ|ነሀሴ|ነሃሴ", "ጳጉሜ|ጳጉሜን")
+    CASH_HEADINGS = (("የአበል", "allow"), ("other construction", "other"), ("local|የአካባቢ", "local"),
+                     ("አላቂ", "station"), ("telephone", "phone"), ("fitting expense", "fitting"),
+                     ("ለነዳጅ", "fuel"), ("ስፔር", "spare"), ("tyre", "tyre"), ("wage expense", "wage"),
+                     ("ለቅድመ ቁርጥ", "pre"), ("የኮንስትራክሽን መሳሪያ", "tools"), ("ልዩ ልዩ", "misc"))
+
+
+    def cash_number(v):
+        if isinstance(v, (int, float)):
+            return float(v)
+        try:
+            return float(str(v or "").replace(",", "").strip())
+        except ValueError:
+            return 0.0
+
+
+    def cash_period_of(texts):
+        month = year = None
+        for t in texts:
+            for n, names in enumerate(CASH_MONTHS, 1):
+                if month is None and re.search(rf"(?<![\u1200-\u135a])(?:የ)?(?:{names})(?![\u1200-\u135a])", t):
+                    month = n
+            y = re.search(r"(?<!\d)20\d\d(?!\d)", t)
+            if year is None and y:
+                year = int(y.group())
+        return year, month
+
+
+    def read_cash_form(wb, caption=""):
+        """(ዓ.ም, ወር, መስመሮች, ማስጠንቀቂያዎች) ወይም ፎርሙ ካልሆነ None። የተደበቁ ሺቶች አይነበቡም።"""
+        sheets, texts = [], []
+        for ws in wb.worksheets:
+            if ws.sheet_state != "visible":
+                continue
+            grid = [list(r) + [None] * 10 for r in ws.iter_rows(values_only=True)]
+            hidden = {k for k in range(1, len(grid) + 1) if ws.row_dimensions[k].hidden}
+            for n, row in enumerate(grid[:20]):
+                heads = [title(v) for v in row[:10]]
+                if heads[1] == "ዝርዝር" and "በዚህ ወር የተጠየቀ" in heads[5] and n + 1 < len(grid):
+                    labour = "ሠራተኛ" in heads[5] or "ሰራተኛ" in heads[5]
+                    sheets.append((ws.title, grid, n + 2, labour, hidden))
+                    texts += [str(v) for r in grid[:n] for v in r if v]
+                    break
+        if not sheets:
+            return None
+        year, month = cash_period_of([caption or ""])
+        # ወሩ ከፎርሙ ይነበባል። ሺቶቹ ከተለያዩ የሥራ ማስኬጃ («Pity Cash») ሺቱ ይቀድማል።
+        periods = [(sh, cash_period_of([str(v) for r in sh[1][:sh[2] - 2] for v in r if v]))
+                   for sh in sorted(sheets, key=lambda x: x[3])]
+        year = year or next((p[0] for _, p in periods if p[0]), None)
+        month = month or next((p[1] for _, p in periods if p[1]), None)
+        differ = [f"«{sh[0].strip()}» {CASH_MONTHS[p[1] - 1].split('|')[0]}" for sh, p in periods if p[1]]
+        if not year or not month:
+            raise B["BizError"]("ወሩ ወይም ዓ.ም ፎርሙ ላይ አልተገኘም። የሺቱ ርዕስ ላይ ለምሳሌ «ነሐሴ 2018» ብለው ይጻፉ።")
+        lines, warn, notes = [], [], []
+        if len({d.split()[-1] for d in differ}) > 1:
+            notes.append(f"⚠️ ሺቶቹ ላይ የተለያየ ወር ተጽፏል ({'፣ '.join(differ)})፤ "
+                         f"ሁሉም በ{CASH_MONTHS[month - 1].split('|')[0]} {year} ገብቷል")
+
+        def settle(pending, subtotal, label):
+            """የተደበቁ ረድፎች የሚገቡት የፎርሙ ንዑስ ድምር ካካተታቸው ብቻ ነው"""
+            every = [x for x, _ in pending]
+            shown = [x for x, hide in pending if not hide]
+            for chosen in (every, shown):
+                if abs(sum(x[7] for x in chosen) - subtotal) <= 1:
+                    lines.extend(chosen)
+                    break
+            else:
+                lines.extend(shown)
+                notes.append(f"⚠️ {label}፦ የሚወራረድ መስመሮች ድምር {sum(x[7] for x in shown):,.2f}፣ "
+                             f"ፎርሙ ንዑስ ድምር ግን {subtotal:,.2f} ነው፤ ፎርሙን ያረጋግጡ")
+            pending.clear()
+
+        for sheet, grid, start, labour, hidden in sheets:
+            sec, pending = "daily" if labour else None, []
+            for i, row in enumerate(grid[start:], start + 1):
+                no, name = " ".join(str(row[0] or "").split()), " ".join(str(row[1] or "").split())
+                if labour:
+                    if "ንዑስ ድምር" in name or "ጠቅላላ ድምር" in name:
+                        if "ንዑስ" in name:
+                            settle(pending, cash_number(row[3]), SECTIONS[sec])
+                        else:
+                            break
+                        sec = "piece" if sec == "daily" else "rent"
+                        continue
+                if not name or "ድምር" in name or "ድምር" in no:
+                    continue
+                total, settled = cash_number(row[8]), cash_number(row[3])
+                if not labour and re.fullmatch(r"\d+", no):
+                    found = next((c for p, c in CASH_HEADINGS if re.search(p, name.lower())), None)
+                    sec = found or sec
+                if total <= 0 and not (labour and settled > 0):
+                    continue
+                if sec is None:
+                    warn.append(f"{sheet} ረድፍ {i}፦ «{name}» ክፍሉ አልታወቀም")
+                    continue
+                if labour and settled > 0:        # በዚህ ወር እንዲወራረድ የቀረበ
+                    pending.append((("set", sec, name[:200], None, None, None, None, round(settled, 2)), i in hidden))
+                if total <= 0:
+                    continue
+                if labour and sec == "daily":     # F=ሰው ብዛት፣ G=ጠቅላላ የሰው ቀን፣ H=ዋጋ
+                    unit, heads, qty, price = None, cash_number(row[5]) or None, cash_number(row[6]), cash_number(row[7])
+                elif labour:                      # F=መለኪያ፣ G=መጠን፣ H=ዋጋ
+                    unit, heads, qty, price = str(row[5] or "").strip() or None, None, cash_number(row[6]), cash_number(row[7])
+                else:                             # F=መለኪያ፣ G=ዋጋ፣ H=መጠን
+                    unit, heads, qty, price = str(row[5] or "").strip() or None, None, cash_number(row[7]), cash_number(row[6])
+                if abs(qty * price - total) > 1:
+                    warn.append(f"{sheet} ረድፍ {i}፦ መጠን × ዋጋ = {qty * price:,.2f}፣ ፎርሙ ላይ {total:,.2f}")
+                    qty, price = 1.0, total
+                lines.append(("req", sec, name[:200], unit, heads, qty, price, round(total, 2)))
+            lines.extend(x for x, hide in pending if not hide)
+        if warn:
+            raise B["BizError"]("ምንም አልገባም:\n" + "\n".join(warn[:15]))
+        if not lines:
+            raise B["BizError"]("ፎርሙ ላይ የሚገባ መስመር አልተገኘም")
+        return year, month, lines, notes
+
+
+    def imp_cash_form(uid, cur, form, project_id):
+        year, month, lines, notes = form
+        cur.execute("SELECT name FROM hr_projects WHERE id=%s AND active", (project_id,))
+        found = cur.fetchone()
+        if not found:
+            raise B["BizError"]("መጀመሪያ ፕሮጀክት ይምረጡ፤ ከዚያ ፋይሉን እንደገና ይላኩ።")
+        data = [(project_id, year, month, *x) for x in lines]
+        once(cur, "cash", data)
+        for d in data:
+            cur.execute("""INSERT INTO fm_cash (project_id, year, month, kind, section, name, unit, heads, qty,
+                           price, amount, by_user) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (*d, uid))
+        req = sum(x[7] for x in lines if x[0] == "req")
+        done = sum(x[7] for x in lines if x[0] == "set")
+        msg = (f"{len(data)} መስመሮች\n🏗 {found['name']}፣ {CASH_MONTHS[month - 1].split('|')[0]} {year}\n"
+               f"የተጠየቀ፦ {req:,.2f} ብር")
+        if done:
+            msg += f"\nየሚወራረድ፦ {done:,.2f} ብር"
+        for note in notes:
+            msg += "\n" + note
+        return msg
+
+
     def imp_cash(uid, cur, rows):
         project, _ = lookup(cur)
         secs = {norm(v): k for k, v in SECTIONS.items()}
@@ -6241,6 +6383,14 @@ def _build_xls():
         else:
             rows = read_pay(wb) if kind == "pay" else read(wb, kind)
         form = False
+        if kind == "cash" and rows is None:
+            cash = read_cash_form(wb, caption)
+            if cash:
+                with B["db"]() as c:
+                    cur = c.cursor()
+                    msg = imp_cash_form(uid, cur, cash, project_id)
+                    B["audit"](cur, uid, "import", None, f"{KINDS[kind]}: {msg}")
+                return f"✅ {KINDS[kind]} ገብቷል: {msg}"
         if kind == "take" and rows is None:
             rows, form = read_take(wb), True
         if rows is None:
@@ -6278,9 +6428,10 @@ def _build_xls():
     def project_keyboard(kind="pay"):
         with B["db"]() as c:
             cur = c.cursor()
-            cur.execute("""SELECT p.id, p.name FROM hr_projects p WHERE p.active
-                           AND EXISTS (SELECT 1 FROM boq_items i WHERE i.project_id=p.id)
-                           ORDER BY p.name LIMIT 90""")
+            need_boq = ("" if kind == "cash"      # ፔቲ ካሽ BOQ አያስፈልገውም
+                        else "AND EXISTS (SELECT 1 FROM boq_items i WHERE i.project_id=p.id)")
+            cur.execute(f"""SELECT p.id, p.name FROM hr_projects p WHERE p.active {need_boq}
+                            ORDER BY p.name LIMIT 90""")
             found = cur.fetchall()
         if not found:
             return None
@@ -6295,10 +6446,11 @@ def _build_xls():
         if B["is_admin"](q.from_user.id):
             ctx.user_data.clear()
             ctx.user_data["xkind"] = kind
-            if kind in ("pay", "take"):
+            if kind in ("pay", "take", "cash"):
                 if len(parts) < 3:          # መጀመሪያ ፕሮጀክት ይመረጣል
                     kb = project_keyboard(kind)
-                    await q.edit_message_text("🏗 ፕሮጀክት ይምረጡ:" if kb else "BOQ የገባለት ፕሮጀክት የለም፤ መጀመሪያ BOQ ያስገቡ።",
+                    await q.edit_message_text("🏗 ፕሮጀክት ይምረጡ:" if kb else ("ፕሮጀክት የለም፤ መጀመሪያ ፕሮጀክት ይፍጠሩ።" if kind == "cash"
+                                                                        else "BOQ የገባለት ፕሮጀክት የለም፤ መጀመሪያ BOQ ያስገቡ።"),
                                               reply_markup=kb or Kb([B["BACK"]]))
                     raise ApplicationHandlerStop
                 pid = int(parts[2])

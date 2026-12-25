@@ -2863,7 +2863,7 @@ def boq_import(uid, ws, parsed=None):
                                boq_name=COALESCE(EXCLUDED.boq_name, boq_items.boq_name),
                                description=EXCLUDED.description, unit=EXCLUDED.unit,
                                qty=EXCLUDED.qty, rate=EXCLUDED.rate,
-                               std_code=COALESCE(EXCLUDED.std_code, boq_items.std_code)
+                               std_code=COALESCE(EXCLUDED.std_code, boq_items.std_code), is_extra=FALSE
                            RETURNING (xmax = 0) AS inserted""",
                         (ids[r["project"].lower()], r["boq_no"], r["boq_name"] or None,
                          r["item_no"], r["description"], r["unit"], r["qty"], r["rate"], code))
@@ -2967,7 +2967,7 @@ def boq_add(uid, b):
         cur.execute("SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries WHERE item_id=%s AND kind=%s",
                     (it["id"], kind))
         left = round(total - float(cur.fetchone()["q"]), 3)
-        if qty > left:
+        if qty > left and not it.get("is_extra"):
             raise HRError(f"ቀሪው {left:g} {it['unit']} ብቻ ነው")
         cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, days, day, by_user)
                        VALUES (%s,%s,%s,%s,%s,%s)""", (it["id"], kind, qty, days, _day(b.get("day")), uid))
@@ -3242,7 +3242,7 @@ def dcba_work(uid, b):
         cur.execute("""SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries
                        WHERE item_id=%s AND kind='done'""", (it["id"],))
         left = round(total - float(cur.fetchone()["q"]), 3)
-        if qty > left:
+        if qty > left and not it.get("is_extra"):
             raise HRError(f"ቀሪው {left:g} {it['unit']} ብቻ ነው")
         cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
                        VALUES (%s,'done',%s,%s,%s) RETURNING id""", (it["id"], qty, day, uid))
@@ -3383,7 +3383,7 @@ def dcba_work_many(uid, b):
             cur.execute("""SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries
                            WHERE item_id=%s AND kind='done'""", (it["id"],))
             left = round(total - float(cur.fetchone()["q"]), 3)
-            if qty > left:
+            if qty > left and not it.get("is_extra"):
                 raise HRError(f"{it['item_no']}: ቀሪው {left:g} {it['unit']} ብቻ ነው")
             cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
                            VALUES (%s,'done',%s,%s,%s) RETURNING id""", (it["id"], qty, day, uid))
@@ -4316,7 +4316,7 @@ const top_=()=>window.scrollTo(0,0);
 
 // ---------- ቴክ ኦፍ ----------
 const doneOf=i=>+i.opening+ +i.done;
-const leftText=i=>{const left=i.qty-doneOf(i);return left<0?"⚠️ ከውል ያለፈ "+fmt(-left):"ቀሪ "+fmt(left)};
+const leftText=i=>{const left=i.qty-doneOf(i);return i.is_extra?"➕ ተጨማሪ ሥራ": left<0?"⚠️ ከውል ያለፈ "+fmt(-left):"ቀሪ "+fmt(left)};
 
 async function take(){
   ITEMS=await api("items");closeDrawing();
@@ -4328,15 +4328,16 @@ async function take(){
   const bills=groups(ITEMS,"boq_no");
   $("view").innerHTML=`<div class="card"><b>BOQ ይምረጡ</b>${bills.map(([no,L],n)=>{const d=L.filter(i=>doneOf(i)>0).length;
     return `<button class="pick" data-b="${n}"><b>BOQ ${esc(no)}</b> ${esc(L[0].boq_name)}<br><small>${L.length} አይተም · ${d} የተጀመረ</small>${bar(d,L.length)}</button>`}).join("")}</div>
-  <button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>`;
+  ${extraForm("")}<button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>`;
+  bindExtra(take);
   bindPick("data-b",n=>{BILL=bills[n][0];top_();take().catch(()=>{})});
   on("x",()=>xlsx({what:"takeoff"}))}
 
 function takeList(){
   const L=ITEMS.filter(i=>i.boq_no==BILL);
   $("view").innerHTML=`${back("ወደ BOQ ዝርዝር")}<div class="card"><b>BOQ ${esc(BILL)}</b> ${esc(L[0].boq_name)}${search}
-  ${L.map(i=>`<button class="pick" data-i="${i.id}" data-s="${esc((i.item_no+" "+i.description).toLowerCase())}"><b>${esc(i.item_no)}</b> ${esc(i.description)}<br><small>ውል ${fmt(i.qty)} · የተሠራ ${fmt(doneOf(i))} · ${leftText(i)} ${esc(i.unit)}</small>${bar(doneOf(i),+i.qty)}</button>`).join("")}</div>`;
-  bindSearch();bindPick("data-i",id=>{ITEM=+id;top_();take().catch(()=>{})});
+  ${L.map(i=>`<button class="pick" data-i="${i.id}" data-s="${esc((i.item_no+" "+i.description).toLowerCase())}"><b>${esc(i.item_no)}</b> ${esc(i.description)}<br><small>ውል ${fmt(i.qty)} · የተሠራ ${fmt(doneOf(i))} · ${leftText(i)} ${esc(i.unit)}</small>${bar(doneOf(i),+i.qty)}</button>`).join("")}</div>${extraForm(BILL)}`;
+  bindExtra(take);bindSearch();bindPick("data-i",id=>{ITEM=+id;top_();take().catch(()=>{})});
   on("back",async()=>{BILL=null;await take()})}
 
 function takeItem(){
@@ -4347,7 +4348,9 @@ function takeItem(){
   <div class="card" id="list"></div>
   <div class="card"><b>📎 ስኬች / ድሮይንጎች</b><label style="display:block"><input type="checkbox" id="drproj" style="width:auto"> ለመላው ፕሮጀክት (ለአንድ ሥራ ብቻ ካልሆነ)</label>
   <input type="file" id="drfile" accept="image/png,image/jpeg,image/webp,application/pdf" multiple><small id="drmsg">ስክሪንሾት፣ ፎቶ ወይም PDF (እስከ 8 MB)</small><div id="drlist"></div></div>
-  ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}`;
+  ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}
+  ${it.is_extra?'<button class="sec" id="xdel">🗑 ይህን ተጨማሪ ሥራ ሰርዝ</button>':""}`;
+  on("xdel",async()=>{if(!confirm("ተጨማሪ ሥራው ይሰረዝ?"))return;await api("extra_delete",{item_id:ITEM});ITEM=null;await take()});
   const calc=()=>{const d=["t","l","w","h"].map(val).filter(x=>x!=="");$("q").textContent=d.length?fmt(d.reduce((a,b)=>a*b,1).toFixed(3))+" "+cur().unit:"0"};
   ["t","l","w","h"].forEach(k=>$(k).oninput=calc);
   async function pick(){
@@ -4368,6 +4371,14 @@ function takeItem(){
 
 const measures=(L,edit)=>L.length?L.map(x=>`<div class="li"><div>${esc(x.location)||"—"}<br><small>${esc(x.day)} · ${["t","l","w","h"].map(k=>x[k]).filter(v=>v!=null).join(" × ")} = ${fmt(x.qty)}</small>${edit&&x.drawing_id?` <a href="#" data-dr="${x.drawing_id}">📎</a>`:""}</div>${edit?`<button class="sec" data-del="${x.id}">✕</button>`:""}</div>`).join(""):"<div><small>የለም</small></div>";
 
+// ---------- ተጨማሪ ሥራ (BOQ ውስጥ የሌለ) ----------
+const extraForm=bill=>P.take?`<details class="card"><summary>➕ ተጨማሪ ሥራ ጨምር</summary>
+  <div class="row">${field("x_boq","BOQ ቁጥር","text",bill)}${field("x_no","አይተም ቁጥር")}</div>
+  <label>የሥራ መግለጫ</label><textarea id="x_desc" rows="3"></textarea>
+  <div class="row">${field("x_unit","መለኪያ")}${field("x_done","የተሠራ መጠን (ካለ)","number")}${P.close?field("x_rate","ነጠላ ዋጋ","number"):""}</div>
+  <button id="x_save">ተጨማሪ ሥራ መዝግብ</button></details>`:"";
+const bindExtra=refresh=>on("x_save",async()=>{await api("extra_add",{boq_no:val("x_boq"),item_no:val("x_no"),description:val("x_desc"),unit:val("x_unit"),done:val("x_done"),rate:val("x_rate"),day:tab=="pay"?PDAY:M.today});say("✅ ተጨማሪ ሥራ ተመዝግቧል");await refresh()});
+
 // ---------- ፔመንት ----------
 const money=L=>L.reduce((a,x)=>(a.contract+=x.contract*x.rate,a.prev+=x.prev*x.rate,a.current+=(x.total-x.prev)*x.rate,a.total+=x.total*x.rate,a),{contract:0,prev:0,current:0,total:0});
 const line=(n,x)=>`<div>${n}<b class="num">${fmt(x)}</b></div>`;
@@ -4387,6 +4398,7 @@ async function pay(day){
   <div class="card"><b>የተዘጉ ፔመንቶች</b>${v.closed.slice().reverse().map(c=>`<div class="li"><div>ፔመንት ${c.no}<br><small>${c.day}</small></div><button class="sec" data-no="${c.no}">📥</button></div>`).join("")||"<div><small>የለም</small></div>"}
   ${P.close&&v.closed.length?'<button class="sec" id="reopen">የመጨረሻውን ክፈት</button>':""}</div>
   ${P.close?`<details class="card"><summary>የሰነድ ስሞች</summary>${[["client","Client"],["consultant","Consultant"],["contractor_rep","Contractor Representative"],["consultant_rep","Consultant Representative"],["manager","ፕሮጀክት ኃላፊ"],["engineer","ቢሮ መሐንዲስ"]].map(([k,l])=>field("i_"+k,l,"text",info[k])).join("")}<button id="isave">አስቀምጥ</button></details>`:""}`;
+  $("view").insertAdjacentHTML("beforeend",extraForm(""));bindExtra(pay);
   $("day").onchange=()=>pay(val("day")).catch(()=>{});
   bindPick("data-b",n=>{BILL=bills[n][0];top_();pay().catch(()=>{})});
   on("x",()=>xlsx({what:"pay",day:val("day")}));
@@ -4400,8 +4412,9 @@ function payList(v){
   $("view").innerHTML=`${back("ወደ BOQ ዝርዝር")}<div class="card"><b>BOQ ${esc(BILL)}</b> ${esc(L[0].bill_name)}<br><small>ፔመንት ${v.no} · እስከ ${esc(PDAY)} · ያለ ቫት (ብር)</small>
   ${line("የውል ጠቅላላ",s.contract)}${line("ቀደም የተሠራ",s.prev)}${line("አሁን የተሠራ",s.current)}${line("ጠቅላላ የተሠራ",s.total)}</div>
   <div class="card">${search}<label style="display:block"><input type="checkbox" id="only" style="width:auto" ${ONLY?"checked":""}> የተሠራባቸውን ብቻ አሳይ</label>
-  ${shown.map(x=>`<div data-s="${esc((x.item+" "+x.desc).toLowerCase())}"><button class="pick" data-i="${x.id}"><b>${esc(x.item)}</b> ${esc(x.desc)}<br><small>ውል ${fmt(x.contract)} ${esc(x.unit)} × ${fmt(x.rate)} ብር<br>ቀደም ${fmt(x.prev)} · አሁን ${fmt(x.total-x.prev)} · ጠቅላላ ${fmt(x.total)}${x.total>x.contract?" · ⚠️ ከውል ያለፈ":""}</small><br><b>አሁን፦ ${fmt((x.total-x.prev)*x.rate)} ብር</b>${bar(x.total,x.contract)}</button><div id="m${x.id}"></div></div>`).join("")||"<div><small>የተሠራ አይተም የለም</small></div>"}</div>`;
-  bindSearch();
+  ${shown.map(x=>`<div data-s="${esc((x.item+" "+x.desc).toLowerCase())}"><button class="pick" data-i="${x.id}"><b>${esc(x.item)}</b> ${esc(x.desc)}<br><small>ውል ${fmt(x.contract)} ${esc(x.unit)} × ${fmt(x.rate)} ብር<br>ቀደም ${fmt(x.prev)} · አሁን ${fmt(x.total-x.prev)} · ጠቅላላ ${fmt(x.total)}${x.total>x.contract?" · ⚠️ ከውል ያለፈ":""}</small><br><b>አሁን፦ ${fmt((x.total-x.prev)*x.rate)} ብር</b>${x.extra?` <small>➕ ተጨማሪ ሥራ${x.rate?"":" · ⚠️ ዋጋ አልገባም"}</small>`:""}${bar(x.total,x.contract)}</button>${x.extra&&P.close?`<div class="row"><input id="r${x.id}" type="number" step="any" inputmode="decimal" placeholder="ነጠላ ዋጋ ብር" value="${x.rate||""}"><button class="sec" data-rate="${x.id}">ዋጋ አስቀምጥ</button></div>`:""}<div id="m${x.id}"></div></div>`).join("")||"<div><small>የተሠራ አይተም የለም</small></div>"}</div>${extraForm(BILL)}`;
+  bindExtra(pay);bindSearch();
+  $("view").querySelectorAll("[data-rate]").forEach(e=>e.onclick=()=>busy(e,async()=>{await api("extra_rate",{item_id:e.dataset.rate,rate:val("r"+e.dataset.rate)});await pay()}));
   $("only").onchange=()=>{ONLY=$("only").checked;payList(v)};
   bindPick("data-i",async(id,e)=>{const box=$("m"+id);if(box.innerHTML){box.innerHTML="";return}
     await busy(e,async()=>{box.innerHTML='<small>የገቡ ልኬቶች</small>'+measures(await api("tk_list",{item_id:id}),false)})});
@@ -4535,6 +4548,7 @@ def _build_forms():
     ALTER TABLE boq_entries DROP CONSTRAINT IF EXISTS boq_entries_qty_nonzero;
     ALTER TABLE boq_entries ADD CONSTRAINT boq_entries_qty_nonzero CHECK (qty <> 0);
     CREATE TABLE IF NOT EXISTS fm_labor_type (name TEXT PRIMARY KEY);
+    ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS is_extra BOOLEAN NOT NULL DEFAULT FALSE;
     """
     MAX_DRAWING = 8 * 1024 * 1024
     INFO_KEYS = ("client", "consultant", "contractor_rep", "consultant_rep", "manager", "engineer")
@@ -4634,12 +4648,66 @@ def _build_forms():
 
     def items(uid, b):
         pid, _ = need(uid, b.get("project_id"), TAKE_ROLES + CASH_ROLES)
-        return query("""SELECT i.id, i.boq_no, COALESCE(i.boq_name,'') AS boq_name, i.item_no, i.description, i.unit, i.qty,
+        return query("""SELECT i.id, i.boq_no, COALESCE(i.boq_name,'') AS boq_name, i.item_no, i.description, i.unit, i.qty, i.is_extra,
                             COALESCE(o.qty,0) AS opening,
                             COALESCE((SELECT SUM(e.qty) FROM boq_entries e
                                       WHERE e.item_id=i.id AND e.kind='done'),0) AS done
                         FROM boq_items i LEFT JOIN fm_opening o ON o.item_id=i.id
                         WHERE i.project_id=%s ORDER BY i.id""", (pid,))
+
+
+    def extra_add(uid, b):
+        """BOQ ውስጥ የሌለ ተጨማሪ ሥራ (ከተፈለገ ከተሠራው መጠን ጋር)"""
+        pid, role = need(uid, b.get("project_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        boq_no = text(b.get("boq_no"), "BOQ ቁጥር")[:40]
+        item_no = text(b.get("item_no"), "አይተም ቁጥር")[:40]
+        desc = str(b.get("description") or "").strip()[:4000]
+        if not desc:
+            err("የሥራ መግለጫ ያስገቡ")
+        unit = text(b.get("unit"), "መለኪያ")[:30]
+        rate = num(b.get("rate"), "ነጠላ ዋጋ", blank=True) if role in PAY_CLOSE else None
+        done = num(b.get("done"), "የተሠራ መጠን", blank=True)
+        day = A["_day"](b.get("day"))
+        with A["db"]() as c:
+            cur = c.cursor()
+            cur.execute("SELECT boq_name FROM boq_items WHERE project_id=%s AND boq_no=%s LIMIT 1", (pid, boq_no))
+            bill = cur.fetchone()
+            cur.execute("""SELECT 1 AS x FROM boq_items WHERE project_id=%s AND boq_no=%s
+                           AND lower(item_no)=lower(%s)""", (pid, boq_no, item_no))
+            if cur.fetchone():
+                err(f"አይተም {item_no} በ BOQ {boq_no} ውስጥ አለ")
+            cur.execute("""INSERT INTO boq_items (project_id, boq_no, boq_name, item_no, description, unit,
+                               qty, rate, is_extra) VALUES (%s,%s,%s,%s,%s,%s,0,%s,TRUE) RETURNING id""",
+                        (pid, boq_no, bill["boq_name"] if bill else "ተጨማሪ ሥራ", item_no, desc, unit, rate or 0))
+            item_id = cur.fetchone()["id"]
+            if done:
+                cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
+                               VALUES (%s,'done',%s,%s,%s) RETURNING id""", (item_id, round(done, 3), day, uid))
+                eid = cur.fetchone()["id"]
+                cur.execute("INSERT INTO fm_takeoff (entry_id, location, t) VALUES (%s,%s,%s)",
+                            (eid, "በቀጥታ የገባ", round(done, 3)))
+        return {"ok": True, "id": item_id}
+
+
+    def extra_rate(uid, b):
+        """የተጨማሪ ሥራ ዋጋ (የ BOQ አይተም ዋጋ ከዚህ አይቀየርም)"""
+        it, role = the_item(uid, b.get("item_id"), PAY_CLOSE)
+        if not it["is_extra"]:
+            err("ዋጋ የሚቀየረው ለተጨማሪ ሥራ ብቻ ነው")
+        run("UPDATE boq_items SET rate=%s WHERE id=%s", (round(num(b.get("rate"), "ነጠላ ዋጋ"), 2), it["id"]))
+        return {"ok": True}
+
+
+    def extra_delete(uid, b):
+        it, role = the_item(uid, b.get("item_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        if not it["is_extra"]:
+            err("የ BOQ አይተም ከዚህ አይሰረዝም")
+        if query("SELECT 1 AS x FROM boq_entries WHERE item_id=%s LIMIT 1", (it["id"],)):
+            err("የገባ መጠን አለው፤ መጀመሪያ ልኬቶቹን ይሰርዙ")
+        run("DELETE FROM boq_items WHERE id=%s", (it["id"],))
+        return {"ok": True}
 
 
     def tk_add(uid, b):
@@ -4792,7 +4860,7 @@ def _build_forms():
             prev = closed[-1] if closed else None
             no, saved = (prev["no"] + 1 if prev else 1), None
         before = json.loads(prev["lines"]) if prev else {}
-        rows = query("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit, i.qty, i.rate,
+        rows = query("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit, i.qty, i.rate, i.is_extra,
                             COALESCE(o.qty,0) AS opening,
                             COALESCE((SELECT SUM(e.qty) FROM boq_entries e
                                       WHERE e.item_id=i.id AND e.kind='done' AND e.day<=%s),0) AS done
@@ -4810,7 +4878,7 @@ def _build_forms():
             was = before[key]["total"] if key in before else (0 if prev else opening)
             out.append({"id": r["id"], "bill": r["boq_no"], "bill_name": r["boq_name"] or "",
                         "item": r["item_no"], "desc": r["description"], "unit": r["unit"],
-                        "contract": contract, "rate": rate, "prev": round(was, 3), "total": round(total, 3)})
+                        "contract": contract, "rate": rate, "extra": bool(r["is_extra"]), "prev": round(was, 3), "total": round(total, 3)})
         return {"no": no, "day": str(day), "items": out}
 
 
@@ -5068,23 +5136,28 @@ def _build_forms():
         summary = wb.active
         summary.title = "Summary"
         widths = (8, 44, 8, 12, 11, 15, 11, 15, 11, 15, 11, 15)
-        main, over = [], []
+        main, over, added = [], [], []
         for bill, rows in by_bill(d["items"]).items():
             bname = rows[0]["bill_name"]
-            for exceed in (False, True):
-                part = [r for r in rows if not exceed or max(r["total"], r["prev"]) > r["contract"]]
+            for kind in ("main", "exceed", "extra"):
+                exceed = kind == "exceed"
+                part = [r for r in rows if r.get("extra", False) == (kind == "extra")
+                        and (not exceed or max(r["total"], r["prev"]) > r["contract"])]
                 if not part:
                     continue
-                ws = new_sheet(wb, f"{'Exceeding ' if exceed else 'Bill '}{bill}", widths,
+                prefix = {"main": "Bill ", "exceed": "Exceeding ", "extra": "Extra "}[kind]
+                ws = new_sheet(wb, f"{prefix}{bill}", widths,
                                headings(name, info, title))
-                ws.cell(7, 2, safe(f"Bill No. {bill}: {bname}{' — Exceeding works' if exceed else ''}")).font = BOLD
+                ws.cell(7, 2, safe(f"Bill No. {bill}: {bname}{ {'main': '', 'exceed': ' — Exceeding works', 'extra': ' — Additional works'}[kind] }")).font = BOLD
                 row_out(ws, 8, ["Item No", "Work Description", "Unit", "Unit Price (birr)", "Agreement Qty",
                                 "Agreement Amount", "Previous Qty", "Previous Amount", "Current Qty",
                                 "Current Amount", "Total Qty", "Total Amount"], True, HEAD)
                 for i, x in enumerate(part):
                     r = 9 + i
-                    cut = (lambda q: max(q - x["contract"], 0)) if exceed else (lambda q: min(q, x["contract"]))
-                    agreed = 0.0 if exceed else x["contract"]
+                    cut = ((lambda q: q) if kind == "extra" else
+                           (lambda q: max(q - x["contract"], 0)) if exceed else
+                           (lambda q: min(q, x["contract"])))
+                    agreed = 0.0 if kind != "main" else x["contract"]
                     row_out(ws, r, [safe(x["item"]), safe(x["desc"]), safe(x["unit"]), x["rate"], agreed,
                                     f"=D{r}*E{r}", float(round(cut(x["prev"]), 3)), f"=D{r}*G{r}",
                                     f"=K{r}-G{r}", f"=D{r}*I{r}", float(round(cut(x["total"]), 3)),
@@ -5094,7 +5167,7 @@ def _build_forms():
                         [f"=SUM(F9:F{last})", None, f"=SUM(H9:H{last})", None, f"=SUM(J9:J{last})",
                          None, f"=SUM(L9:L{last})"], True)
                 signatures(ws, last + 3, info)
-                (over if exceed else main).append((bill, bname, ws.title, last + 1))
+                {"main": main, "exceed": over, "extra": added}[kind].append((bill, bname, ws.title, last + 1))
         for i, w in enumerate((10, 60, 18, 18, 18, 18)):
             summary.column_dimensions[chr(65 + i)].width = w
         for r, line in enumerate(headings(name, info, "Summary of " + title), 1):
@@ -5102,7 +5175,7 @@ def _build_forms():
         row_out(summary, 8, ["Bill No", "Description", "Agreement Amount (ETB)", "Previously Executed",
                              "Currently Executed", "Total Executed"], True, HEAD)
         r, subs = 9, []
-        for label, group in (("Civil, Supply and Installation Works", main), ("Exceeding works", over)):
+        for label, group in (("Civil, Supply and Installation Works", main), ("Exceeding works", over), ("Additional works", added)):
             if not group:
                 continue
             row_out(summary, r, [None, label] + [None] * 4, True)
@@ -5222,7 +5295,7 @@ def _build_forms():
 
     ACTIONS = {f.__name__: f for f in (
         projects, items, dr_add, dr_list, dr_get, dr_delete, tk_add, tk_list, tk_delete, opening_set, info_get, info_set,
-        pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete, labor_add)}
+        pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete, labor_add, extra_add, extra_rate, extra_delete)}
 
 
     # ============================== ከ bot.py ጋር ማገናኘት ==============================
@@ -5594,12 +5667,12 @@ def _build_xls():
             totals[item_id] = totals.get(item_id, 0) + done
         for item_id, done in sorted(totals.items()):
             if done:
-                cur.execute("SELECT qty, item_no FROM boq_items WHERE id=%s FOR UPDATE", (item_id,))
+                cur.execute("SELECT qty, item_no, is_extra FROM boq_items WHERE id=%s FOR UPDATE", (item_id,))
                 it = cur.fetchone()
                 cur.execute("SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries WHERE item_id=%s AND kind='done'",
                             (item_id,))
                 left = float(it["qty"]) - float(cur.fetchone()["q"])
-                if done > left + 0.001:
+                if done > left + 0.001 and not it.get("is_extra"):
                     raise B["BizError"](f"ምንም አልገባም: አይተም {it['item_no']} ቀሪው {left:g} ብቻ ነው")
         entries, costs = {}, 0
         for _, item_id, _, _, done, _, _, d in data:
@@ -5684,7 +5757,7 @@ def _build_xls():
                     block = None
                     continue
                 if no and any(ch.isdigit() for ch in no):
-                    block = {"no": no, "desc": desc, "row": i + 1, "lines": []}
+                    block = {"no": no, "desc": desc, "unit": txt(r, "unit"), "row": i + 1, "lines": []}
                     blocks.append(block)
                     head = True
                 else:
@@ -5741,7 +5814,13 @@ def _build_xls():
         return out, skipped
 
 
-    def imp_take_form(uid, cur, sheets, project_id):
+    class NeedExtra(Exception):
+        def __init__(self, items):
+            super().__init__(items)
+            self.items = items
+
+
+    def imp_take_form(uid, cur, sheets, project_id, extra=False):
         cur.execute("SELECT id, name FROM hr_projects WHERE active")
         projects = cur.fetchall()
         project = next((p for p in projects if p["id"] == project_id), None)
@@ -5750,7 +5829,7 @@ def _build_xls():
         cur.execute("SELECT id, project_id, boq_no, boq_name, item_no FROM boq_items WHERE project_id=%s",
                     (project["id"],))
         mine = cur.fetchall()
-        errors, plan, signature = [], [], []
+        errors, plan, signature, missing, new = [], [], [], {}, 0
         for sh in sheets:
             used = [b for b in sh["blocks"] if b["lines"]]
             images, lost = sheet_images(sh["ws"], sh["start"])
@@ -5763,9 +5842,14 @@ def _build_xls():
                 hit = [i for i in mine if norm(i["item_no"]) == norm(b["no"])
                        and (not bill or norm(i["boq_no"]) == norm(bill))]
                 found.append(hit[0] if len(hit) == 1 else None)
-                if len(hit) != 1 and b["lines"]:
-                    errors.append(f"{sh['sheet']} ረድፍ {b['row']}: አይተም {b['no']} "
-                                  + ("BOQ ውስጥ የለም" if not hit else "በብዙ BOQ አለ፤ Bill No ይጻፉ"))
+                if len(hit) > 1 and b["lines"]:
+                    errors.append(f"{sh['sheet']} ረድፍ {b['row']}: አይተም {b['no']} በብዙ BOQ አለ፤ Bill No ይጻፉ")
+                elif not hit and b["lines"]:          # BOQ ውስጥ የሌለ → ተጨማሪ ሥራ
+                    lead = re.match(r"\D*?(\d+)", sh["sheet"])
+                    no = bill or sh["context"].get("boq_no") or (lead.group(1) if lead else sh["sheet"][:30])
+                    found[-1] = missing.setdefault((norm(no), norm(b["no"])), {
+                        "id": None, "bill": no, "item_no": b["no"], "desc": b["desc"] or "-",
+                        "unit": next((u for u in (txt(x["r"], "unit") for x in b["lines"]) if u), b["unit"] or "-")})
             for b in sh["blocks"]:
                 for x in b["lines"]:
                     if x["bad"]:
@@ -5777,7 +5861,16 @@ def _build_xls():
             raise B["BizError"]("ምንም አልገባም:\n" + "\n".join(errors[:15]) + more)
         if not signature:
             raise B["BizError"]("ምንም ልኬት አልተገኘም። ፋይሉ ፎርሙላ ካለው በ Excel ከፍተው Save አድርገው ይላኩ።")
+        if missing and not extra:
+            raise NeedExtra([f"{x['bill']}/{x['item_no']}" for x in missing.values()])
         once(cur, "take", (project["id"], signature))
+        for x in missing.values():
+            name = next((i["boq_name"] for i in mine if norm(i["boq_no"]) == norm(x["bill"])), "ተጨማሪ ሥራ")
+            cur.execute("""INSERT INTO boq_items (project_id, boq_no, boq_name, item_no, description, unit,
+                               qty, rate, is_extra) VALUES (%s,%s,%s,%s,%s,%s,0,0,TRUE) RETURNING id""",
+                        (project["id"], x["bill"], name, x["item_no"], x["desc"][:4000], x["unit"][:30]))
+            x["id"] = cur.fetchone()["id"]
+            new += 1
 
         lines = drawings = lost_total = loose = 0
         for sh, found, images, lost in plan:
@@ -5806,6 +5899,8 @@ def _build_xls():
                                    VALUES (%s,%s,%s,%s,%s,%s,%s)""", (eid, x["loc"], *x["dims"], linked.get(i)))
                     lines += 1
         msg = f"ፕሮጀክት «{project['name']}»፦ {lines} ልኬቶች፣ {drawings} ስኬች"
+        if new:
+            msg += f"\n➕ {new} ተጨማሪ ሥራዎች ተጨምረዋል፤ ዋጋቸውን ፔመንት ላይ ያስገቡ"
         if lost_total or loose:
             msg += f"\n⚠️ {lost_total + loose} ስዕሎች አልገቡም (ዓይነታቸው PNG/JPG አይደለም፣ ከ8MB ይበልጣሉ ወይም አይተማቸው አልታወቀም)"
         return msg
@@ -6049,7 +6144,7 @@ def _build_xls():
         return B["boq_import"](uid, None, (data, [], 0, []))
 
 
-    def run_import(uid, kind, content, file_name="", caption="", project_id=None, missing=None):
+    def run_import(uid, kind, content, file_name="", caption="", project_id=None, missing=None, extra=False):
         wb = load_workbook(io.BytesIO(content), data_only=True)
         if kind == "boq":
             msg = imp_boq(uid, wb, file_name, caption)
@@ -6070,7 +6165,7 @@ def _build_xls():
         with B["db"]() as c:      # ሁሉም ወይም ምንም
             cur = c.cursor()
             if form:
-                msg = imp_take_form(uid, cur, rows, project_id)
+                msg = imp_take_form(uid, cur, rows, project_id, extra)
                 if has_shapes(content):
                     msg += "\n⚠️ በ Excel የተሳሉ ቅርጾች (Shapes) አልገቡም፤ ስክሪንሾት አንስተው እንደ ስዕል ያስገቡ"
             else:
@@ -6146,7 +6241,7 @@ def _build_xls():
             await update.message.reply_text("መጀመሪያ ፕሮጀክት ይምረጡ፤ ከዚያ ፋይሉን እንደገና ይላኩ።",
                                             reply_markup=project_keyboard(kind) or B["main_menu"](uid))
             raise ApplicationHandlerStop
-        absent = []
+        absent, content = [], None
         try:
             if not (doc.file_name or "").lower().endswith((".xlsx", ".xlsm")):
                 raise B["BizError"](".xlsx ወይም .xlsm ፋይል ይላኩ")
@@ -6156,6 +6251,15 @@ def _build_xls():
             # ትልቅ ፋይል ቦቱን እንዳያቆመው በሌላ thread ይሰራል
             msg = await asyncio.to_thread(run_import, uid, kind, content, doc.file_name, update.message.caption, pid, absent)
             ctx.user_data.clear()
+        except NeedExtra as e:
+            ctx.user_data["xtake"] = (content, pid)
+            shown = "፣ ".join(e.items[:30]) + (" ..." if len(e.items) > 30 else "")
+            await update.message.reply_text(
+                f"❓ {len(e.items)} አይተሞች BOQ ውስጥ የሉም (ቢል/አይተም):\n{shown}\n\n"
+                "ተጨማሪ ሥራ ሆነው ይግቡ? ገና ምንም አልገባም።",
+                reply_markup=Kb([[Btn("➕ ተጨማሪ ሥራ አድርገህ ሁሉንም አስገባ", callback_data="xtake:yes")],
+                                 [Btn("❌ አትጨምር", callback_data="xtake:no")]]))
+            raise ApplicationHandlerStop
         except B["BizError"] as e:
             msg = f"❌ {e}"
         except Exception as e:
@@ -6170,6 +6274,32 @@ def _build_xls():
         if len(msg) > 4000:
             msg = msg[:3990] + "..."
         await update.message.reply_text(msg, reply_markup=markup)
+        raise ApplicationHandlerStop
+
+
+    async def extra_button(update, ctx):
+        q = update.callback_query
+        await q.answer()
+        pending = ctx.user_data.pop("xtake", None)          # ሁለት ጊዜ እንዳይገባ
+        uid = q.from_user.id
+        if not B["is_admin"](uid):
+            raise ApplicationHandlerStop
+        await q.edit_message_reply_markup(reply_markup=None)
+        if q.data == "xtake:no":
+            msg = "እሺ፣ ምንም አልገባም።"
+        elif not pending:
+            msg = "ጊዜው አልፏል፤ የቴክ ኦፍ ፋይሉን እንደገና ይላኩ።"
+        else:
+            await q.message.reply_text("⏳ በማስገባት ላይ ነኝ...")
+            try:
+                msg = await asyncio.to_thread(run_import, uid, "take", pending[0], project_id=pending[1], extra=True)
+            except B["BizError"] as e:
+                msg = f"❌ {e}"
+            except Exception as e:
+                B["log"].exception("ተጨማሪ ሥራ ማስገባት")
+                msg = f"❌ አልተሳካም: {type(e).__name__}"
+        ctx.user_data.clear()
+        await q.message.reply_text(msg, reply_markup=B["main_menu"](uid))
         raise ApplicationHandlerStop
 
 
@@ -6284,6 +6414,7 @@ def _build_xls():
         """ወደ ምናሌ ሲመለሱ የጀመሩት ምርጫ ይሰረዛል"""
         ctx.user_data.pop("xkind", None)
         ctx.user_data.pop("xpid", None)
+        ctx.user_data.pop("xtake", None)
         ctx.user_data.pop("xdel", None)
 
 
@@ -6294,6 +6425,7 @@ def _build_xls():
         for handler in (CallbackQueryHandler(menu, pattern=r"^adm:import$"),
                         CallbackQueryHandler(pick, pattern=r"^xim:"),
                         CallbackQueryHandler(add_button, pattern=r"^xadd:"),
+                        CallbackQueryHandler(extra_button, pattern=r"^xtake:"),
                         CallbackQueryHandler(project_buttons, pattern=r"^xp:"),
                         MessageHandler(filters.Document.ALL, document),
                         MessageHandler(filters.TEXT & ~filters.COMMAND, confirm_name)):

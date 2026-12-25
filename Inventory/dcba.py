@@ -583,6 +583,11 @@ def match_std(description, unit="", items=()):
 def build(d):
     """d: project, site, overhead, date(ቀን,ወር,ዓ.ም), contract, items, work, cost, units, staff(አማራጭ)"""
     d = without_removed(d)
+    # ኮድ ላይ ትርፍ ክፍተት ካለ ወይም ቁጥር ሆኖ ከመጣ አይገጥምም፤ ቶታሎቹ ዜሮ (ባዶ) ይሆናሉ
+    code = lambda v: v if v is None else str(v).strip()
+    d = {**d, "items": [{**it, "item_no": code(it["item_no"])} for it in d["items"]],
+         "work": [(*r[:3], code(r[3]), *r[4:]) for r in d["work"]],
+         "cost": [(*r[:3], code(r[3]), *r[4:]) for r in d["cost"]]}
     ITEMS = d["items"]
     NI = len(ITEMS) + 5; I0 = 8; I1 = I0 + NI - 1; TR = I1 + 1
     wb = Workbook()

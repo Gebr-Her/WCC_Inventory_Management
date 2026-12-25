@@ -4432,8 +4432,8 @@ async function cash(){
   <b>ክፍሎችን ይምረጡ (ከአንድ በላይ ይቻላል)</b><div id="secs">${boxes(title,secs)}</div></div>
   <div id="form"></div>
   <div class="card"><div>አዲስ መጠየቂያ<b class="num">${fmt(L.filter(x=>x.kind=="req").reduce((a,x)=>a+ +x.amount,0))}</b></div><div>የሚወራረድ<b class="num">${fmt(L.filter(x=>x.kind=="set").reduce((a,x)=>a+ +x.amount,0))}</b></div>
-  ${L.map(x=>`<div class="li"><div>${esc(x.name)} — <b>${fmt(x.amount)}</b><br><small>${x.kind=="set"?"የሚወራረድ":"መጠየቂያ"} · ${esc(names[x.section])}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join("")}</div>
-  <button class="sec" id="x">📥 የ${title} ኤክሴል</button>`;
+  ${L.map(x=>`<div class="li"><div>${esc(x.name)} — <b>${fmt(x.amount)}</b><br><small>${x.kind=="set"?"የሚወራረድ":"መጠየቂያ"} · ${esc(names[x.section])}${+x.qty?` · ${fmt(x.qty)} ${esc(x.unit||"")} × ${fmt(x.price)}`:""}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join("")}</div>
+  <button class="sec" id="x">📥 Pity Cash ኤክሴል (ሁለቱም)</button>`;
   $("view").querySelectorAll("[data-part]").forEach(e=>e.onclick=()=>{PART=e.dataset.part;cash().catch(()=>{})});
   $("m").onchange=()=>{CM=+val("m");cash()};$("y").onchange=()=>{CY=+val("y");cash()};
   $("k").onchange=()=>{CK=val("k");cash()};
@@ -4442,7 +4442,7 @@ async function cash(){
     else{if(DRAFT[e.value].some(x=>Object.values(x).some(v=>v))&&!confirm("የጻፉት ይጥፋ?")){e.checked=true;return}delete DRAFT[e.value]}
     cashForm(period,names)});
   cashForm(period,names);
-  on("x",()=>xlsx({what:"cash",part,...period}));
+  on("x",()=>xlsx({what:"cash",...period}));
   $("view").querySelectorAll("[data-del]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ይሰረዝ?"))return;await api("cash_delete",{id:e.dataset.del});await cash()}))}
 
 // የተመረጡት ክፍሎች ማስገቢያ፤ የተጻፈው DRAFT ውስጥ ስለሚቀመጥ ሲታደስ አይጠፋም
@@ -4452,15 +4452,18 @@ function cashForm(period,names){
   const inp=(k,n,f,label,type="text")=>`<div><label>${label}</label><input data-k="${k}" data-n="${n}" data-f="${f}" type="${type}" ${type=="number"?'step="any" inputmode="decimal"':""} value="${esc(DRAFT[k][n][f])}"></div>`;
   $("form").innerHTML=keys.map(k=>{const lab=M.lab.some(x=>x[0]==k);
     return `<div class="card"><b>${esc(names[k])}</b>${DRAFT[k].map((x,n)=>`<div class="ln">${inp(k,n,"name",`ዝርዝር ${n+1}`)}
-    ${CK=="set"?inp(k,n,"amount","ብር","number"):`<div class="row">${lab?inp(k,n,"heads","ብዛት (ሰው)","number"):inp(k,n,"unit","መለኪያ")}${inp(k,n,"qty",lab?"የሰው ቀን / መጠን":"መጠን","number")}${inp(k,n,"price","ነጠላ ዋጋ","number")}</div>`}
+    ${CK=="set"?inp(k,n,"amount","ብር","number"):`<div class="row">${lab&&k=="daily"?inp(k,n,"heads","ብዛት (ሰው)","number"):inp(k,n,"unit","መለኪያ")}${inp(k,n,"qty",k=="daily"?"የሰው ቀን":"መጠን","number")}${inp(k,n,"price","ነጠላ ዋጋ","number")}</div>`}
     ${DRAFT[k].length>1?`<button class="sec" data-rm="${k}" data-n="${n}">✕ መስመሩን አስወግድ</button>`:""}</div>`).join("")}
-    ${k=="daily"||k=="piece"?laborBox(k):""}
+    ${k=="daily"?laborBox(k):k=="piece"?jobBox():""}
     <button class="sec" data-more="${k}">➕ ሌላ ዝርዝር ጨምር</button></div>`}).join("")+
     (keys.length?`<div class="card"><div>ድምር<b class="num" id="sum">${fmt(sum())}</b></div><button id="save">ሁሉንም መዝግብ (${all().length})</button></div>`:"");
   $("form").querySelectorAll("details.labs").forEach(e=>e.ontoggle=()=>OPEN[e.dataset.k]=e.open);
   $("form").querySelectorAll("input[data-f]").forEach(e=>e.oninput=()=>{DRAFT[e.dataset.k][e.dataset.n][e.dataset.f]=e.value;$("sum").textContent=fmt(sum())});
   $("form").querySelectorAll("[data-more]").forEach(e=>e.onclick=()=>{DRAFT[e.dataset.more].push({});cashForm(period,names)});
   $("form").querySelectorAll("[data-rm]").forEach(e=>e.onclick=()=>{DRAFT[e.dataset.rm].splice(+e.dataset.n,1);cashForm(period,names)});
+  $("form").querySelectorAll("[data-job]").forEach(e=>e.onchange=()=>{const j=M.jobs[e.value];if(!j)return;
+    const line={name:j[0],unit:j[1],price:j[2]||""},free=DRAFT.piece.find(x=>!Object.values(x).some(v=>v));
+    free?Object.assign(free,line):DRAFT.piece.push(line);cashForm(period,names)});
   $("form").querySelectorAll("[data-lab]").forEach(e=>e.onchange=()=>{const k=e.dataset.lab,name=e.value;
     if(e.checked){const free=DRAFT[k].find(x=>!Object.values(x).some(v=>v));free?free.name=name:DRAFT[k].push({name})}
     else{const i=DRAFT[k].findIndex(x=>x.name==name),x=DRAFT[k][i];
@@ -4471,6 +4474,10 @@ function cashForm(period,names){
     r.added.forEach(name=>{if(DRAFT[k].some(x=>x.name==name))return;const free=DRAFT[k].find(x=>!Object.values(x).some(v=>v));free?free.name=name:DRAFT[k].push({name})});
     cashForm(period,names)}));
   on("save",async()=>{await api("cash_add",{...period,kind:CK,lines:all()});keys.forEach(k=>delete DRAFT[k]);await cash();say("✅ ተመዝግቧል")})}
+
+// የቁርጥ ሥራ ዝርዝር፦ ሲመረጥ ስሙ፣ መለኪያው (እና ካለ ዋጋው) ይሞላል
+function jobBox(){
+  return `<label>➕ ሥራ ከዝርዝር ይምረጡ (የሌለ ከሆነ ከላይ ባለው ሳጥን ይጻፉ)</label><select data-job><option value="">— ይምረጡ —</option>${M.jobs.map((j,i)=>`<option value="${i}">${esc(j[0])} (${esc(j[1])})</option>`).join("")}</select>`}
 
 // የሌበር ዓይነቶች፦ ብዙ መምረጥ፣ የሌለ ካለ በስም መጨመር
 const laborBox=k=>`<details class="labs" data-k="${k}" ${OPEN[k]===false?"":"open"}><summary>👷 የሌበር ዓይነቶች ይምረጡ</summary>
@@ -4512,6 +4519,15 @@ def _build_forms():
            ("tools", "የኮንስትራክሽን መሳሪያዎች"), ("misc", "ላልታሰቡ ልዩ ልዩ ወጪዎች")]
     LAB = [("daily", "በቀን ሥራ ለተሰራ ክፍያ"), ("piece", "በቁርጥ ለተሰራ ሥራ ክፍያ"), ("rent", "ኪራይ፣ ማጓጓዝና ማቴሪያል")]
     SECTIONS = dict(OPS + LAB)
+    # በኮንትራት (በቁርጥ) የሚሰሩ ሥራዎች፦ [ሥራ፣ መለኪያ፣ ነባሪ ዋጋ]። ነባሪ ዋጋ ያላቸው ከድርጅቱ ፎርም የተወሰዱ ናቸው።
+    JOBS = [("የቁፋሮ ሥራ (ኖርማል / የላላ አፈር)", "ሜ3", 85), ("የቁፋሮ ሥራ (መለስተኛ አፈር)", "ሜ3", None),
+            ("የቁፋሮ ሥራ (መካከለኛ አፈር / አለት)", "ሜ3", 230), ("የቁፋሮ ሥራ (ጠንካራ አለት)", "ሜ3", 350),
+            ("ባክፊል (የአፈር መመለስ ሥራ)", "ሜ3", 30), ("የተመረጠ አፈር ሙሌት", "ሜ3", None),
+            ("ትርፍ አፈር ማስወገድ", "ሜ3", None), ("ሊን ኮንክሪት", "ሜ3", None), ("አርማታ ሙሌት", "ሜ3", None),
+            ("ፎርምወርክ መሥራትና መግጠም", "ሜ2", None), ("ፎርምወርክ መፍታት", "ሜ2", None),
+            ("ብረት መቁረጥ፣ ማጠፍና ማሰር", "ኪ.ግ", None), ("የድንጋይ ግንብ", "ሜ3", None), ("የብሎኬት ግንብ", "ሜ2", None),
+            ("ልስን", "ሜ2", None), ("ቀለም ቅብ", "ሜ2", None), ("የቆርቆሮ ሥራ", "ሜ2", None), ("ሃርድኮር ንጣፍ", "ሜ2", None),
+            ("ቧንቧ ዝርጋታና መግጠም", "ሜትር", None), ("ድንጋይ መስበርና መሰብሰብ", "ሜ3", None)]
 
     SCHEMA = """
     CREATE TABLE IF NOT EXISTS fm_takeoff (
@@ -4621,7 +4637,7 @@ def _build_forms():
                             "close": role in PAY_CLOSE, "cash": role in CASH_ROLES})
         y, m = A["ethiopian_date"](A["_today"]())[2], A["ethiopian_date"](A["_today"]())[1]
         return {"projects": out, "today": A["_today"]().isoformat(), "year": y, "month": m,
-                "months": MONTHS, "ops": OPS, "lab": LAB, "labor": labor_types()}
+                "months": MONTHS, "ops": OPS, "lab": LAB, "labor": labor_types(), "jobs": JOBS}
 
 
     def labor_types():
@@ -5230,6 +5246,9 @@ def _build_forms():
                     continue
                 n += 1
                 row_out(ws, r, [n, label] + [None] * 8, True)
+                if labour and code != "daily":      # እነዚህ በሰው ቀን ሳይሆን በመለኪያ ነው
+                    for col, head in ((6, "መለኪያ"), (7, "የሥራው መጠን"), (8, "ነጠላ ዋጋ ብር"), (9, "ጠቅላላ ዋጋ ብር")):
+                        ws.cell(r, col, head).font = BOLD
                 r, first = r + 1, r + 1
                 lines = {}
                 for x in mine:
@@ -5246,7 +5265,7 @@ def _build_forms():
                         req = [None] * 4
                         if q:
                             heads = None if q["heads"] is None else float(q["heads"])
-                            req = [heads if labour else safe(q["unit"]), float(q["qty"]), float(q["price"]),
+                            req = [heads if code == "daily" else safe(q["unit"]), float(q["qty"]), float(q["price"]),
                                    f"=ROUND(G{r}*H{r},2)"]
                         row_out(ws, r, [f"{n}.{i}" if j == 0 else None, safe(item),
                                         v["old"] if j == 0 else None, v["new"] if j == 0 else None,
@@ -5297,7 +5316,7 @@ def _build_forms():
             pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
             y, m = cash_period(b)
             part = b.get("part") if b.get("part") in ("ops", "lab") else None
-            label = {"ops": "Operating expense", "lab": "Labour payment", None: "Petty cash"}[part]
+            label = {"ops": "Operating expense", "lab": "Labour payment", None: "Pity Cash"}[part]
             wb, fname = cash_xlsx(pid, y, m, part), f"{label} {m}-{y}.xlsx"
         else:
             err("ያልታወቀ ሪፖርት")

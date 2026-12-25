@@ -4420,18 +4420,21 @@ function payList(v){
     await busy(e,async()=>{box.innerHTML='<small>የገቡ ልኬቶች</small>'+measures(await api("tk_list",{item_id:id}),false)})});
   on("back",async()=>{BILL=null;await pay()})}
 
-let CY,CM,CK="req",DRAFT={},OPEN={};
+let CY,CM,CK="req",PART="ops",DRAFT={},OPEN={};
 async function cash(){
-  const period={year:CY,month:CM},L=await api("cash_list",period);
+  const period={year:CY,month:CM},part=PART,secs=M[part],all_=await api("cash_list",period);
+  if(part!=PART)return;
+  const title=part=="ops"?"ሥራ ማስኬጃ":"የሠራተኛ ክፍያ",L=all_.filter(x=>secs.some(s=>s[0]==x.section));
   const names=Object.fromEntries([...M.ops,...M.lab]);
   const boxes=(title,a)=>`<small>${title}</small>${a.map(([k,n])=>`<label class="chk"><input type="checkbox" value="${k}" ${DRAFT[k]?"checked":""}><span>${esc(n)}</span></label>`).join("")}`;
-  $("view").innerHTML=`<div class="card"><div class="row"><select id="m">${M.months.map((n,i)=>`<option value="${i+1}" ${i+1==CM?"selected":""}>${n}</option>`).join("")}</select><input id="y" type="number" value="${CY}"></div>
+  $("view").innerHTML=`<div class="row tabs">${[["ops","🧰 ሥራ ማስኬጃ"],["lab","👷 የሠራተኛ ክፍያ"]].map(([k,n])=>`<button data-part="${k}" class="${part==k?"on":""}">${n}</button>`).join("")}</div><div class="card"><div class="row"><select id="m">${M.months.map((n,i)=>`<option value="${i+1}" ${i+1==CM?"selected":""}>${n}</option>`).join("")}</select><input id="y" type="number" value="${CY}"></div>
   <select id="k"><option value="req">አዲስ መጠየቂያ</option><option value="set" ${CK=="set"?"selected":""}>የሚወራረድ</option></select>
-  <b>ክፍሎችን ይምረጡ (ከአንድ በላይ ይቻላል)</b><div id="secs">${boxes("ሥራ ማስኬጃ",M.ops)}${boxes("የሠራተኛ ክፍያ",M.lab)}</div></div>
+  <b>ክፍሎችን ይምረጡ (ከአንድ በላይ ይቻላል)</b><div id="secs">${boxes(title,secs)}</div></div>
   <div id="form"></div>
   <div class="card"><div>አዲስ መጠየቂያ<b class="num">${fmt(L.filter(x=>x.kind=="req").reduce((a,x)=>a+ +x.amount,0))}</b></div><div>የሚወራረድ<b class="num">${fmt(L.filter(x=>x.kind=="set").reduce((a,x)=>a+ +x.amount,0))}</b></div>
   ${L.map(x=>`<div class="li"><div>${esc(x.name)} — <b>${fmt(x.amount)}</b><br><small>${x.kind=="set"?"የሚወራረድ":"መጠየቂያ"} · ${esc(names[x.section])}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join("")}</div>
-  <button class="sec" id="x">📥 ፔቲ ካሽ ኤክሴል</button>`;
+  <button class="sec" id="x">📥 የ${title} ኤክሴል</button>`;
+  $("view").querySelectorAll("[data-part]").forEach(e=>e.onclick=()=>{PART=e.dataset.part;cash().catch(()=>{})});
   $("m").onchange=()=>{CM=+val("m");cash()};$("y").onchange=()=>{CY=+val("y");cash()};
   $("k").onchange=()=>{CK=val("k");cash()};
   $("secs").querySelectorAll("input").forEach(e=>e.onchange=()=>{
@@ -4439,12 +4442,12 @@ async function cash(){
     else{if(DRAFT[e.value].some(x=>Object.values(x).some(v=>v))&&!confirm("የጻፉት ይጥፋ?")){e.checked=true;return}delete DRAFT[e.value]}
     cashForm(period,names)});
   cashForm(period,names);
-  on("x",()=>xlsx({what:"cash",...period}));
+  on("x",()=>xlsx({what:"cash",part,...period}));
   $("view").querySelectorAll("[data-del]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ይሰረዝ?"))return;await api("cash_delete",{id:e.dataset.del});await cash()}))}
 
 // የተመረጡት ክፍሎች ማስገቢያ፤ የተጻፈው DRAFT ውስጥ ስለሚቀመጥ ሲታደስ አይጠፋም
 function cashForm(period,names){
-  const keys=[...M.ops,...M.lab].map(x=>x[0]).filter(k=>DRAFT[k]),all=()=>keys.flatMap(k=>DRAFT[k].map(x=>({...x,section:k})));
+  const keys=M[PART].map(x=>x[0]).filter(k=>DRAFT[k]),all=()=>keys.flatMap(k=>DRAFT[k].map(x=>({...x,section:k})));
   const sum=()=>all().reduce((a,x)=>a+(CK=="set"?+x.amount||0:(+x.qty||0)*(+x.price||0)),0);
   const inp=(k,n,f,label,type="text")=>`<div><label>${label}</label><input data-k="${k}" data-n="${n}" data-f="${f}" type="${type}" ${type=="number"?'step="any" inputmode="decimal"':""} value="${esc(DRAFT[k][n][f])}"></div>`;
   $("form").innerHTML=keys.map(k=>{const lab=M.lab.some(x=>x[0]==k);
@@ -4467,7 +4470,7 @@ function cashForm(period,names){
   $("form").querySelectorAll("[data-newlab]").forEach(e=>e.onclick=()=>busy(e,async()=>{const k=e.dataset.newlab,r=await api("labor_add",{name:val("new_"+k)});M.labor=r.labor;
     r.added.forEach(name=>{if(DRAFT[k].some(x=>x.name==name))return;const free=DRAFT[k].find(x=>!Object.values(x).some(v=>v));free?free.name=name:DRAFT[k].push({name})});
     cashForm(period,names)}));
-  on("save",async()=>{await api("cash_add",{...period,kind:CK,lines:all()});DRAFT={};await cash();say("✅ ተመዝግቧል")})}
+  on("save",async()=>{await api("cash_add",{...period,kind:CK,lines:all()});keys.forEach(k=>delete DRAFT[k]);await cash();say("✅ ተመዝግቧል")})}
 
 // የሌበር ዓይነቶች፦ ብዙ መምረጥ፣ የሌለ ካለ በስም መጨመር
 const laborBox=k=>`<details class="labs" data-k="${k}" ${OPEN[k]===false?"":"open"}><summary>👷 የሌበር ዓይነቶች ይምረጡ</summary>
@@ -4476,9 +4479,9 @@ const laborBox=k=>`<details class="labs" data-k="${k}" ${OPEN[k]===false?"":"ope
 
 function show(){
   const allowed={take:P.take,pay:P.pay,cash:P.cash};if(!allowed[tab])tab=Object.keys(allowed).find(k=>allowed[k]);
-  document.querySelectorAll(".tabs button").forEach(b=>{b.hidden=!allowed[b.dataset.t];b.className=b.dataset.t==tab?"on":""});
+  document.querySelectorAll("[data-t]").forEach(b=>{b.hidden=!allowed[b.dataset.t];b.className=b.dataset.t==tab?"on":""});
   closeDrawing();BILL=ITEM=null;$("view").innerHTML="";({take,pay,cash})[tab]().catch(()=>{})}
-document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{if(P){tab=b.dataset.t;show()}});
+document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{if(P){tab=b.dataset.t;show()}});
 (async()=>{M=await api("projects");CY=M.year;CM=M.month;
   if(!M.projects.length){$("view").innerHTML='<div class="card">ፈቃድ ያለዎት ፕሮጀክት የለም።</div>';return}
   $("proj").innerHTML=M.projects.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join("");
@@ -5196,16 +5199,22 @@ def _build_forms():
         return wb, d["no"]
 
 
-    def cash_xlsx(pid, y, m):
+    def cash_xlsx(pid, y, m, part=None):
         name, info = context(pid)
         recs = query("SELECT * FROM fm_cash WHERE project_id=%s ORDER BY id", (pid,))
         recs = [x for x in recs if (x["year"], x["month"]) <= (y, m)]
+        if part:
+            mine = dict(OPS if part == "ops" else LAB)
+            recs = [x for x in recs if x["section"] in mine]
         if not recs:
             err("ለዚህ ወር ምንም አልገባም")
         wb = Workbook()
         wb.remove(wb.active)
         totals = []
-        for sheet, secs, labour in (("Pity Cash", OPS, False), ("የሠራተኛ ክፍያ መጠየቂያ", LAB, True)):
+        forms_ = (("Pity Cash", OPS, False), ("የሠራተኛ ክፍያ መጠየቂያ", LAB, True))
+        if part:
+            forms_ = forms_[:1] if part == "ops" else forms_[1:]
+        for sheet, secs, labour in forms_:
             ws = new_sheet(wb, sheet, (7, 46, 16, 16, 16, 12, 14, 14, 17, 12), [
                 "ውሃ ሥራዎች ኮርፖሬሽን",
                 "የሠራተኛ ክፍያ መጠየቂያ ቅጽ" if labour else "የፕሮጀክቶች ወርሃዊ የሥራ ማስኬጃ መጠየቂያ ቅጽ",
@@ -5264,6 +5273,8 @@ def _build_forms():
                     ws.cell(r + 2, col, "ፊርማ ………………")
                     ws.cell(r + 3, col, "ቀን ………………")
                 r += 5
+        if part:
+            return wb
         (ws1, r1), (ws2, r2) = totals            # የሁለቱ ቅጾች አጠቃላይ ድምር
         row_out(ws1, r1 + 1, [None, "አጠቃላይ ድምር (ከሠራተኛ ክፍያ ጋር)"] +
                 [f"={c}{r1}+'{ws2.title}'!{c}{r2}" for c in "CDE"] + [None] * 3 +
@@ -5285,12 +5296,81 @@ def _build_forms():
         elif what == "cash":
             pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
             y, m = cash_period(b)
-            wb, fname = cash_xlsx(pid, y, m), f"Petty cash {m}-{y}.xlsx"
+            part = b.get("part") if b.get("part") in ("ops", "lab") else None
+            label = {"ops": "Operating expense", "lab": "Labour payment", None: "Petty cash"}[part]
+            wb, fname = cash_xlsx(pid, y, m, part), f"{label} {m}-{y}.xlsx"
         else:
             err("ያልታወቀ ሪፖርት")
+        return fname, save_with_values(wb)
+
+
+    def formula_values(wb):
+        """የእኛን ፎርሙላዎች (SUM, ROUND, PRODUCT, + - *) ያሰላል፦ {(ሺት, ሴል): ውጤት}"""
+        from openpyxl.utils import range_boundaries
+        done = {}
+
+        def value(title, ref):
+            if (title, ref) not in done:
+                v = wb[title][ref].value
+                if isinstance(v, str) and v.startswith("="):
+                    code = re.sub(r"(?:'([^']+)'!)?\b([A-Z]{1,2}\d+)(?::([A-Z]{1,2}\d+))?",
+                                  lambda m: (f"rng({m[1] or title!r},{m[2]!r},{m[3]!r})" if m[3]
+                                             else f"one({m[1] or title!r},{m[2]!r})"), v[1:])
+                    v = eval(code, {"__builtins__": {}}, funcs)     # ፎርሙላዎቹ የራሳችን ብቻ ናቸው (safe() ይመልከቱ)
+                done[(title, ref)] = v
+            return done[(title, ref)]
+
+        def one(title, ref):
+            v = value(title, ref)
+            return v if isinstance(v, (int, float)) else 0
+
+        def rng(title, a, b):
+            c1, r1, c2, r2 = range_boundaries(f"{a}:{b}")
+            return [wb[title].cell(r, c).value is not None and value(title, wb[title].cell(r, c).coordinate)
+                    for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]
+
+        def nums(args):
+            flat = [x for a in args for x in (a if isinstance(a, list) else [a])]
+            return [x for x in flat if isinstance(x, (int, float)) and x is not False]
+
+        funcs = {"one": one, "rng": rng, "SUM": lambda *a: sum(nums(a)),
+                 "PRODUCT": lambda *a: math.prod(nums(a)) if nums(a) else 0,
+                 "ROUND": lambda x, n: round(x + (1e-9 if x >= 0 else -1e-9), n)}
+        out = {}
+        for ws in wb.worksheets:
+            for row in ws.iter_rows():
+                for c in row:
+                    if isinstance(c.value, str) and c.value.startswith("="):
+                        out[(ws.title, c.coordinate)] = value(ws.title, c.coordinate)
+        return out
+
+
+    def save_with_values(wb):
+        """openpyxl ፎርሙላ ብቻ ነው የሚጽፈው፤ ፎርሙላ የማያሰሉ መመልከቻዎች (ስልክ፣ ቴሌግራም) ባዶ ያሳያሉ።
+        ስለዚህ ውጤቱንም ፋይሉ ውስጥ እንጽፋለን (ፎርሙላው እንዳለ ይቆያል)።"""
+        import zipfile
         buf = io.BytesIO()
         wb.save(buf)
-        return fname, buf.getvalue()
+        try:
+            values = formula_values(wb)
+            sheets = {f"xl/worksheets/sheet{i}.xml": ws.title for i, ws in enumerate(wb.worksheets, 1)}
+            out = io.BytesIO()
+            with zipfile.ZipFile(buf) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+                for info in src.infolist():
+                    data = src.read(info.filename)
+                    title = sheets.get(info.filename)
+                    if title:
+                        def fill(m):
+                            v = values.get((title, m[2].decode()))
+                            if not isinstance(v, (int, float)):
+                                return m[0]
+                            return m[1] + b"<v>" + repr(round(float(v), 6)).encode() + b"</v>"
+                        data = re.sub(rb'(<c r="([A-Z]+\d+)"[^>]*><f>[^<]*</f>)(?:<v\s*/>|<v></v>)', fill, data)
+                    dst.writestr(info, data)
+            return out.getvalue()
+        except Exception:
+            A["log"].exception("የፎርሙላ ውጤት መጻፍ")
+            return buf.getvalue()
 
 
     ACTIONS = {f.__name__: f for f in (

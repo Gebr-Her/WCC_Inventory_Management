@@ -4229,7 +4229,7 @@ FORMS_HTML = r"""<!doctype html><html lang="am"><head><meta charset="utf-8">
 <style>
 :root{--bg:var(--tg-theme-bg-color,#f4f6fa);--card:var(--tg-theme-secondary-bg-color,#fff);--ink:var(--tg-theme-text-color,#17202e);--mute:var(--tg-theme-hint-color,#6b7688);--blue:var(--tg-theme-button-color,#2563eb)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;padding:12px}
-select,input,button{width:100%;font:inherit;padding:10px;border-radius:9px;border:1px solid #9aa6b855;background:var(--card);color:var(--ink);margin:4px 0}
+select,input,textarea,button{width:100%;font:inherit;padding:10px;border-radius:9px;border:1px solid #9aa6b855;background:var(--card);color:var(--ink);margin:4px 0}
 button{background:var(--blue);color:#fff;border:0;font-weight:600}button.sec{background:var(--card);color:var(--ink);border:1px solid #9aa6b877}
 .row{display:flex;gap:6px}.row>*{flex:1;min-width:0}.card{background:var(--card);border-radius:12px;padding:12px;margin:10px 0}
 label,small{color:var(--mute);font-size:12px}.tabs button{background:var(--card);color:var(--ink)}.tabs button.on{background:var(--blue);color:#fff}
@@ -4342,10 +4342,10 @@ function takeList(){
 function takeItem(){
   const cur=()=>ITEMS.find(i=>i.id==ITEM),it=cur();BILL=it.boq_no;
   $("view").innerHTML=`${back("ወደ አይተሞች")}<div class="card"><small>BOQ ${esc(it.boq_no)} ${esc(it.boq_name)}</small><div><b>${esc(it.item_no)}</b> ${esc(it.description)}</div><small id="left"></small>
-  ${field("loc","ቦታ / መግለጫ")}<div class="row">${field("t","T (ብዛት)","number")}${field("l","ርዝመት","number")}${field("w","ስፋት","number")}${field("h","ቁመት","number")}</div>
+  <label>ቦታ / ሙሉ መግለጫ</label><textarea id="loc" rows="3"></textarea><div class="row">${field("t","T (ብዛት)","number")}${field("l","ርዝመት","number")}${field("w","ስፋት","number")}${field("h","ቁመት","number")}</div>
   ${field("day","ቀን","date",M.today)}<div>ብዛት፦ <b class="num" id="q">0</b></div><button id="save">መዝግብ</button></div>
   <div class="card" id="list"></div>
-  <div class="card"><b>📎 ድሮይንጎች</b><label style="display:block"><input type="checkbox" id="drproj" style="width:auto"> ለመላው ፕሮጀክት (ለአንድ ሥራ ብቻ ካልሆነ)</label>
+  <div class="card"><b>📎 ስኬች / ድሮይንጎች</b><label style="display:block"><input type="checkbox" id="drproj" style="width:auto"> ለመላው ፕሮጀክት (ለአንድ ሥራ ብቻ ካልሆነ)</label>
   <input type="file" id="drfile" accept="image/png,image/jpeg,image/webp,application/pdf" multiple><small id="drmsg">ስክሪንሾት፣ ፎቶ ወይም PDF (እስከ 8 MB)</small><div id="drlist"></div></div>
   ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}`;
   const calc=()=>{const d=["t","l","w","h"].map(val).filter(x=>x!=="");$("q").textContent=d.length?fmt(d.reduce((a,b)=>a*b,1).toFixed(3))+" "+cur().unit:"0"};
@@ -4407,7 +4407,7 @@ function payList(v){
     await busy(e,async()=>{box.innerHTML='<small>የገቡ ልኬቶች</small>'+measures(await api("tk_list",{item_id:id}),false)})});
   on("back",async()=>{BILL=null;await pay()})}
 
-let CY,CM,CK="req",DRAFT={};
+let CY,CM,CK="req",DRAFT={},OPEN={};
 async function cash(){
   const period={year:CY,month:CM},L=await api("cash_list",period);
   const names=Object.fromEntries([...M.ops,...M.lab]);
@@ -4438,12 +4438,28 @@ function cashForm(period,names){
     return `<div class="card"><b>${esc(names[k])}</b>${DRAFT[k].map((x,n)=>`<div class="ln">${inp(k,n,"name",`ዝርዝር ${n+1}`)}
     ${CK=="set"?inp(k,n,"amount","ብር","number"):`<div class="row">${lab?inp(k,n,"heads","ብዛት (ሰው)","number"):inp(k,n,"unit","መለኪያ")}${inp(k,n,"qty",lab?"የሰው ቀን / መጠን":"መጠን","number")}${inp(k,n,"price","ነጠላ ዋጋ","number")}</div>`}
     ${DRAFT[k].length>1?`<button class="sec" data-rm="${k}" data-n="${n}">✕ መስመሩን አስወግድ</button>`:""}</div>`).join("")}
+    ${k=="daily"||k=="piece"?laborBox(k):""}
     <button class="sec" data-more="${k}">➕ ሌላ ዝርዝር ጨምር</button></div>`}).join("")+
     (keys.length?`<div class="card"><div>ድምር<b class="num" id="sum">${fmt(sum())}</b></div><button id="save">ሁሉንም መዝግብ (${all().length})</button></div>`:"");
-  $("form").querySelectorAll("input").forEach(e=>e.oninput=()=>{DRAFT[e.dataset.k][e.dataset.n][e.dataset.f]=e.value;$("sum").textContent=fmt(sum())});
+  $("form").querySelectorAll("details.labs").forEach(e=>e.ontoggle=()=>OPEN[e.dataset.k]=e.open);
+  $("form").querySelectorAll("input[data-f]").forEach(e=>e.oninput=()=>{DRAFT[e.dataset.k][e.dataset.n][e.dataset.f]=e.value;$("sum").textContent=fmt(sum())});
   $("form").querySelectorAll("[data-more]").forEach(e=>e.onclick=()=>{DRAFT[e.dataset.more].push({});cashForm(period,names)});
   $("form").querySelectorAll("[data-rm]").forEach(e=>e.onclick=()=>{DRAFT[e.dataset.rm].splice(+e.dataset.n,1);cashForm(period,names)});
+  $("form").querySelectorAll("[data-lab]").forEach(e=>e.onchange=()=>{const k=e.dataset.lab,name=e.value;
+    if(e.checked){const free=DRAFT[k].find(x=>!Object.values(x).some(v=>v));free?free.name=name:DRAFT[k].push({name})}
+    else{const i=DRAFT[k].findIndex(x=>x.name==name),x=DRAFT[k][i];
+      if(Object.entries(x).some(([f,v])=>f!="name"&&v)&&!confirm("የጻፉት ይጥፋ?")){e.checked=true;return}
+      DRAFT[k].splice(i,1);if(!DRAFT[k].length)DRAFT[k]=[{}]}
+    cashForm(period,names)});
+  $("form").querySelectorAll("[data-newlab]").forEach(e=>e.onclick=()=>busy(e,async()=>{const k=e.dataset.newlab,r=await api("labor_add",{name:val("new_"+k)});M.labor=r.labor;
+    r.added.forEach(name=>{if(DRAFT[k].some(x=>x.name==name))return;const free=DRAFT[k].find(x=>!Object.values(x).some(v=>v));free?free.name=name:DRAFT[k].push({name})});
+    cashForm(period,names)}));
   on("save",async()=>{await api("cash_add",{...period,kind:CK,lines:all()});DRAFT={};await cash();say("✅ ተመዝግቧል")})}
+
+// የሌበር ዓይነቶች፦ ብዙ መምረጥ፣ የሌለ ካለ በስም መጨመር
+const laborBox=k=>`<details class="labs" data-k="${k}" ${OPEN[k]===false?"":"open"}><summary>👷 የሌበር ዓይነቶች ይምረጡ</summary>
+  ${M.labor.map(n=>`<label class="chk"><input type="checkbox" data-lab="${k}" value="${esc(n)}" ${DRAFT[k].some(x=>x.name==n)?"checked":""}><span>${esc(n)}</span></label>`).join("")||"<div><small>ገና ዝርዝር የለም፤ ከታች በስም ጨምሩ</small></div>"}
+  <input id="new_${k}" placeholder="አዲስ የሌበር ዓይነት (ብዙ ከሆነ በ , ይለዩ)"><button class="sec" data-newlab="${k}">➕ በስም ጨምር</button></details>`;
 
 function show(){
   const allowed={take:P.take,pay:P.pay,cash:P.cash};if(!allowed[tab])tab=Object.keys(allowed).find(k=>allowed[k]);
@@ -4514,6 +4530,12 @@ def _build_forms():
         by_user BIGINT, created_at TIMESTAMP DEFAULT NOW());
     ALTER TABLE fm_takeoff ADD COLUMN IF NOT EXISTS drawing_id INT REFERENCES fm_drawing(id) ON DELETE SET NULL;
     """
+    SCHEMA += """
+    ALTER TABLE boq_entries DROP CONSTRAINT IF EXISTS boq_entries_qty_check;
+    ALTER TABLE boq_entries DROP CONSTRAINT IF EXISTS boq_entries_qty_nonzero;
+    ALTER TABLE boq_entries ADD CONSTRAINT boq_entries_qty_nonzero CHECK (qty <> 0);
+    CREATE TABLE IF NOT EXISTS fm_labor_type (name TEXT PRIMARY KEY);
+    """
     MAX_DRAWING = 8 * 1024 * 1024
     INFO_KEYS = ("client", "consultant", "contractor_rep", "consultant_rep", "manager", "engineer")
 
@@ -4543,7 +4565,7 @@ def _build_forms():
         return pid, role
 
 
-    def num(v, what, blank=False):
+    def num(v, what, blank=False, signed=False):
         if v in (None, ""):
             if blank:
                 return None
@@ -4552,7 +4574,7 @@ def _build_forms():
             x = float(str(v).replace(",", "").strip())
         except ValueError:
             err(f"{what}፦ ልክ ያልሆነ ቁጥር")
-        if not math.isfinite(x) or not 0 <= x < 1e11:
+        if not math.isfinite(x) or not (-1e11 if signed else 0) <= x < 1e11:
             err(f"{what}፦ ልክ ያልሆነ ቁጥር")
         return x
 
@@ -4582,7 +4604,32 @@ def _build_forms():
                             "close": role in PAY_CLOSE, "cash": role in CASH_ROLES})
         y, m = A["ethiopian_date"](A["_today"]())[2], A["ethiopian_date"](A["_today"]())[1]
         return {"projects": out, "today": A["_today"]().isoformat(), "year": y, "month": m,
-                "months": MONTHS, "ops": OPS, "lab": LAB}
+                "months": MONTHS, "ops": OPS, "lab": LAB, "labor": labor_types()}
+
+
+    def labor_types():
+        """የድርጅቱ (DCBA) የሌበር ዝርዝር እና በስም የተጨመሩት"""
+        names = []
+        d = A.get("dcba")
+        for cat in getattr(d, "CATS", []):
+            label = f"{cat} {getattr(d, 'EN', {}).get(cat, '')}".lower()
+            if "labo" in label:
+                names += [x[0] for x in d.DEFAULTS.get(cat, [])]
+        names += [r["name"] for r in query("SELECT name FROM fm_labor_type ORDER BY name")]
+        return list(dict.fromkeys(names))
+
+
+    def labor_add(uid, b):
+        if not any(A["_project_role"](uid, p["id"]) in CASH_ROLES
+                   for p in query("SELECT id FROM hr_projects WHERE active")):
+            err("ይህን ለማድረግ ፈቃድ የለዎትም")
+        # በነጠላ ሰረዝ ተለይተው ብዙ ስሞች በአንዴ ሊጨመሩ ይችላሉ
+        names = [n.strip()[:60] for n in re.split(r"[,፣\n]", str(b.get("name") or "")) if n.strip()]
+        if not names:
+            err("የሌበር ዓይነት ስም ያስገቡ")
+        for n in names[:50]:
+            run("INSERT INTO fm_labor_type (name) VALUES (%s) ON CONFLICT DO NOTHING", (n,))
+        return {"labor": labor_types(), "added": names[:50]}
 
 
     def items(uid, b):
@@ -4598,12 +4645,12 @@ def _build_forms():
     def tk_add(uid, b):
         it, role = the_item(uid, b.get("item_id"), TAKE_ROLES)
         A["gate"](uid, "work", role)
-        dims = [num(b.get(k), k.upper(), blank=True) for k in ("t", "l", "w", "h")]
+        dims = [num(b.get(k), k.upper(), blank=True, signed=True) for k in ("t", "l", "w", "h")]
         given = [x for x in dims if x is not None]
-        if not given or any(x <= 0 for x in given):
-            err("ቢያንስ አንድ ልኬት ያስገቡ፤ ሁሉም ከዜሮ መብለጥ አለባቸው")
+        if not given or any(x == 0 for x in given):
+            err("ቢያንስ አንድ ልኬት ያስገቡ፤ ዜሮ አይሆንም (ለመቀነስ T ላይ - ይጻፉ)")
         qty = round(math.prod(given), 3)
-        if not 0 < qty < 1e12:
+        if not 0 < abs(qty) < 1e12:
             err("ብዛቱ ልክ አይደለም")
         day = A["_day"](b.get("day"))
         drawing = None
@@ -4618,7 +4665,7 @@ def _build_forms():
             eid = cur.fetchone()["id"]
             cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id)
                            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                        (eid, text(b.get("location"), "ቦታ", False), *dims, drawing))
+                        (eid, str(b.get("location") or "").strip()[:4000], *dims, drawing))
         return {"ok": True, "qty": qty}
 
 
@@ -4947,9 +4994,10 @@ def _build_forms():
 
 
     def takeoff_xlsx(pid, day):
+        from openpyxl.drawing.image import Image as XlImage
         name, info = context(pid)
         recs = query("""SELECT i.boq_no, i.boq_name, i.item_no, i.description, i.unit,
-                            t.location, t.t, t.l, t.w, t.h, e.qty, e.day, d.name AS drawing
+                            t.location, t.t, t.l, t.w, t.h, e.qty, e.day, t.drawing_id, d.name AS drawing
                         FROM fm_takeoff t JOIN boq_entries e ON e.id=t.entry_id
                         LEFT JOIN fm_drawing d ON d.id=t.drawing_id
                         JOIN boq_items i ON i.id=e.item_id
@@ -4958,25 +5006,53 @@ def _build_forms():
             err("እስካሁን ቴክ ኦፍ አልገባም")
         wb = Workbook()
         wb.remove(wb.active)
-        bills = {}
+        bills, shown = {}, set()
         for x in recs:
             bills.setdefault(x["boq_no"], {}).setdefault(x["item_no"], []).append(x)
+
+        def sketch(ws, r, drawing_id):
+            """ስዕሉን Sketch አምድ (D) ላይ ያስቀምጣል፤ PDF ከሆነ ስሙ Remark ላይ ብቻ ይቀራል"""
+            if not drawing_id or (ws.title, drawing_id) in shown:
+                return
+            got = query("SELECT mime, data FROM fm_drawing WHERE id=%s", (drawing_id,))
+            if not got or not got[0]["mime"].startswith("image/"):
+                return
+            try:
+                img = XlImage(io.BytesIO(bytes(got[0]["data"])))
+                if got[0]["mime"] == "image/webp":
+                    return
+            except Exception:
+                return
+            k = min(1, 190 / img.width, 140 / img.height)
+            img.width, img.height = int(img.width * k), int(img.height * k)
+            ws.add_image(img, f"D{r}")
+            ws.row_dimensions[r].height = max(30, img.height * 0.78)
+            shown.add((ws.title, drawing_id))
+
         for bill, its in bills.items():
-            ws = new_sheet(wb, f"BOQ {bill}", (9, 46, 8, 9, 10, 9, 9, 13, 26),
+            ws = new_sheet(wb, f"BOQ {bill}", (9, 50, 8, 28, 8, 10, 9, 9, 13, 24),
                            headings(name, info, "TAKE OFF SHEET"))
             ws.cell(7, 2, safe(f"Bill No. {bill}: {next(iter(its.values()))[0]['boq_name'] or ''}")).font = BOLD
-            row_out(ws, 8, ["Item No.", "Work Description", "Unit", "T", "L/D/A", "W", "H", "Qty", "Remark"],
+            row_out(ws, 8, ["Item No.", "Work Description", "Unit", "Sketch", "T", "L/D/A", "W", "H", "Qty", "Remark"],
                     True, HEAD)
             r = 9
             for item_no, lines in its.items():
-                row_out(ws, r, [safe(item_no), safe(lines[0]["description"]), safe(lines[0]["unit"])] + [None] * 6, True)
+                row_out(ws, r, [safe(item_no), safe(lines[0]["description"]), safe(lines[0]["unit"])] + [None] * 7, True)
                 r, first = r + 1, r + 1
                 for x in lines:
                     dims = [None if x[k] is None else float(x[k]) for k in ("t", "l", "w", "h")]
-                    q = f'=ROUND(PRODUCT(D{r}:G{r}),3)'
-                    row_out(ws, r, [None, safe(x["location"]), safe(x["unit"])] + dims + [q, safe(str(x["day"]) + (f" · {x['drawing']}" if x["drawing"] else ""))])
+                    given = [v for v in dims if v is not None]
+                    qty = float(x["qty"])
+                    # የገባው ብዛት ከልኬቶቹ ብዜት ከተለየ (ለምሳሌ ክብደት) ቁጥሩ ራሱ ይጻፋል
+                    if given and abs(math.prod(given) - qty) < 0.0015:
+                        q = f'=ROUND(PRODUCT(E{r}:H{r}),3)'
+                    else:
+                        q = qty
+                    row_out(ws, r, [None, safe(x["location"]), safe(x["unit"]), None] + dims +
+                            [q, safe(str(x["day"]) + (f" · {x['drawing']}" if x["drawing"] else ""))])
+                    sketch(ws, r, x["drawing_id"])
                     r += 1
-                row_out(ws, r, [None, "Total", None, None, None, None, None, f"=SUM(H{first}:H{r-1})", None], True)
+                row_out(ws, r, [None, "Total"] + [None] * 6 + [f"=SUM(I{first}:I{r-1})", None], True)
                 r += 1
             signatures(ws, r + 1, info)
         return wb
@@ -5146,7 +5222,7 @@ def _build_forms():
 
     ACTIONS = {f.__name__: f for f in (
         projects, items, dr_add, dr_list, dr_get, dr_delete, tk_add, tk_list, tk_delete, opening_set, info_get, info_set,
-        pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete)}
+        pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete, labor_add)}
 
 
     # ============================== ከ bot.py ጋር ማገናኘት ==============================
@@ -5539,6 +5615,210 @@ def _build_xls():
         return f"የተሠራ ሥራ {len(entries)}፣ ወጪ {costs}"
 
 
+    # ---------- ቴክ ኦፍ፦ የድርጅቱ ፎርም (Item No | Description | Unit | Sketch | T | L | W | H | Qty) ----------
+    TAKE_H = {
+        "project": "project|project name|ፕሮጀክት|የፕሮጀክት ስም",
+        "boq_no": "boq no|boq|boq ቁጥር|bill no|bill|ቢል|ቢል ቁጥር",
+        "item_no": "item no|item|item number|አይተም ቁጥር|አይተም|ተ ቁ|s no|no",
+        "desc": "work description|description|description of work|item description|location|የሥራ ዝርዝር|ዝርዝር|ቦታ መግለጫ|ቦታ",
+        "unit": "unit|መለኪያ",
+        "sketch": "sketch|sketches|drawing|ስኬች|ንድፍ",
+        "t": "t|times|no of|timising|ብዛት t",
+        "l": "l|l d a|length|l d|ርዝመት",
+        "w": "w|width|b|ስፋት",
+        "h": "h|height|depth|h d|ቁመት",
+        "qty": "qty|quantity|ብዛት|መጠን",
+        "day": "date|ቀን"}
+
+
+    def find_header(grid):
+        """(መረጃ የሚጀምርበት ረድፍ index፣ አምዶች፣ ከርዕሱ በላይ ያለ መረጃ)፤ ካልተገኘ header=None"""
+        context = {}
+        for n, row in enumerate(grid[:60]):
+            one = [title(c.value) for c in row]
+            below = [title(c.value) for c in grid[n + 1]] if n + 1 < len(grid) else []
+            cols, depth = {}, 1
+            for f, names in TAKE_H.items():
+                for name in (title(x) for x in names.split("|")):
+                    if name in one:
+                        cols[f] = one.index(name)
+                        break
+            if "item_no" in cols:
+                for f in ("t", "l", "w", "h", "qty"):           # ንዑስ ርዕስ በሁለተኛ ረድፍ
+                    names = [title(x) for x in TAKE_H[f].split("|")]
+                    if f not in cols:
+                        hit = next((k for k, v in enumerate(below) if v and v in names), None)
+                        if hit is not None:
+                            cols[f], depth = hit, 2
+                if any(f in cols for f in ("l", "qty", "t")):
+                    return n + depth, cols, context
+            for c in row:
+                v = " ".join(str(c.value or "").split())
+                m = re.match(r"(?i)(?:project(?: name)?|የፕሮጀክት ስም|ፕሮጀክት)\s*[:፦]\s*(.+)", v)
+                if m:
+                    context["project"] = m.group(1).strip()
+                m = re.match(r"(?i)(?:bill|boq|ቢል)\s*(?:no|ቁጥር)?\.?\s*[:፦#-]?\s*(\d[\w.-]*?)(?=[:፦\s]|$)", v)
+                if m:
+                    context["boq_no"] = m.group(1).rstrip(".")
+        return None, {}, context
+
+
+    def read_take(wb):
+        """እያንዳንዱ ሺት፦ የአይተም ረድፍ፣ ከስሩ የልኬት ረድፎች። ርዕሱ ካልተገኘ None"""
+        sheets = []
+        for ws in wb.worksheets:
+            if ws.sheet_state != "visible" or "summ" in ws.title.lower():
+                continue
+            grid = list(ws.iter_rows())
+            start, cols, context = find_header(grid)
+            if start is None:
+                continue
+            blocks, block = [], None
+            for i in range(start, len(grid)):
+                r = {f: (grid[i][k] if k < len(grid[i]) else None) for f, k in cols.items()}
+                no, desc = txt(r, "item_no"), txt(r, "desc")
+                words = " ".join((no, desc)).lower()
+                if re.match(r"\W*(?:sub[ -]?)?(?:total|ድምር|ጠቅላላ)", desc.lower() or no.lower()):
+                    continue
+                if re.search(r"signature|ፊርማ|contractor representative|consultant representative", words):
+                    block = None
+                    continue
+                if no and any(ch.isdigit() for ch in no):
+                    block = {"no": no, "desc": desc, "row": i + 1, "lines": []}
+                    blocks.append(block)
+                    head = True
+                else:
+                    head = False
+                if block is None:
+                    continue
+                dims, qty, bad = [], None, []
+                for f in ("t", "l", "w", "h", "qty"):
+                    raw = txt(r, f).replace(",", "")
+                    value = None
+                    if raw not in ("", "-"):
+                        try:
+                            value = float(raw)
+                            if not math.isfinite(value) or abs(value) >= 1e11:
+                                raise ValueError
+                        except ValueError:
+                            value = None
+                            bad.append(raw)
+                    if f == "qty":
+                        qty = value
+                    else:
+                        dims.append(value)
+                given = [d for d in dims if d is not None]
+                if not given and (head or qty is None):
+                    continue                      # ርዕስ ወይም መግለጫ ብቻ ያለው ረድፍ
+                if qty is None:
+                    qty = math.prod(given)
+                if not round(qty, 3):
+                    continue
+                block["lines"].append({"row": i + 1, "loc": "" if head else desc[:4000], "dims": dims,
+                                       "qty": round(qty, 3), "r": r, "bad": bad})
+            sheets.append({"sheet": ws.title, "ws": ws, "start": start, "context": context, "blocks": blocks})
+        return sheets or None
+
+
+    def sheet_images(ws, start):
+        """(ረድፍ፣ ዓይነት፣ ይዘት) — ከርዕሱ በታች ያሉ ስዕሎች"""
+        out, skipped = [], 0
+        for img in getattr(ws, "_images", []):
+            try:
+                row = img.anchor._from.row + 1
+                if row <= start:
+                    continue                      # ሎጎ
+                data = img._data()
+            except Exception:
+                skipped += 1
+                continue
+            mime = ("image/png" if data.startswith(b"\x89PNG") else
+                    "image/jpeg" if data.startswith(b"\xff\xd8\xff") else None)
+            if not mime or len(data) > 8 * 1024 * 1024:
+                skipped += 1
+                continue
+            out.append((row, mime, data))
+        return out, skipped
+
+
+    def imp_take_form(uid, cur, sheets, project_id):
+        cur.execute("SELECT id, name FROM hr_projects WHERE active")
+        projects = cur.fetchall()
+        project = next((p for p in projects if p["id"] == project_id), None)
+        if not project:
+            raise B["BizError"]("መጀመሪያ ፕሮጀክት ይምረጡ")
+        cur.execute("SELECT id, project_id, boq_no, boq_name, item_no FROM boq_items WHERE project_id=%s",
+                    (project["id"],))
+        mine = cur.fetchall()
+        errors, plan, signature = [], [], []
+        for sh in sheets:
+            used = [b for b in sh["blocks"] if b["lines"]]
+            images, lost = sheet_images(sh["ws"], sh["start"])
+            if not used and not images:
+                continue
+            bill = pick_bill(sh["sheet"], sh["context"].get("boq_no", ""),
+                             {norm(b["no"]) for b in sh["blocks"]}, mine)
+            found = []
+            for b in sh["blocks"]:
+                hit = [i for i in mine if norm(i["item_no"]) == norm(b["no"])
+                       and (not bill or norm(i["boq_no"]) == norm(bill))]
+                found.append(hit[0] if len(hit) == 1 else None)
+                if len(hit) != 1 and b["lines"]:
+                    errors.append(f"{sh['sheet']} ረድፍ {b['row']}: አይተም {b['no']} "
+                                  + ("BOQ ውስጥ የለም" if not hit else "በብዙ BOQ አለ፤ Bill No ይጻፉ"))
+            for b in sh["blocks"]:
+                for x in b["lines"]:
+                    if x["bad"]:
+                        errors.append(f"{sh['sheet']} ረድፍ {x['row']}: ቁጥር ያልሆነ «{x['bad'][0]}»")
+            plan.append((sh, found, images, lost))
+            signature += [(sh["sheet"], b["no"], x["loc"], x["dims"], x["qty"]) for b in used for x in b["lines"]]
+        if errors:
+            more = f"\n... እና ሌሎች {len(errors) - 15}" if len(errors) > 15 else ""
+            raise B["BizError"]("ምንም አልገባም:\n" + "\n".join(errors[:15]) + more)
+        if not signature:
+            raise B["BizError"]("ምንም ልኬት አልተገኘም። ፋይሉ ፎርሙላ ካለው በ Excel ከፍተው Save አድርገው ይላኩ።")
+        once(cur, "take", (project["id"], signature))
+
+        lines = drawings = lost_total = loose = 0
+        for sh, found, images, lost in plan:
+            lost_total += lost
+            blocks = sh["blocks"]
+            for k, (b, item) in enumerate(zip(blocks, found)):
+                end = blocks[k + 1]["row"] if k + 1 < len(blocks) else 10 ** 9
+                mine_images = [im for im in images if (b["row"] <= im[0] or k == 0) and im[0] < end]
+                if not item:
+                    loose += len(mine_images)
+                    continue
+                linked = {}
+                for n, (row, mime, data) in enumerate(mine_images, 1):
+                    cur.execute("""INSERT INTO fm_drawing (project_id, item_id, name, mime, size, data, by_user)
+                                   VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                                (project["id"], item["id"], f"Sketch {sh['sheet']} {b['no']} ({n})", mime,
+                                 len(data), data, uid))
+                    did = cur.fetchone()["id"]
+                    drawings += 1
+                    if b["lines"]:           # ስዕሉ ከቅርቡ (ከላዩ ወይም ከራሱ) የልኬት ረድፍ ጋር ይያያዛል
+                        near = max((i for i, x in enumerate(b["lines"]) if x["row"] <= row), default=0)
+                        linked.setdefault(near, did)
+                for i, x in enumerate(b["lines"]):
+                    eid = add_done(cur, uid, item["id"], x["qty"], day(x["r"]))
+                    cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id)
+                                   VALUES (%s,%s,%s,%s,%s,%s,%s)""", (eid, x["loc"], *x["dims"], linked.get(i)))
+                    lines += 1
+        msg = f"ፕሮጀክት «{project['name']}»፦ {lines} ልኬቶች፣ {drawings} ስኬች"
+        if lost_total or loose:
+            msg += f"\n⚠️ {lost_total + loose} ስዕሎች አልገቡም (ዓይነታቸው PNG/JPG አይደለም፣ ከ8MB ይበልጣሉ ወይም አይተማቸው አልታወቀም)"
+        return msg
+
+
+    def has_shapes(content):
+        """በ Excel የተሳሉ ቅርጾች (Shapes) ሊነበቡ አይችሉም፤ ተጠቃሚውን ለማስጠንቀቅ"""
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            return any(n.startswith("xl/drawings/") and n.endswith(".xml")
+                       and re.search(rb"<(?:xdr:)?(?:sp|cxnSp|grpSp)[ >]", z.read(n)) for n in z.namelist())
+
+
     def pick_bill(sheet, hint, sheet_nos, mine):
         """የሺቱ BOQ ቁጥር፦ የአይተም ቁጥሮች፣ የሺቱ ስም እና «Bill No» ርዕስ አንድ ላይ ይታያሉ"""
         lead = re.match(r"\D*?(\d+)", sheet)
@@ -5778,14 +6058,23 @@ def _build_xls():
             rows = None
         else:
             rows = read_pay(wb) if kind == "pay" else read(wb, kind)
+        form = False
+        if kind == "take" and rows is None:
+            rows, form = read_take(wb), True
         if rows is None:
             need = ("item no፣ previous qty (ወይም መነሻ)" if kind == "pay"
+                    else "Item No እና L (Length) ወይም Qty" if kind == "take"
                     else "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split()))
             raise B["BizError"](f"{KINDS[kind]}፦ እነዚህ ርዕሶች ያሉት ሺት አልተገኘም: {need}")
         fn = {"store": imp_store, "dcba": imp_dcba, "take": imp_take, "pay": imp_pay, "cash": imp_cash}[kind]
         with B["db"]() as c:      # ሁሉም ወይም ምንም
             cur = c.cursor()
-            msg = fn(uid, cur, rows, project_id, missing) if kind == "pay" else fn(uid, cur, rows)
+            if form:
+                msg = imp_take_form(uid, cur, rows, project_id)
+                if has_shapes(content):
+                    msg += "\n⚠️ በ Excel የተሳሉ ቅርጾች (Shapes) አልገቡም፤ ስክሪንሾት አንስተው እንደ ስዕል ያስገቡ"
+            else:
+                msg = fn(uid, cur, rows, project_id, missing) if kind == "pay" else fn(uid, cur, rows)
             B["audit"](cur, uid, "import", None, f"{KINDS[kind]}: {msg}")
         return f"✅ {KINDS[kind]} ገብቷል: {msg}"
 
@@ -5804,7 +6093,7 @@ def _build_xls():
         raise ApplicationHandlerStop
 
 
-    def project_keyboard():
+    def project_keyboard(kind="pay"):
         with B["db"]() as c:
             cur = c.cursor()
             cur.execute("""SELECT p.id, p.name FROM hr_projects p WHERE p.active
@@ -5813,7 +6102,7 @@ def _build_xls():
             found = cur.fetchall()
         if not found:
             return None
-        return Kb([[Btn("🏗 " + p["name"], callback_data=f"xim:pay:{p['id']}")] for p in found] + [B["BACK"]])
+        return Kb([[Btn("🏗 " + p["name"], callback_data=f"xim:{kind}:{p['id']}")] for p in found] + [B["BACK"]])
 
 
     async def pick(update, ctx):
@@ -5824,9 +6113,9 @@ def _build_xls():
         if B["is_admin"](q.from_user.id):
             ctx.user_data.clear()
             ctx.user_data["xkind"] = kind
-            if kind == "pay":
+            if kind in ("pay", "take"):
                 if len(parts) < 3:          # መጀመሪያ ፕሮጀክት ይመረጣል
-                    kb = project_keyboard()
+                    kb = project_keyboard(kind)
                     await q.edit_message_text("🏗 ፕሮጀክት ይምረጡ:" if kb else "BOQ የገባለት ፕሮጀክት የለም፤ መጀመሪያ BOQ ያስገቡ።",
                                               reply_markup=kb or Kb([B["BACK"]]))
                     raise ApplicationHandlerStop
@@ -5838,7 +6127,7 @@ def _build_xls():
                     found = cur.fetchone()
                 await q.edit_message_text(
                     f"{KINDS[kind]}\n🏗 የተመረጠ ፕሮጀክት: {found['name'] if found else '?'}\n"
-                    "የፔመንት ኤክሴሉን (.xlsx / .xlsm) ይላኩ።", reply_markup=Kb([B["BACK"]]))
+                    "ኤክሴሉን (.xlsx / .xlsm) ይላኩ።", reply_markup=Kb([B["BACK"]]))
                 raise ApplicationHandlerStop
             need = ("item no፣ previous qty (ወይም መነሻ)" if kind == "pay"
                     else "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split()))
@@ -5853,9 +6142,9 @@ def _build_xls():
             return                      # ያለ ምርጫ ሲላክ የድሮው ማስገቢያ ይሠራል
         doc = update.message.document
         pid = ctx.user_data.get("xpid")
-        if kind == "pay" and not pid:
+        if kind in ("pay", "take") and not pid:
             await update.message.reply_text("መጀመሪያ ፕሮጀክት ይምረጡ፤ ከዚያ ፋይሉን እንደገና ይላኩ።",
-                                            reply_markup=project_keyboard() or B["main_menu"](uid))
+                                            reply_markup=project_keyboard(kind) or B["main_menu"](uid))
             raise ApplicationHandlerStop
         absent = []
         try:

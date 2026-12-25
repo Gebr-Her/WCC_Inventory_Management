@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.3)
+ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.4)
 ባለ ብዙ ስቶር፣ ባለ ሚና፣ ማዕከላዊ ቋት + ብራንች ዝውውር
 
 በ2.1 የተስተካከሉ:
@@ -18,6 +18,10 @@
   8. ሰራተኛ ላይ ደሞዝ እና አበል (አሎዋንስ) - ለአስተዳዳሪ/ሥራ አስኪያጅ ብቻ ይታያል
   9. ማሽነሪ ክፍል (በፕሮጀክት ስር): ስም፣ ዓይነት፣ ሰሌዳ፣ ሁኔታ፣ ኦፕሬተር
  10. ኤክሴል ሪፖርት ላይ «HR» እና «Machinery» ሉሆች ተጨመሩ
+
+በ2.4: ከኤክሴል ማስገቢያ (ቋት፣ BOQ፣ DCBA፣ ቴክ ኦፍ፣ ፔመንት መነሻ፣ ፔቲ ካሽ) እና ፕሮጀክት መሰረዣ
+      ወደዚሁ ፋይል ተዋህደዋል።
+አብረው መቀመጥ ያለባቸው:  dcba.py፣ standard.json፣ webapp/index.html
 
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
 Environment variables: BOT_TOKEN, DATABASE_URL, SUPER_ADMIN, PUBLIC_URL
@@ -82,7 +86,7 @@ ACTION_LABEL = {
     "transfer_request": "ዝውውር ጠየቀ", "transfer_approve": "ዝውውር አጸደቀ",
     "transfer_reject": "ዝውውር ከለከለ", "movement_undo": "ምዝገባ ሰረዘ",
     "import": "ከኤክሴል አስገባ", "category_add": "ምድብ ጨመረ",
-    "supplier_add": "አቅራቢ ጨመረ", "report_sub": "የሪፖርት ምዝገባ ቀየረ",
+    "supplier_add": "አቅራቢ ጨመረ", "project_change": "ፕሮጀክት ቀየረ", "report_sub": "የሪፖርት ምዝገባ ቀየረ",
 }
 FREQ_LABEL = {"daily": "በየቀኑ", "weekly": "በየሳምንቱ (በየ7 ቀኑ)", "off": "አልፈልግም"}
 
@@ -451,6 +455,10 @@ def crossed_low(level, old, new):
         return True
     return level > 0 and old > level >= new
 
+def lock_stock(cur, store_id, product_id):
+    """አንድ ዕቃ ከአንድ ስቶር በአንድ ጊዜ በሁለት ሰው እንዳይወጣ (እስከ transaction መጨረሻ)"""
+    cur.execute("SELECT pg_advisory_xact_lock(%s,%s)", (int(store_id), int(product_id)))
+
 def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=None):
     """ገቢ ወይም ወጪ መመዝገብ። ወጪ ከቀሪው ሲበልጥ ይከለክላል።
     ይመልሳል: (ምዝገባ ቁጥር, አዲስ ቀሪ, የድሮ ቀሪ)"""
@@ -458,6 +466,7 @@ def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=Non
         raise BizError("ልክ ያልሆነ የእንቅስቃሴ አይነት")
     if not can(uid, store_id, ROLE_KEEPER):
         raise BizError("በዚህ ስቶር ላይ መመዝገብ አይፈቀድልዎትም")
+    gate(uid, "move", role_in(uid, store_id))
     try:
         qty = float(qty)
     except Exception:
@@ -473,6 +482,7 @@ def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=Non
         cur.execute("""INSERT INTO store_products (store_id, product_id)
                        VALUES (%s,%s) ON CONFLICT DO NOTHING""",
                     (store_id, product_id))
+        lock_stock(cur, store_id, product_id)
         oldbal = float(stock_balance(store_id, product_id, cur))
         if kind == "out" and oldbal < qty:
             raise BizError(f"ቀሪው {oldbal:g} ብቻ ነው፣ ከዚህ በላይ ማውጣት አይቻልም")
@@ -499,8 +509,10 @@ def undo_movement(uid, movement_id):
             raise BizError("የዝውውር ምዝገባ በቀጥታ አይሰረዝም")
         if not can(uid, m["store_id"], ROLE_MANAGER):
             raise BizError("መሰረዝ የሚችለው ፕሮጀክት ኃላፊ ብቻ ነው")
+        gate(uid, "move", role_in(uid, m["store_id"]))
         cur.execute("SELECT name FROM products WHERE id=%s", (m["product_id"],))
         pname = cur.fetchone()["name"]
+        lock_stock(cur, m["store_id"], m["product_id"])
         cur.execute("DELETE FROM movements WHERE id=%s", (movement_id,))
         bal = stock_balance(m["store_id"], m["product_id"], cur)
         if float(bal) < 0:
@@ -512,6 +524,7 @@ def undo_movement(uid, movement_id):
 def set_reorder_level(uid, store_id, product_id, level):
     if not can(uid, store_id, ROLE_MANAGER):
         raise BizError("ደረጃ መቀየር የሚችለው ፕሮጀክት ኃላፊ ብቻ ነው")
+    gate(uid, "move", role_in(uid, store_id))
     level = float(level)
     if level < 0:
         raise BizError("ደረጃው አሉታዊ ሊሆን አይችልም")
@@ -676,6 +689,7 @@ def request_transfer(uid, to_store, product_id, qty, note=None):
         raise BizError("ቋቱ ለራሱ መጠየቅ አይችልም")
     if role_in(uid, to_store) not in REQUEST_ROLES:
         raise BizError("ለዚህ ስቶር መጠየቅ አይፈቀድልዎትም")
+    gate(uid, "request", role_in(uid, to_store))
     qty = float(qty)
     if qty <= 0:
         raise BizError("ብዛቱ ከዜሮ መብለጥ አለበት")
@@ -703,6 +717,7 @@ def decide_transfer(uid, transfer_id, approve):
             raise BizError("ይህ ጥያቄ አስቀድሞ ተወስኗል")
         if not can(uid, t["from_store"], ROLE_MANAGER):
             raise BizError("የቋቱ ኃላፊ ብቻ ነው ማጽደቅ የሚችለው")
+        gate(uid, "move", role_in(uid, t["from_store"]))
         cur.execute("SELECT name FROM products WHERE id=%s", (t["product_id"],))
         pn = cur.fetchone()["name"]
         if not approve:
@@ -710,20 +725,21 @@ def decide_transfer(uid, transfer_id, approve):
                            decided_at=NOW() WHERE id=%s""", (uid, transfer_id))
             audit(cur, uid, "transfer_reject", t["to_store"], f"#{transfer_id} {pn}")
             return t, False
+        lock_stock(cur, t["from_store"], t["product_id"])
         bal = stock_balance(t["from_store"], t["product_id"], cur)
         if float(bal) < float(t["qty"]):
             raise BizError(f"በቋቱ ያለው ቀሪ {float(bal):g} ብቻ ነው፣ ከተጠየቀው ያነሰ")
         cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, note,
-                       by_user, transfer_id) VALUES (%s,%s,'transfer_out',%s,%s,%s,%s)""",
+                       by_user, transfer_id, mv_date) VALUES (%s,%s,'transfer_out',%s,%s,%s,%s,%s)""",
                     (t["from_store"], t["product_id"], t["qty"],
-                     f"ዝውውር #{transfer_id}", uid, transfer_id))
+                     f"ዝውውር #{transfer_id}", uid, transfer_id, local_now().date()))
         cur.execute("""INSERT INTO store_products (store_id, product_id)
                        VALUES (%s,%s) ON CONFLICT DO NOTHING""",
                     (t["to_store"], t["product_id"]))
         cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, note,
-                       by_user, transfer_id) VALUES (%s,%s,'transfer_in',%s,%s,%s,%s)""",
+                       by_user, transfer_id, mv_date) VALUES (%s,%s,'transfer_in',%s,%s,%s,%s,%s)""",
                     (t["to_store"], t["product_id"], t["qty"],
-                     f"ዝውውር #{transfer_id}", uid, transfer_id))
+                     f"ዝውውር #{transfer_id}", uid, transfer_id, local_now().date()))
         cur.execute("""UPDATE transfers SET status='approved', decided_by=%s,
                        decided_at=NOW() WHERE id=%s""", (uid, transfer_id))
         audit(cur, uid, "transfer_approve", t["to_store"],
@@ -1385,6 +1401,9 @@ async def mv_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     return ST_NOTE
 
 async def mv_note(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if "qty" not in ctx.user_data:          # ሚና በመምረጥ ላይ ሳለ ጽሑፍ ከተላከ
+        await update.message.reply_text("ከላይ ካሉት ቁልፎች አንዱን ይጫኑ።")
+        return ST_NOTE
     note = update.message.text.strip()
     note = None if note == "-" else note
     d = ctx.user_data
@@ -1713,6 +1732,7 @@ async def adm_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🏷️ አዲስ ምድብ", callback_data="adm:newcat"),
          InlineKeyboardButton("🚚 አዲስ አቅራቢ", callback_data="adm:newsup")],
         [InlineKeyboardButton("📥 ከኤክሴል አስገባ", callback_data="adm:import")],
+        [InlineKeyboardButton("🗑 ፕሮጀክት ደብቅ / ሰርዝ", callback_data="xp:list")],
         BACK,
     ])
     await q.edit_message_text("⚙️ የፕሮጀክት አስተዳደር:", reply_markup=kb)
@@ -1896,17 +1916,6 @@ async def adm_grant_role(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
     return ConversationHandler.END
 
-# --- ከአሮጌው ኤክሴል ማስገባት ---
-async def adm_import(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    ctx.user_data["await_xlsx"] = True
-    await q.edit_message_text(
-        "📥 የኤክሴል ፋይሉን (.xlsx ወይም .xlsm) እዚህ ይላኩ።\n"
-        "«BOQ» ሉህ የፕሮጀክቶችን የሥራ ዝርዝር ያስገባል።\n"
-        "«Product Master» ሉህ ዕቃዎችን፣ «STOCK In- Out» ሉህ ደግሞ እንቅስቃሴዎችን ወደ ቋቱ ያስገባል።\n"
-        "⚠️ እንቅስቃሴዎች አንድ ጊዜ ብቻ ነው የሚገቡት።")
-
 async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if not is_admin(uid):
@@ -2085,13 +2094,6 @@ def _val(v):
 
 def _clean(row):
     return {k: _val(v) for k, v in dict(row).items()}
-
-
-def _day(s):
-    try:
-        return date.fromisoformat(str(s)).isoformat()
-    except Exception:
-        return _today().isoformat()
 
 
 def _month_start(s):
@@ -2529,12 +2531,6 @@ HR_ACTIONS.update({
     "machine_save": _extra_save(hr_machine_save, "hr_machinery", "day_rate"),
     "machines": _extra_list(hr_machines, "hr_machinery", "day_rate"),
     "summary": _pay_summary, "mach_day": hr_mach_day, "mach_mark": hr_mach_mark})
-
-def hr_dispatch(uid, action, body):
-    fn = HR_ACTIONS.get(action)
-    if not fn:
-        raise HRError("ያልታወቀ ድርጊት")
-    return fn(uid, body or {})
 
 # ============================== BOQ (የሥራ ዝርዝር) ==============================
 # ፕሮጀክት → BOQ No → Item No። አንድ ሥራ የሚለየው በእነዚህ ሦስቱ ነው።
@@ -3555,13 +3551,15 @@ def _one(sql, value):
         cur.execute(sql, (_int(value),))
         return cur.fetchone() or {}
 
-def _body_role(uid, b):
-    pid = b.get("project_id")
-    if b.get("item_id"):
-        pid = _one("SELECT project_id FROM boq_items WHERE id=%s", b["item_id"]).get("project_id")
-    elif b.get("employee_id"):
-        pid = _one("SELECT project_id FROM hr_employees WHERE id=%s", b["employee_id"]).get("project_id")
-    return _project_role(uid, _int(pid)) if pid else None
+def _body_roles(uid, b):
+    """በጥያቄው ውስጥ በተጠቀሰ በእያንዳንዱ ፕሮጀክት ላይ ያለው ሚና"""
+    pids = []
+    if b.get("project_id"):
+        pids.append(_int(b["project_id"], "ፕሮጀክት"))
+    for key, table in (("item_id", "boq_items"), ("employee_id", "hr_employees")):
+        if b.get(key):
+            pids.append(_one(f"SELECT project_id FROM {table} WHERE id=%s", b[key]).get("project_id"))
+    return [_project_role(uid, p) if p else None for p in pids] or [None]
 
 def hr_dispatch(uid, action, body):
     fn = HR_ACTIONS.get(action)
@@ -3570,10 +3568,11 @@ def hr_dispatch(uid, action, body):
     body = body or {}
     if action in ACTION_PERM:
         if action == "project_save" and not body.get("id"):
-            role = "manager" if is_manager_anywhere(uid) else None
+            roles = ["manager" if is_manager_anywhere(uid) else None]
         else:
-            role = _body_role(uid, body)
-        gate(uid, ACTION_PERM[action], role)
+            roles = _body_roles(uid, body)
+        for role in roles:
+            gate(uid, ACTION_PERM[action], role)
     return fn(uid, body)
 
 _project_save = HR_ACTIONS["project_save"]
@@ -3650,15 +3649,15 @@ async def perm_mw(request, handler):
         uid = auth(request)
         try:
             b = await request.json()
-            sid = b.get("store_id") or b.get("to_store")
+            sid = b.get("to_store") if request.path == "/api/transfer" else b.get("store_id")
             if request.path == "/api/undo":
                 sid = _one("SELECT store_id FROM movements WHERE id=%s", b.get("id")).get("store_id")
             if request.path == "/api/decide":
                 sid = (get_hub() or {}).get("id")
-            if b.get("project_id"):
-                role = _project_role(uid, _int(b["project_id"]))
+            if sid:
+                role = role_in(uid, int(sid))
             else:
-                role = role_in(uid, int(sid)) if sid else None
+                role = _project_role(uid, _int(b["project_id"])) if b.get("project_id") else None
             gate(uid, POST_PERM[request.path], role)
         except BizError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
@@ -4151,7 +4150,6 @@ def build_bot():
     app.add_handler(CallbackQueryHandler(cb_myid, pattern=r"^id:show$"))
     app.add_handler(CallbackQueryHandler(cb_sendid, pattern=r"^id:send$"))
     app.add_handler(CallbackQueryHandler(adm_menu, pattern=r"^adm:menu$"))
-    app.add_handler(CallbackQueryHandler(adm_import, pattern=r"^adm:import$"))
     app.add_handler(CallbackQueryHandler(rep_start, pattern=r"^rep:(stock|reorder|out|xlsx|daily)$"))
     app.add_handler(CallbackQueryHandler(rep_show, pattern=r"^reps_"))
     app.add_handler(CallbackQueryHandler(hist_menu, pattern=r"^hist:menu$"))
@@ -4178,11 +4176,13 @@ def build_bot():
 async def main():
     init_db()
     bot_app = build_bot()
+    web_app = web.Application(middlewares=[perm_mw])
+    forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ (ሰንጠረዦቹንም ይፈጥራል)
+    xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
     await bot_app.initialize()
     await bot_app.start()
     await bot_app.updater.start_polling(drop_pending_updates=True)
 
-    web_app = web.Application(middlewares=[perm_mw])
     web_app["bot"] = bot_app.bot
     web_app.add_routes([
         web.get("/", serve_health),
@@ -4209,7 +4209,6 @@ async def main():
         web.get("/api/std/search", api_std_search),
         web.get("/api/std/calc", api_std_calc),
     ])
-    forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ
     runner = web.AppRunner(web_app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
@@ -4710,7 +4709,7 @@ def _build_forms():
 
     def headings(name, info, title):
         return [CONTRACTOR, f"{name} — {title}", f"Project Name: {name}", f"Client: {info['client']}",
-                f"Consultant: {info['consultant']}", f"Contractor: Water Works Corporation"]
+                "Consultant: {info['consultant']}", "Contractor: Water Works Corporation"]
 
 
     def signatures(ws, r, info):
@@ -4861,8 +4860,6 @@ def _build_forms():
                     now = (x["year"], x["month"]) == (y, m)
                     if x["kind"] == "req" and not now:
                         continue
-                    price = float(x["price"] or 0)
-                    key = (x["name"], x["kind"] == "req" and (price, x["unit"]))
                     v = lines.setdefault(x["name"], {"old": 0.0, "new": 0.0, "req": []})
                     if x["kind"] == "req":
                         v["req"].append(x)
@@ -4966,6 +4963,553 @@ def _build_forms():
 
 
 forms = _build_forms()
+
+# ============================== ከኤክሴል ማስገቢያ (6 ምርጫ) + ፕሮጀክት መሰረዣ ==============================
+# ስሞቹ ከቦቱ ስሞች ጋር እንዳይጋጩ ሁሉም በአንድ ተግባር ውስጥ ናቸው።
+def _build_xls():
+    from types import SimpleNamespace
+    from openpyxl import load_workbook
+    from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb
+    from telegram.ext import ApplicationHandlerStop
+
+    B = {}   # የ bot.py ስሞች
+
+    KINDS = {"store": "🏭 ቋት", "boq": "📋 BOQ", "dcba": "📊 DCBA", "take": "📐 ቴክ ኦፍ",
+             "pay": "💳 ፔመንት (መነሻ)", "cash": "💵 ፔቲ ካሽ"}
+
+    SECTIONS = {"allow": "የአበልና ትራንስፖርት", "other": "Other Construction Material",
+        "local": "የአካባቢ የግንባታ ግብዓት", "station": "ለአላቂ እቃዎች (ስቴሽነሪ)",
+        "phone": "Telephone, Water & Electricity", "fitting": "Fitting Expense", "fuel": "ለነዳጅና ቅባት",
+        "spare": "መሳሪያዎች ስፔርና ጥገና", "tyre": "Tyre & Inner Tube",
+        "wage": "Wage Expense (Loading/Unloading)", "pre": "ለቅድመ ቁርጥና ኮንክሪት ሥራ",
+        "tools": "የኮንስትራክሽን መሳሪያዎች", "misc": "ላልታሰቡ ልዩ ልዩ ወጪዎች",
+        "daily": "በቀን ሥራ ለተሰራ ክፍያ", "piece": "በቁርጥ ለተሰራ ሥራ ክፍያ", "rent": "ኪራይ፣ ማጓጓዝና ማቴሪያል"}
+
+    # መስክ: የሚቀበላቸው ርዕሶች
+    H = {"project": "project|ፕሮጀክት", "boq_no": "boq no|boq|boq ቁጥር", "boq_name": "boq name|boq ስም",
+         "item_no": "item no|item|አይተም ቁጥር|አይተም", "description": "description|የሥራ ዝርዝር",
+         "unit": "unit|መለኪያ", "qty": "qty|quantity|ብዛት|መጠን", "rate": "unit rate|rate|የአንዱ ዋጋ|ነጠላ ዋጋ",
+         "std_code": "std code|የስታንዳርድ ኮድ", "name": "የዕቃ ስም|product name|name|ስም",
+         "cost": "ኮስት|cost", "price": "ዋጋ|price|ነጠላ ዋጋ", "code": "አይተም ቁጥር|item no",
+         "reorder": "ሪ-ኦርደር|reorder", "opening": "መነሻ ብዛት|opening|opening stock",
+         "day": "ቀን|date", "done": "የተሠራ መጠን|executed|executed qty", "cat": "ዓይነት|category",
+         "used": "የዋለ መጠን|used|used qty", "loc": "ቦታ / መግለጫ|ቦታ|location", "t": "t", "l": "ርዝመት|l|length",
+         "w": "ስፋት|w|width", "h": "ቁመት|h|height", "before": "መነሻ (ቀደም የተሠራ)|መነሻ|previous",
+         "year": "ዓመት|year", "month": "ወር|month", "ckind": "ዓይነት|type", "section": "ክፍል|section",
+         "detail": "ዝርዝር|detail", "heads": "ሰው ብዛት|heads", "amount": "ብር|amount"}
+
+    # ዓይነት: (ግዴታ መስኮች, ሌሎች)
+    SPEC = {
+        "store": ("name", "cost price code reorder unit opening"),
+        "boq": ("project boq_no item_no description unit qty rate", "boq_name std_code"),
+        "dcba": ("project boq_no item_no cat name", "day done used price"),
+        "take": ("project boq_no item_no l", "loc t w h day"),
+        "pay": ("project boq_no item_no before", ""),
+        "cash": ("project year month ckind section detail", "heads unit qty price amount")}
+
+
+    def norm(v):
+        return " ".join(str(v or "").lower().replace(".", " ").split())
+
+
+    class Bad(Exception):
+        pass
+
+
+    def read(wb, kind):
+        """ርዕሱን ከላይ 10 ረድፎች ውስጥ ፈልጎ ረድፎቹን ይመልሳል፤ ካልተገኘ None"""
+        need, extra = (x.split() for x in SPEC[kind])
+        for ws in wb.worksheets:
+            if ws.sheet_state != "visible":
+                continue
+            for n, row in enumerate(ws.iter_rows(max_row=10), 1):
+                titles = [norm(c.value) for c in row]
+                cols = {}
+                for f in need + extra:
+                    names = [norm(x) for x in H[f].split("|")]
+                    hit = next((titles.index(x) for x in names if x in titles), None)
+                    if hit is not None:
+                        cols[f] = hit
+                if not all(f in cols for f in need):
+                    continue
+                out = []
+                for i, cells in enumerate(ws.iter_rows(min_row=n + 1), n + 1):
+                    r = {f: (cells[k] if k < len(cells) else None) for f, k in cols.items()}
+                    if any(c is not None and c.value not in (None, "") for c in r.values()):
+                        out.append((i, r))
+                return out
+        return None
+
+
+    def txt(r, f):
+        c = r.get(f)
+        return "" if c is None else B["_cell_text"](c)
+
+
+    def num(r, f, blank=None):
+        s = txt(r, f).replace(",", "")
+        if not s:
+            if blank is not None:
+                return blank
+            raise Bad(f"«{H[f].split('|')[0]}» ባዶ ነው")
+        try:
+            x = float(s)
+        except ValueError:
+            raise Bad(f"«{s}» ቁጥር አይደለም")
+        if not 0 <= x < 1e11:
+            raise Bad(f"«{s}» ልክ ያልሆነ ቁጥር")
+        return x
+
+
+    def day(r):
+        c = r.get("day")
+        v = c.value if c is not None else None
+        if isinstance(v, datetime):
+            v = v.date()
+        try:
+            return B["_day"](v.isoformat() if isinstance(v, date) else v)
+        except B["BizError"] as e:
+            raise Bad(f"ቀን: {e} (2026-12-24 በሚል ቅርጽ ይጻፉ)")
+
+
+    def lookup(cur):
+        cur.execute("SELECT id, name FROM hr_projects WHERE active")
+        projects = {}
+        for p in cur.fetchall():
+            projects.setdefault(norm(p["name"]), []).append(p["id"])
+        cur.execute("SELECT id, project_id, boq_no, item_no, qty FROM boq_items")
+        items = {(i["project_id"], norm(i["boq_no"]), norm(i["item_no"])): i for i in cur.fetchall()}
+
+        def project(r):
+            ids = projects.get(norm(txt(r, "project")), [])
+            if len(ids) != 1:
+                raise Bad(f"ፕሮጀክት «{txt(r, 'project')}» " + ("አልተገኘም" if not ids else "ከአንድ በላይ አለ"))
+            return ids[0]
+
+        def item(r):
+            pid = project(r)
+            it = items.get((pid, norm(txt(r, "boq_no")), norm(txt(r, "item_no"))))
+            if not it:
+                raise Bad(f"BOQ {txt(r, 'boq_no')} / አይተም {txt(r, 'item_no')} አልተገኘም")
+            return pid, it
+        return project, item
+
+
+    def each(rows, fn):
+        """ሁሉንም ረድፍ ያረጋግጣል፤ አንድ ስህተት ካለ ምንም አይገባም"""
+        out, errors = [], []
+        for n, r in rows:
+            try:
+                if any("ናሙና" in txt(r, f) for f in ("project", "name", "detail")):
+                    raise Bad("የናሙና ረድፍ ነው፤ ይሰርዙት")
+                out.append(fn(r))
+            except Bad as e:
+                errors.append(f"ረድፍ {n}: {e}")
+        if errors:
+            more = f"\n... እና ሌሎች {len(errors) - 15}" if len(errors) > 15 else ""
+            raise B["BizError"]("ምንም አልገባም:\n" + "\n".join(errors[:15]) + more)
+        if not out:
+            raise B["BizError"]("ከርዕሱ በታች መረጃ የለም")
+        return out
+
+
+    def once(cur, kind, data):
+        """ተመሳሳይ መረጃ ሁለት ጊዜ እንዳይገባ"""
+        key = hashlib.sha256(f"{kind}|{data!r}".encode()).hexdigest()
+        cur.execute("INSERT INTO xls_imports (key) VALUES (%s) ON CONFLICT DO NOTHING RETURNING key", (key,))
+        if not cur.fetchone():
+            raise B["BizError"]("ይህ መረጃ ከዚህ በፊት ገብቷል፤ አልተደገመም")
+
+
+    def imp_store(uid, cur, rows):
+        hub = B["get_hub"]()
+        if not hub:
+            raise B["BizError"]("መጀመሪያ ማዕከላዊ ቋት ይሰይሙ")
+
+        def row(r):
+            name = txt(r, "name")
+            if not name:
+                raise Bad("የዕቃ ስም ባዶ ነው")
+            return (name, txt(r, "unit") or "ቁጥር", num(r, "cost", 0), num(r, "price", 0),
+                    txt(r, "code") or None, num(r, "reorder", 0), num(r, "opening", 0))
+        new = opened = skipped = 0
+        for name, unit, cost, price, code, reorder, opening in each(rows, row):
+            cur.execute("""INSERT INTO products (name, unit, cost, price, item_no) VALUES (%s,%s,%s,%s,%s)
+                           ON CONFLICT (name) DO NOTHING RETURNING id""", (name, unit, cost, price, code))
+            new += bool(cur.fetchone())
+            cur.execute("SELECT id FROM products WHERE name=%s", (name,))
+            pid = cur.fetchone()["id"]
+            cur.execute("""INSERT INTO store_products (store_id, product_id)
+                           SELECT id, %s FROM stores WHERE active ON CONFLICT DO NOTHING""", (pid,))
+            if reorder:
+                cur.execute("UPDATE store_products SET reorder_level=%s WHERE store_id=%s AND product_id=%s",
+                            (reorder, hub["id"], pid))
+            if opening:
+                cur.execute("SELECT 1 FROM movements WHERE store_id=%s AND product_id=%s AND kind='opening'",
+                            (hub["id"], pid))
+                if cur.fetchone():
+                    skipped += 1
+                    continue
+                cur.execute("""INSERT INTO movements (store_id, product_id, kind, qty, mv_date, note, by_user)
+                               VALUES (%s,%s,'opening',%s,%s,%s,%s)""",
+                            (hub["id"], pid, opening, B["_today"](), B["IMPORT_NOTE"], uid))
+                opened += 1
+        return f"አዲስ ዕቃ {new}፣ መነሻ ቀሪ {opened}" + (f"፣ መነሻ ስላላቸው የተዘለሉ {skipped}" if skipped else "")
+
+
+    def add_done(cur, uid, item_id, qty, d):
+        cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
+                       VALUES (%s,'done',%s,%s,%s) RETURNING id""", (item_id, qty, d, uid))
+        return cur.fetchone()["id"]
+
+
+    def imp_take(uid, cur, rows):
+        _, item = lookup(cur)
+
+        def row(r):
+            _, it = item(r)
+            dims = [num(r, f) if txt(r, f) else None for f in ("t", "l", "w", "h")]
+            qty = 1.0
+            for x in (d for d in dims if d is not None):
+                qty *= x
+            if all(d is None for d in dims) or not 0 < qty < 1e12:
+                raise Bad("ልኬቶቹ ከዜሮ መብለጥ አለባቸው")
+            return it["id"], txt(r, "loc"), dims, round(qty, 3), day(r)
+        data = each(rows, row)
+        once(cur, "take", data)
+        for item_id, loc, dims, qty, d in data:
+            eid = add_done(cur, uid, item_id, qty, d)
+            cur.execute("INSERT INTO fm_takeoff (entry_id, location, t, l, w, h) VALUES (%s,%s,%s,%s,%s,%s)",
+                        (eid, loc, *dims))
+        return f"{len(data)} ልኬቶች"
+
+
+    def imp_dcba(uid, cur, rows):
+        _, item = lookup(cur)
+        cats = {norm(c): c for c in dcba.CATS}
+        cats.update({norm(dcba.EN[c]): c for c in dcba.CATS})
+        seen = set()
+
+        def row(r):
+            pid, it = item(r)
+            cat = cats.get(norm(txt(r, "cat")))
+            name = txt(r, "name")[:60]
+            if txt(r, "cat") and not cat:
+                raise Bad(f"ዓይነት «{txt(r, 'cat')}» አይታወቅም ({'፣ '.join(dcba.CATS)})")
+            done, used, d = num(r, "done", 0), num(r, "used", 0), day(r)
+            if done:
+                if (it["id"], d) in seen:
+                    raise Bad("«የተሠራ መጠን» ለአንድ ሥራ በቀን አንድ ረድፍ ላይ ብቻ ይጻፉ")
+                seen.add((it["id"], d))
+            price = num(r, "price", 0)
+            if cat in dcba.INDIRECT_MONEY:
+                used = used or 1
+                if not price:
+                    raise Bad("ብሩን «ነጠላ ዋጋ» ላይ ይጻፉ")
+            if used and not (cat and name):
+                raise Bad("ዓይነትና ስም ያስፈልጋሉ")
+            if not done and not used:
+                raise Bad("የተሠራም የዋለም መጠን የለም")
+            return pid, it["id"], cat, name, done, used, price, d
+        data = each(rows, row)
+        once(cur, "dcba", data)
+        totals = {}
+        for _, item_id, _, _, done, _, _, _ in data:
+            totals[item_id] = totals.get(item_id, 0) + done
+        for item_id, done in sorted(totals.items()):
+            if done:
+                cur.execute("SELECT qty, item_no FROM boq_items WHERE id=%s FOR UPDATE", (item_id,))
+                it = cur.fetchone()
+                cur.execute("SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries WHERE item_id=%s AND kind='done'",
+                            (item_id,))
+                left = float(it["qty"]) - float(cur.fetchone()["q"])
+                if done > left + 0.001:
+                    raise B["BizError"](f"ምንም አልገባም: አይተም {it['item_no']} ቀሪው {left:g} ብቻ ነው")
+        entries, costs = {}, 0
+        for _, item_id, _, _, done, _, _, d in data:
+            if done:
+                entries[(item_id, d)] = add_done(cur, uid, item_id, done, d)
+        for pid, item_id, cat, name, _, used, price, d in data:
+            if used:
+                cur.execute("""INSERT INTO dcba_costs (project_id, item_id, category, name, qty, price, day,
+                               by_user, entry_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                            (pid, item_id, cat, name, used, price or B["_price"](cur, pid, cat, name), d, uid,
+                             entries.get((item_id, d))))
+                costs += 1
+        return f"የተሠራ ሥራ {len(entries)}፣ ወጪ {costs}"
+
+
+    def imp_pay(uid, cur, rows):
+        _, item = lookup(cur)
+
+        def row(r):
+            pid, it = item(r)
+            cur.execute("SELECT 1 FROM fm_cert WHERE project_id=%s LIMIT 1", (pid,))
+            if cur.fetchone():
+                raise Bad("ፔመንት የተዘጋበት ፕሮጀክት መነሻ አይቀየርም")
+            return it["id"], round(num(r, "before"), 3)
+        data = each(rows, row)
+        for item_id, qty in data:
+            cur.execute("""INSERT INTO fm_opening (item_id, qty) VALUES (%s,%s)
+                           ON CONFLICT (item_id) DO UPDATE SET qty=EXCLUDED.qty""", (item_id, qty))
+        return f"የ {len(data)} አይተሞች መነሻ። ፔመንቱን በ «ቴክ ኦፍ · ፔመንት» አፕ ላይ ይዝጉ"
+
+
+    def imp_cash(uid, cur, rows):
+        project, _ = lookup(cur)
+        secs = {norm(v): k for k, v in SECTIONS.items()}
+        kinds = {"አዲስ መጠየቂያ": "req", "መጠየቂያ": "req", "req": "req", "የሚወራረድ": "set", "set": "set"}
+
+        def row(r):
+            pid, y, m = project(r), int(num(r, "year")), int(num(r, "month"))
+            kind, sec, name = kinds.get(norm(txt(r, "ckind"))), secs.get(norm(txt(r, "section"))), txt(r, "detail")
+            if not (2000 <= y <= 2100 and 1 <= m <= 13):
+                raise Bad("ዓመት (ዓ.ም) ወይም ወር ልክ አይደለም")
+            if not kind or not sec or not name:
+                raise Bad("ዓይነት፣ ክፍል (ከ «ዝርዝር» ሺት) እና ዝርዝር ያስፈልጋሉ")
+            unit, heads, qty, price = None, None, None, None
+            if kind == "set":
+                amount = num(r, "amount")
+            else:
+                unit, qty, price = txt(r, "unit"), num(r, "qty"), num(r, "price")
+                heads = num(r, "heads") if txt(r, "heads") else None
+                amount = qty * price
+            if not 0 < amount < 1e13:
+                raise Bad("ገንዘቡ ከዜሮ መብለጥ አለበት")
+            return pid, y, m, kind, sec, name[:200], unit, heads, qty, price, round(amount, 2)
+        data = each(rows, row)
+        once(cur, "cash", data)
+        for d in data:
+            cur.execute("""INSERT INTO fm_cash (project_id, year, month, kind, section, name, unit, heads, qty,
+                           price, amount, by_user) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (*d, uid))
+        return f"{len(data)} የፔቲ ካሽ መስመሮች"
+
+
+    def imp_boq(uid, wb, file_name, caption):
+        rows = read(wb, "boq")
+        if rows is None:
+            if not B["boq_is_bill"](wb):
+                return None
+            return B["boq_import"](uid, None, B["boq_bill_parse"](wb, B["boq_project_name"](file_name, caption)))
+        seen = set()
+
+        def row(r):
+            d = {f: txt(r, f) for f in ("project", "boq_no", "boq_name", "item_no", "description", "unit")}
+            if not txt(r, "qty") and not txt(r, "rate"):
+                return None   # የክፍል ርዕስ ረድፍ
+            if not all(d[f] for f in ("project", "boq_no", "item_no", "description", "unit")):
+                raise Bad("ባዶ መስክ አለ")
+            key = tuple(norm(d[f]) for f in ("project", "boq_no", "item_no"))
+            if key in seen:
+                raise Bad("አይተም ቁጥሩ ተደግሟል")
+            seen.add(key)
+            d.update(qty=num(r, "qty"), rate=num(r, "rate", 0),
+                     std_code=txt(r, "std_code").upper().replace("AWWCE", "WWC") or None)
+            return d
+        data = [d for d in each(rows, row) if d]
+        return B["boq_import"](uid, None, (data, [], 0, []))
+
+
+    def run_import(uid, kind, content, file_name="", caption=""):
+        wb = load_workbook(io.BytesIO(content), data_only=True)
+        if kind == "boq":
+            msg = imp_boq(uid, wb, file_name, caption)
+            if msg:
+                return msg
+            rows = None
+        else:
+            rows = read(wb, kind)
+        if rows is None:
+            need = "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split())
+            raise B["BizError"](f"{KINDS[kind]}፦ እነዚህ ርዕሶች ያሉት ሺት አልተገኘም: {need}")
+        fn = {"store": imp_store, "dcba": imp_dcba, "take": imp_take, "pay": imp_pay, "cash": imp_cash}[kind]
+        with B["db"]() as c:      # ሁሉም ወይም ምንም
+            cur = c.cursor()
+            msg = fn(uid, cur, rows)
+            B["audit"](cur, uid, "import", None, f"{KINDS[kind]}: {msg}")
+        return f"✅ {KINDS[kind]} ገብቷል: {msg}"
+
+
+    # ============================== ቴሌግራም ==============================
+    async def menu(update, ctx):
+        q = update.callback_query
+        await q.answer()
+        if B["is_admin"](q.from_user.id):
+            ctx.user_data.clear()
+            k = list(KINDS.items())
+            rows = [[Btn(v, callback_data=f"xim:{a}") for a, v in k[i:i + 2]] for i in range(0, len(k), 2)]
+            await q.edit_message_text(
+                "📥 ምን ያስገባሉ?\n\nየድሮው ፎርም («BOQ»፣ «Product Master»፣ «STOCK In- Out» ሉህ) ካለዎት "
+                "ምንም ሳይመርጡ ፋይሉን በቀጥታ ይላኩ።", reply_markup=Kb(rows + [B["BACK"]]))
+        raise ApplicationHandlerStop
+
+
+    async def pick(update, ctx):
+        q = update.callback_query
+        await q.answer()
+        kind = q.data.split(":")[1]
+        if B["is_admin"](q.from_user.id):
+            ctx.user_data.clear()
+            ctx.user_data["xkind"] = kind
+            need = "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split())
+            await q.edit_message_text(f"{KINDS[kind]}\nየኤክሴል ፋይሉን (.xlsx / .xlsm) ይላኩ።\nግዴታ ርዕሶች: {need}",
+                                      reply_markup=Kb([B["BACK"]]))
+        raise ApplicationHandlerStop
+
+
+    async def document(update, ctx):
+        uid, kind = update.effective_user.id, ctx.user_data.get("xkind")
+        if not kind or not B["is_admin"](uid):
+            return                      # ያለ ምርጫ ሲላክ የድሮው ማስገቢያ ይሠራል
+        doc = update.message.document
+        try:
+            if not (doc.file_name or "").lower().endswith((".xlsx", ".xlsm")):
+                raise B["BizError"](".xlsx ወይም .xlsm ፋይል ይላኩ")
+            f = await doc.get_file()
+            content = bytes(await f.download_as_bytearray())
+            await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... ደግመው አይላኩ።")
+            # ትልቅ ፋይል ቦቱን እንዳያቆመው በሌላ thread ይሰራል
+            msg = await asyncio.to_thread(run_import, uid, kind, content, doc.file_name, update.message.caption)
+            ctx.user_data.clear()
+        except B["BizError"] as e:
+            msg = f"❌ {e}"
+        except Exception as e:
+            B["log"].exception("ኤክሴል ማስገባት")
+            msg = f"❌ አልተሳካም: {type(e).__name__}"
+        await update.message.reply_text(msg[:4000], reply_markup=B["main_menu"](uid))
+        raise ApplicationHandlerStop
+
+
+    # ============================== ፕሮጀክት መሰረዣ ==============================
+    def projects():
+        with B["db"]() as c:
+            cur = c.cursor()
+            cur.execute("SELECT id, name, active, store_id FROM hr_projects ORDER BY active DESC, name")
+            return cur.fetchall()
+
+
+    def counts(cur, p):
+        out = {}
+        for label, sql, v in (
+                ("BOQ አይተም", "boq_items WHERE project_id=%s", p["id"]),
+                ("ሰራተኛ", "hr_employees WHERE project_id=%s", p["id"]),
+                ("ማሽን", "hr_machinery WHERE project_id=%s", p["id"]),
+                ("የስቶር እንቅስቃሴ", "movements WHERE store_id=%s", p["store_id"]),
+                ("ዝውውር", "transfers WHERE to_store=%s", p["store_id"])):
+            cur.execute("SELECT COUNT(*) AS n FROM " + sql, (v,))
+            out[label] = cur.fetchone()["n"]
+        return out
+
+
+    def change(uid, action, pid):
+        """hide | restore | delete"""
+        with B["db"]() as c:
+            cur = c.cursor()
+            cur.execute("SELECT * FROM hr_projects WHERE id=%s FOR UPDATE", (pid,))
+            p = cur.fetchone()
+            if not p:
+                raise B["BizError"]("ፕሮጀክቱ አልተገኘም")
+            sid = p["store_id"]
+            cur.execute("SELECT active FROM hr_projects WHERE store_id=%s AND id<>%s", (sid, pid))
+            others = cur.fetchall()
+            busy = any(o["active"] for o in others)
+            if action == "restore":
+                if busy:
+                    raise B["BizError"]("ስቶሩ በሌላ ፕሮጀክት ተይዟል")
+                cur.execute("UPDATE hr_projects SET active=TRUE WHERE id=%s", (pid,))
+                cur.execute("UPDATE stores SET active=TRUE WHERE id=%s", (sid,))
+            elif action == "hide":
+                cur.execute("UPDATE hr_projects SET active=FALSE WHERE id=%s", (pid,))
+                if not busy:
+                    cur.execute("UPDATE stores SET active=FALSE WHERE id=%s AND NOT is_hub", (sid,))
+            else:
+                n = counts(cur, p)
+                if not others and (n["የስቶር እንቅስቃሴ"] or n["ዝውውር"]):
+                    raise B["BizError"]("የስቶር እንቅስቃሴ ስላለው ሙሉ በሙሉ አይሰረዝም፤ «ከዝርዝር አስወግድ» ይጠቀሙ")
+                cur.execute("DELETE FROM hr_projects WHERE id=%s", (pid,))
+                if not others:
+                    cur.execute("DELETE FROM stores WHERE id=%s AND NOT is_hub", (sid,))
+            B["audit"](cur, uid, "project_change", None, f"ፕሮጀክት {action}: {p['name']}")
+
+
+    async def project_buttons(update, ctx):
+        q = update.callback_query
+        await q.answer()
+        uid, parts = q.from_user.id, q.data.split(":")
+        if not B["is_admin"](uid):
+            raise ApplicationHandlerStop
+        ctx.user_data.clear()
+        act, back = parts[1], [Btn("⬅️ ዝርዝር", callback_data="xp:list")]
+        try:
+            if act == "list":
+                rows = [[Btn(("🏗 " if p["active"] else "📦 (የተደበቀ) ") + p["name"],
+                             callback_data=f"xp:view:{p['id']}")] for p in projects()[:90]]
+                await q.edit_message_text("🗑 ፕሮጀክት ይምረጡ:", reply_markup=Kb(rows + [B["BACK"]]))
+            else:
+                pid = int(parts[2])
+                p = next((x for x in projects() if x["id"] == pid), None)
+                if not p:
+                    raise B["BizError"]("ፕሮጀክቱ አልተገኘም")
+                if act == "view":
+                    with B["db"]() as c:
+                        info = "\n".join(f"• {k}: {v}" for k, v in counts(c.cursor(), p).items())
+                    first = (Btn("📦 ከዝርዝር አስወግድ", callback_data=f"xp:hide:{pid}") if p["active"]
+                             else Btn("♻️ መልስ", callback_data=f"xp:restore:{pid}"))
+                    await q.edit_message_text(f"🏗 {p['name']}\n{info}", reply_markup=Kb(
+                        [[first], [Btn("❌ ሙሉ በሙሉ ሰርዝ", callback_data=f"xp:ask:{pid}")], back]))
+                elif act == "ask":
+                    ctx.user_data["xdel"] = pid
+                    await q.edit_message_text(
+                        f"⚠️ መመለስ አይቻልም። ለማረጋገጥ ስሙን በትክክል ይጻፉ:\n<code>{html.escape(p['name'])}</code>",
+                        parse_mode="HTML", reply_markup=Kb([back]))
+                elif act in ("hide", "restore"):
+                    change(uid, act, pid)
+                    await q.edit_message_text("✅ ተከናውኗል", reply_markup=Kb([back, B["BACK"]]))
+        except B["BizError"] as e:
+            await q.edit_message_text(f"❌ {e}", reply_markup=Kb([back]))
+        raise ApplicationHandlerStop
+
+
+    async def confirm_name(update, ctx):
+        pid, uid = ctx.user_data.get("xdel"), update.effective_user.id
+        if not pid or not B["is_admin"](uid):
+            return
+        ctx.user_data.clear()
+        p = next((x for x in projects() if x["id"] == pid), None)
+        try:
+            if not p or norm(update.message.text) != norm(p["name"]):
+                raise B["BizError"]("ስሙ አልተመሳሰለም፤ አልተሰረዘም")
+            change(uid, "delete", pid)
+            msg = "✅ ሙሉ በሙሉ ተሰርዟል"
+        except B["BizError"] as e:
+            msg = f"❌ {e}"
+        await update.message.reply_text(msg, reply_markup=B["main_menu"](uid))
+        raise ApplicationHandlerStop
+
+
+    async def leave(update, ctx):
+        """ወደ ምናሌ ሲመለሱ የጀመሩት ምርጫ ይሰረዛል"""
+        ctx.user_data.pop("xkind", None)
+        ctx.user_data.pop("xdel", None)
+
+
+    def register(app_globals, app):
+        B.update(app_globals)
+        with B["db"]() as c:
+            c.cursor().execute("CREATE TABLE IF NOT EXISTS xls_imports (key TEXT PRIMARY KEY)")
+        for handler in (CallbackQueryHandler(menu, pattern=r"^adm:import$"),
+                        CallbackQueryHandler(pick, pattern=r"^xim:"),
+                        CallbackQueryHandler(project_buttons, pattern=r"^xp:"),
+                        MessageHandler(filters.Document.ALL, document),
+                        MessageHandler(filters.TEXT & ~filters.COMMAND, confirm_name)):
+            app.add_handler(handler, group=-1)
+        app.add_handler(CallbackQueryHandler(leave, pattern=r"^(home|grp:)"), group=-2)
+
+
+    return SimpleNamespace(register=register, run_import=run_import, change=change)
+
+
+xls = _build_xls()
 
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),

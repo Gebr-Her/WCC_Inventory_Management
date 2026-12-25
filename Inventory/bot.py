@@ -5016,17 +5016,89 @@ def _build_xls():
         pass
 
 
+    def title(v):
+        """ርዕስ ለማመሳሰል: ቅንፍ ውስጥ ያለውን፣ ነጥብ፣ አዲስ መስመር ወዘተ ችላ ይላል"""
+        s = re.sub(r"\([^)]*\)", " ", str(v or "").lower())
+        return " ".join("".join(c if c.isalnum() else " " for c in s).split())
+
+
+    # ፔመንት: ብዙ ዓይነት አጻጻፍ ይቀበላል (ቅድሚያ በተዘረዘሩበት ተራ)
+    PAY_H = {
+        "project": "project|project name|ፕሮጀክት|የፕሮጀክት ስም",
+        "boq_no": "boq no|boq|boq ቁጥር|bill no|bill|ቢል|ቢል ቁጥር",
+        "item_no": "item no|item|item number|አይተም ቁጥር|አይተም|ተ ቁ|s no|no",
+        "before": "መነሻ|መነሻ ብዛት|ቀደም የተሠራ|ቀደም የተሰራ|previous qty|previous quantity|prev qty|"
+                  "previously executed qty|previous executed qty|previously executed quantity|"
+                  "qty previous|executed previous|up to previous qty|previous|previously executed|"
+                  "እስከ ባለፈው|ያለፈው"}
+
+
+    def read_pay(wb):
+        """ሁሉንም ሺቶች ያነባል፤ ርዕሱ እስከ 60ኛ ረድፍ ድረስ፣ በአንድ ወይም በሁለት ረድፍ ሊሆን ይችላል።
+        ፕሮጀክትና ቢል ቁጥር አምድ ከሌላቸው ከርዕሱ በላይ ካለው ጽሑፍ ይወስዳል።"""
+        out, found = [], False
+        for ws in wb.worksheets:
+            if ws.sheet_state != "visible" or "summ" in ws.title.lower():
+                continue
+            grid = list(ws.iter_rows())
+            context, header = {}, None
+            for n, row in enumerate(grid[:60]):
+                one = [title(c.value) for c in row]
+                below = [title(c.value) for c in grid[n + 1]] if n + 1 < len(grid) else []
+                two = [f"{a} {b}".strip() for a, b in zip(one, below)]
+                for titles, depth in ((two, 2), (one, 1)):
+                    cols = {}
+                    for f, names in PAY_H.items():
+                        for name in names.split("|"):
+                            name = title(name)
+                            hit = next((k for k in range(len(titles))
+                                        if titles[k] == name or one[k] == name), None)
+                            if hit is not None:
+                                cols[f] = hit
+                                break
+                    if "item_no" in cols and "before" in cols:
+                        # ንዑስ ርዕስ (Qty / Amount) ያለው ከሆነ መረጃው ከሁለተኛው ረድፍ በታች ይጀምራል
+                        sub_row = depth == 2 and any(x in ("qty", "quantity", "ብዛት", "amount")
+                                                     for x in below)
+                        header = (n + (2 if sub_row else 1), cols)
+                        break
+                if header:
+                    break
+                for c in row:
+                    v = " ".join(str(c.value or "").split())
+                    m = re.match(r"(?i)(?:project(?: name)?|የፕሮጀክት ስም|ፕሮጀክት)\s*[:፦]\s*(.+)", v)
+                    if m:
+                        context["project"] = m.group(1).strip()
+                    m = re.match(r"(?i)(?:bill|boq|ቢል)\s*(?:no|ቁጥር)?\.?\s*[:፦#-]?\s*(\d[\w.-]*?)(?=[:፦\s]|$)", v)
+                    if m:
+                        context["boq_no"] = m.group(1).rstrip(".")
+            if not header:
+                continue
+            found = True
+            start, cols = header
+            exceed = ws.title.lower().startswith("exceed")
+            for i, cells in enumerate(grid[start:], start + 1):
+                r = {f: (cells[k] if k < len(cells) else None) for f, k in cols.items()}
+                # የክፍል ርዕስ፣ ድምርና የፊርማ ረድፎች ይዘለላሉ
+                if not txt(r, "item_no") or not re.fullmatch(r"-?[\d,]*\.?\d+", txt(r, "before")):
+                    continue
+                if not any(ch.isdigit() or len(txt(r, "item_no")) <= 4 for ch in txt(r, "item_no")):
+                    continue
+                out.append((f"{ws.title} / {i}", {**r, "_ctx": context, "_exceed": exceed}))
+        return out if found else None
+
+
     def read(wb, kind):
         """ርዕሱን ከላይ 10 ረድፎች ውስጥ ፈልጎ ረድፎቹን ይመልሳል፤ ካልተገኘ None"""
         need, extra = (x.split() for x in SPEC[kind])
         for ws in wb.worksheets:
             if ws.sheet_state != "visible":
                 continue
-            for n, row in enumerate(ws.iter_rows(max_row=10), 1):
-                titles = [norm(c.value) for c in row]
+            for n, row in enumerate(ws.iter_rows(max_row=50), 1):
+                titles = [title(c.value) for c in row]
                 cols = {}
                 for f in need + extra:
-                    names = [norm(x) for x in H[f].split("|")]
+                    names = [title(x) for x in H[f].split("|")]
                     hit = next((titles.index(x) for x in names if x in titles), None)
                     if hit is not None:
                         cols[f] = hit
@@ -5239,20 +5311,46 @@ def _build_xls():
         return f"የተሠራ ሥራ {len(entries)}፣ ወጪ {costs}"
 
 
-    def imp_pay(uid, cur, rows):
-        _, item = lookup(cur)
+    def imp_pay(uid, cur, rows, caption=""):
+        cur.execute("SELECT id, name FROM hr_projects WHERE active")
+        projects = cur.fetchall()
+        cur.execute("""SELECT i.id, i.project_id, i.boq_no, i.item_no FROM boq_items i
+                       JOIN hr_projects p ON p.id=i.project_id AND p.active""")
+        items = cur.fetchall()
+        with_boq = {i["project_id"] for i in items}
 
         def row(r):
-            pid, it = item(r)
+            ctx = r["_ctx"]
+            name = txt(r, "project") or (caption or "").strip() or ctx.get("project", "")
+            if name:
+                ids = [p["id"] for p in projects if title(p["name"]) == title(name)]
+            else:
+                ids = list(with_boq)
+            if len(ids) != 1:
+                raise Bad(f"ፕሮጀክቱ አልታወቀም («{name}»)፤ ፋይሉን ሲልኩ መግለጫ (caption) ላይ ትክክለኛ ስሙን ይጻፉ")
+            pid, item_no = ids[0], norm(txt(r, "item_no"))
+            bill = txt(r, "boq_no") or ctx.get("boq_no", "")
+            same = [i for i in items if i["project_id"] == pid and norm(i["item_no"]) == item_no]
+            hit = [i for i in same if norm(i["boq_no"]) == norm(bill)] if bill else same
+            if not hit:
+                raise Bad(f"BOQ {bill or '?'} / አይተም {txt(r, 'item_no')} አልተገኘም")
+            if len(hit) > 1:
+                raise Bad(f"አይተም {txt(r, 'item_no')} በብዙ BOQ አለ፤ «BOQ No» አምድ ይጨምሩ")
             cur.execute("SELECT 1 FROM fm_cert WHERE project_id=%s LIMIT 1", (pid,))
             if cur.fetchone():
                 raise Bad("ፔመንት የተዘጋበት ፕሮጀክት መነሻ አይቀየርም")
-            return it["id"], round(num(r, "before"), 3)
+            return hit[0]["id"], round(num(r, "before"), 3), r["_exceed"]
         data = each(rows, row)
-        for item_id, qty in data:
+        totals, seen = {}, set()
+        for item_id, qty, exceed in data:          # «Exceeding» ሺት ከውል ያለፈውን ብቻ ስለሚይዝ ይደመራል
+            if (item_id, exceed) in seen:
+                raise B["BizError"]("ምንም አልገባም: አንድ አይተም ከአንድ ጊዜ በላይ ተጽፏል")
+            seen.add((item_id, exceed))
+            totals[item_id] = totals.get(item_id, 0) + qty
+        for item_id, qty in totals.items():
             cur.execute("""INSERT INTO fm_opening (item_id, qty) VALUES (%s,%s)
-                           ON CONFLICT (item_id) DO UPDATE SET qty=EXCLUDED.qty""", (item_id, qty))
-        return f"የ {len(data)} አይተሞች መነሻ። ፔመንቱን በ «ቴክ ኦፍ · ፔመንት» አፕ ላይ ይዝጉ"
+                           ON CONFLICT (item_id) DO UPDATE SET qty=EXCLUDED.qty""", (item_id, round(qty, 3)))
+        return f"የ {len(totals)} አይተሞች መነሻ። ፔመንቱን በ «ቴክ ኦፍ · ፔመንት» አፕ ላይ ይዝጉ"
 
 
     def imp_cash(uid, cur, rows):
@@ -5318,14 +5416,15 @@ def _build_xls():
                 return msg
             rows = None
         else:
-            rows = read(wb, kind)
+            rows = read_pay(wb) if kind == "pay" else read(wb, kind)
         if rows is None:
-            need = "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split())
+            need = ("item no፣ previous qty (ወይም መነሻ)" if kind == "pay"
+                    else "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split()))
             raise B["BizError"](f"{KINDS[kind]}፦ እነዚህ ርዕሶች ያሉት ሺት አልተገኘም: {need}")
         fn = {"store": imp_store, "dcba": imp_dcba, "take": imp_take, "pay": imp_pay, "cash": imp_cash}[kind]
         with B["db"]() as c:      # ሁሉም ወይም ምንም
             cur = c.cursor()
-            msg = fn(uid, cur, rows)
+            msg = fn(uid, cur, rows, caption) if kind == "pay" else fn(uid, cur, rows)
             B["audit"](cur, uid, "import", None, f"{KINDS[kind]}: {msg}")
         return f"✅ {KINDS[kind]} ገብቷል: {msg}"
 
@@ -5351,7 +5450,8 @@ def _build_xls():
         if B["is_admin"](q.from_user.id):
             ctx.user_data.clear()
             ctx.user_data["xkind"] = kind
-            need = "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split())
+            need = ("item no፣ previous qty (ወይም መነሻ)" if kind == "pay"
+                    else "፣ ".join(H[f].split("|")[0] for f in SPEC[kind][0].split()))
             await q.edit_message_text(f"{KINDS[kind]}\nየኤክሴል ፋይሉን (.xlsx / .xlsm) ይላኩ።\nግዴታ ርዕሶች: {need}",
                                       reply_markup=Kb([B["BACK"]]))
         raise ApplicationHandlerStop

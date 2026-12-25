@@ -1160,7 +1160,7 @@ def main_menu(uid):
     app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                                          web_app=WebAppInfo(url=app_url + "/app?v=7"))])
+                                          web_app=WebAppInfo(url=app_url + "/app?v=8"))])
         rows.append([InlineKeyboardButton("📐 ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ",
                                           web_app=WebAppInfo(url=app_url + "/forms"))])
     if is_manager_anywhere(uid):
@@ -2926,7 +2926,7 @@ def boq_list(uid, b):
     with db() as c:
         cur = c.cursor()
         cur.execute("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit,
-                           i.qty, i.rate, i.std_code, i.std_auto, s.unit AS std_unit,
+                           i.qty, i.rate, i.std_code, i.std_auto, i.is_extra, s.unit AS std_unit,
                            COALESCE((SELECT SUM(qty) FROM boq_entries e
                                      WHERE e.item_id=i.id AND e.kind='plan'),0) AS planned,
                            COALESCE((SELECT SUM(qty) FROM boq_entries e
@@ -5736,6 +5736,9 @@ def _build_xls():
         return None, {}, context
 
 
+    TOTAL_CELL = re.compile(r"(?i)\W*(?:(?:sub|grand)[\s-]*)?(?:total|ድምር|ጠቅላላ)(?:\s*(?:qty|quantity|area|volume|length|ድምር))?\W*")
+
+
     def read_take(wb):
         """እያንዳንዱ ሺት፦ የአይተም ረድፍ፣ ከስሩ የልኬት ረድፎች። ርዕሱ ካልተገኘ None"""
         sheets = []
@@ -5751,13 +5754,16 @@ def _build_xls():
                 r = {f: (grid[i][k] if k < len(grid[i]) else None) for f, k in cols.items()}
                 no, desc = txt(r, "item_no"), txt(r, "desc")
                 words = " ".join((no, desc)).lower()
-                if re.match(r"\W*(?:sub[ -]?)?(?:total|ድምር|ጠቅላላ)", desc.lower() or no.lower()):
+                if any(TOTAL_CELL.fullmatch(str(c.value or "").strip()) for c in grid[i]):
+                    continue
+                if (re.match(r"\W*(?:sub[ -]?)?(?:total|ድምር|ጠቅላላ)", desc.lower() or no.lower())
+                        and not any(isinstance(getattr(r.get(f), "value", None), (int, float)) for f in "tlwh")):
                     continue
                 if re.search(r"signature|ፊርማ|contractor representative|consultant representative", words):
                     block = None
                     continue
                 if no and any(ch.isdigit() for ch in no):
-                    block = {"no": no, "desc": desc, "unit": txt(r, "unit"), "row": i + 1, "lines": []}
+                    block = {"no": no, "desc": desc, "unit": txt(r, "unit"), "row": i + 1, "lines": [], "skipped": []}
                     blocks.append(block)
                     head = True
                 else:
@@ -5781,6 +5787,10 @@ def _build_xls():
                     else:
                         dims.append(value)
                 given = [d for d in dims if d is not None]
+                if bad and qty is None:           # ብዛቱ ሊታወቅ አይችልም፤ ረድፉ ይዘለላል፣ ይነገራል
+                    if given or any(ch.isdigit() for ch in "".join(bad)):
+                        block["skipped"].append((i + 1, bad[0]))
+                    continue
                 if not given and (head or qty is None):
                     continue                      # ርዕስ ወይም መግለጫ ብቻ ያለው ረድፍ
                 if qty is None:
@@ -5788,7 +5798,7 @@ def _build_xls():
                 if not round(qty, 3):
                     continue
                 block["lines"].append({"row": i + 1, "loc": "" if head else desc[:4000], "dims": dims,
-                                       "qty": round(qty, 3), "r": r, "bad": bad})
+                                       "qty": round(qty, 3), "r": r})
             sheets.append({"sheet": ws.title, "ws": ws, "start": start, "context": context, "blocks": blocks})
         return sheets or None
 
@@ -5815,9 +5825,9 @@ def _build_xls():
 
 
     class NeedExtra(Exception):
-        def __init__(self, items):
-            super().__init__(items)
-            self.items = items
+        def __init__(self, items, skipped):
+            super().__init__(items, skipped)
+            self.items, self.skipped = items, skipped
 
 
     def imp_take_form(uid, cur, sheets, project_id, extra=False):
@@ -5843,7 +5853,7 @@ def _build_xls():
                        and (not bill or norm(i["boq_no"]) == norm(bill))]
                 found.append(hit[0] if len(hit) == 1 else None)
                 if len(hit) > 1 and b["lines"]:
-                    errors.append(f"{sh['sheet']} ረድፍ {b['row']}: አይተም {b['no']} በብዙ BOQ አለ፤ Bill No ይጻፉ")
+                    errors.append(f"{sh['sheet']} ረድፍ {b['row']}: አይተም {b['no']} በብዙ BOQ አለ")
                 elif not hit and b["lines"]:          # BOQ ውስጥ የሌለ → ተጨማሪ ሥራ
                     lead = re.match(r"\D*?(\d+)", sh["sheet"])
                     no = bill or sh["context"].get("boq_no") or (lead.group(1) if lead else sh["sheet"][:30])
@@ -5851,18 +5861,13 @@ def _build_xls():
                         "id": None, "bill": no, "item_no": b["no"], "desc": b["desc"] or "-",
                         "unit": next((u for u in (txt(x["r"], "unit") for x in b["lines"]) if u), b["unit"] or "-")})
             for b in sh["blocks"]:
-                for x in b["lines"]:
-                    if x["bad"]:
-                        errors.append(f"{sh['sheet']} ረድፍ {x['row']}: ቁጥር ያልሆነ «{x['bad'][0]}»")
+                errors += [f"{sh['sheet']} ረድፍ {row}: ቁጥር ያልሆነ «{text}»" for row, text in b["skipped"]]
             plan.append((sh, found, images, lost))
-            signature += [(sh["sheet"], b["no"], x["loc"], x["dims"], x["qty"]) for b in used for x in b["lines"]]
-        if errors:
-            more = f"\n... እና ሌሎች {len(errors) - 15}" if len(errors) > 15 else ""
-            raise B["BizError"]("ምንም አልገባም:\n" + "\n".join(errors[:15]) + more)
+            signature += [(sh["sheet"], b["no"], x["loc"], x["dims"], x["qty"]) for b, item in zip(sh["blocks"], found) if item for x in b["lines"]]
         if not signature:
             raise B["BizError"]("ምንም ልኬት አልተገኘም። ፋይሉ ፎርሙላ ካለው በ Excel ከፍተው Save አድርገው ይላኩ።")
-        if missing and not extra:
-            raise NeedExtra([f"{x['bill']}/{x['item_no']}" for x in missing.values()])
+        if (missing or errors) and not extra:
+            raise NeedExtra([f"{x['bill']}/{x['item_no']}" for x in missing.values()], errors)
         once(cur, "take", (project["id"], signature))
         for x in missing.values():
             name = next((i["boq_name"] for i in mine if norm(i["boq_no"]) == norm(x["bill"])), "ተጨማሪ ሥራ")
@@ -5899,6 +5904,8 @@ def _build_xls():
                                    VALUES (%s,%s,%s,%s,%s,%s,%s)""", (eid, x["loc"], *x["dims"], linked.get(i)))
                     lines += 1
         msg = f"ፕሮጀክት «{project['name']}»፦ {lines} ልኬቶች፣ {drawings} ስኬች"
+        if errors:
+            msg += f"\n⚠️ {len(errors)} ረድፎች ተዘለዋል:\n" + "\n".join(errors[:15]) + (" ..." if len(errors) > 15 else "")
         if new:
             msg += f"\n➕ {new} ተጨማሪ ሥራዎች ተጨምረዋል፤ ዋጋቸውን ፔመንት ላይ ያስገቡ"
         if lost_total or loose:
@@ -6253,11 +6260,15 @@ def _build_xls():
             ctx.user_data.clear()
         except NeedExtra as e:
             ctx.user_data["xtake"] = (content, pid)
-            shown = "፣ ".join(e.items[:30]) + (" ..." if len(e.items) > 30 else "")
+            parts = []
+            if e.items:
+                parts.append(f"❓ {len(e.items)} አይተሞች BOQ ውስጥ የሉም፤ ተጨማሪ ሥራ ሆነው ይገባሉ (ቢል/አይተም):\n"
+                             + "፣ ".join(e.items[:30]) + (" ..." if len(e.items) > 30 else ""))
+            if e.skipped:
+                parts.append(f"⚠️ {len(e.skipped)} ረድፎች ሊነበቡ አልቻሉም፤ ይዘለላሉ:\n" + "\n".join(e.skipped[:10]))
             await update.message.reply_text(
-                f"❓ {len(e.items)} አይተሞች BOQ ውስጥ የሉም (ቢል/አይተም):\n{shown}\n\n"
-                "ተጨማሪ ሥራ ሆነው ይግቡ? ገና ምንም አልገባም።",
-                reply_markup=Kb([[Btn("➕ ተጨማሪ ሥራ አድርገህ ሁሉንም አስገባ", callback_data="xtake:yes")],
+                "\n\n".join(parts)[:3800] + "\n\nይግባ? ገና ምንም አልገባም።",
+                reply_markup=Kb([[Btn("✅ ይግባ", callback_data="xtake:yes")],
                                  [Btn("❌ አትጨምር", callback_data="xtake:no")]]))
             raise ApplicationHandlerStop
         except B["BizError"] as e:

@@ -1145,6 +1145,8 @@ def main_menu(uid):
     if app_url.startswith("https://"):
         rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
                                           web_app=WebAppInfo(url=app_url + "/app?v=7"))])
+        rows.append([InlineKeyboardButton("📐 ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ",
+                                          web_app=WebAppInfo(url=app_url + "/forms"))])
     if is_manager_anywhere(uid):
         rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
     return InlineKeyboardMarkup(rows)
@@ -4207,6 +4209,7 @@ async def main():
         web.get("/api/std/search", api_std_search),
         web.get("/api/std/calc", api_std_calc),
     ])
+    forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ
     runner = web.AppRunner(web_app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
@@ -4216,6 +4219,753 @@ async def main():
         await asyncio.Event().wait()
     finally:
         sched.cancel()
+
+# ============================== ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ (ሚኒ አፕ: /forms) ==============================
+# ቴክ ኦፍ ሲገባ የተሠራ መጠን (boq_entries) ውስጥ ይመዘገባል፤ ፔመንትና DCBA ከዚያው ያነባሉ።
+# ስሞቹ ከቦቱ ስሞች ጋር እንዳይጋጩ ሁሉም በአንድ ተግባር ውስጥ ናቸው።
+FORMS_HTML = r"""<!doctype html><html lang="am"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#f4f6fa);--card:var(--tg-theme-secondary-bg-color,#fff);--ink:var(--tg-theme-text-color,#17202e);--mute:var(--tg-theme-hint-color,#6b7688);--blue:var(--tg-theme-button-color,#2563eb)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;padding:12px}
+select,input,button{width:100%;font:inherit;padding:10px;border-radius:9px;border:1px solid #9aa6b855;background:var(--card);color:var(--ink);margin:4px 0}
+button{background:var(--blue);color:#fff;border:0;font-weight:600}button.sec{background:var(--card);color:var(--ink);border:1px solid #9aa6b877}
+.row{display:flex;gap:6px}.row>*{flex:1;min-width:0}.card{background:var(--card);border-radius:12px;padding:12px;margin:10px 0}
+label,small{color:var(--mute);font-size:12px}.tabs button{background:var(--card);color:var(--ink)}.tabs button.on{background:var(--blue);color:#fff}
+.li{display:flex;justify-content:space-between;gap:8px;border-top:1px solid #9aa6b833;padding:8px 0}.li button{width:auto;padding:4px 10px}
+b.num{float:right}
+</style></head><body>
+<select id="proj"></select>
+<div class="row tabs"><button data-t="take">📐 ቴክ ኦፍ</button><button data-t="pay">💳 ፔመንት</button><button data-t="cash">💵 ፔቲ ካሽ</button></div>
+<div id="view"></div>
+<script>
+const tg=window.Telegram&&Telegram.WebApp;tg&&tg.ready(),tg&&tg.expand();
+const $=id=>document.getElementById(id),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=n=>(+n).toLocaleString("en-US",{maximumFractionDigits:2});
+const say=m=>tg&&tg.showAlert&&tg.isVersionAtLeast("6.2")?tg.showAlert(m):alert(m);
+let M,P,tab="take",ITEMS=[];
+async function api(a,b={}){
+  const r=await fetch("/api/fm/"+a,{method:"POST",headers:{"Content-Type":"application/json","X-Init-Data":tg?tg.initData:""},body:JSON.stringify({project_id:P&&P.id,...b})});
+  const j=await r.json().catch(()=>({error:r.status==401?"ከቴሌግራም ቦቱ ውስጥ ይክፈቱ":"ስህተት "+r.status}));
+  if(!r.ok){say(j.error||"ስህተት");throw 0}return j}
+const val=id=>$(id)?$(id).value:"";
+const field=(id,label,type="text",v="")=>`<div><label>${label}</label><input id="${id}" type="${type}" ${type=="number"?'step="any" inputmode="decimal"':""} value="${esc(v)}"></div>`;
+async function busy(btn,fn){btn.disabled=true;try{await fn()}catch(e){}btn.disabled=false}
+function on(id,fn){const e=$(id);if(e)e.onclick=()=>busy(e,fn)}
+const xlsx=async(b)=>{await api("export",b);say("✅ ኤክሴሉ በቴሌግራም ተልኮልዎታል")};
+
+async function take(){
+  ITEMS=await api("items");
+  if(!ITEMS.length){$("view").innerHTML='<div class="card">ይህ ፕሮጀክት BOQ የለውም። መጀመሪያ BOQ ኤክሴሉን ያስገቡ።</div>';return}
+  const bills=[...new Set(ITEMS.map(i=>i.boq_no))];
+  $("view").innerHTML=`<div class="card"><label>ቢል (BOQ No)</label><select id="bill">${bills.map(b=>`<option>${esc(b)}</option>`).join("")}</select>
+  <label>ሥራ</label><select id="item"></select><small id="left"></small>
+  ${field("loc","ቦታ / መግለጫ")}<div class="row">${field("t","T (ብዛት)","number")}${field("l","ርዝመት","number")}${field("w","ስፋት","number")}${field("h","ቁመት","number")}</div>
+  ${field("day","ቀን","date",M.today)}<div>ብዛት፦ <b class="num" id="q">0</b></div><button id="save">መዝግብ</button></div>
+  <div class="card" id="list"></div>
+  ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}
+  <button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>`;
+  const cur=()=>ITEMS.find(i=>i.id==val("item"));
+  const calc=()=>{const d=["t","l","w","h"].map(val).filter(x=>x!=="");$("q").textContent=d.length?fmt(d.reduce((a,b)=>a*b,1).toFixed(3))+" "+cur().unit:"0"};
+  ["t","l","w","h"].forEach(k=>$(k).oninput=calc);
+  async function pick(){
+    const i=cur(),done=+i.opening+ +i.done,left=i.qty-done;
+    $("left").innerHTML=`ውል ${fmt(i.qty)} · የተሠራ ${fmt(done)} · ${left<0?"⚠️ ከውል ያለፈ "+fmt(-left):"ቀሪ "+fmt(left)} ${esc(i.unit)}`;
+    if($("open"))$("open").value=+i.opening||"";calc();
+    const L=await api("tk_list",{item_id:i.id});
+    $("list").innerHTML="<b>የገቡ ልኬቶች</b>"+(L.length?L.map(x=>`<div class="li"><div>${esc(x.location)||"—"}<br><small>${esc(x.day)} · ${["t","l","w","h"].map(k=>x[k]).filter(v=>v!=null).join(" × ")} = ${fmt(x.qty)}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join(""):"<div><small>የለም</small></div>");
+    $("list").querySelectorAll("[data-del]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ይሰረዝ?"))return;await api("tk_delete",{item_id:i.id,id:e.dataset.del});await reload()}))}
+  async function reload(){ITEMS=await api("items");await pick()}
+  function fill(){$("item").innerHTML=ITEMS.filter(i=>i.boq_no==val("bill")).map(i=>`<option value="${i.id}">${esc(i.item_no)} — ${esc(i.description.slice(0,70))}</option>`).join("");pick()}
+  $("bill").onchange=fill;$("item").onchange=pick;fill();
+  on("save",async()=>{await api("tk_add",{item_id:val("item"),location:val("loc"),t:val("t"),l:val("l"),w:val("w"),h:val("h"),day:val("day")});["loc","t","l","w","h"].forEach(k=>$(k).value="");await reload()});
+  on("openb",async()=>{await api("opening_set",{item_id:val("item"),qty:val("open")});await reload();say("✅ ተቀምጧል")});
+  on("x",()=>xlsx({what:"takeoff"}))}
+
+async function pay(day){
+  day=day||M.today;
+  const [v,info]=await Promise.all([api("pay_view",{day}),api("info_get")]),t=v.totals;
+  const line=(n,x)=>`<div>${n}<b class="num">${fmt(x)}</b></div>`;
+  $("view").innerHTML=`<div class="card">${field("day","እስከ ቀን","date",day)}
+  ${line("የውል ጠቅላላ",t.contract)}${line("ቀደም የተሠራ",t.prev)}${line("አሁን የተሠራ",t.current)}${line("ጠቅላላ የተሠራ",t.total)}${line("ከዚህ ውስጥ ከውል ያለፈ",t.exceed)}${line("ቫት 15% (በአሁኑ)",t.vat)}${line("<b>አሁን የሚከፈል</b>",t.payable)}
+  <button class="sec" id="x">📥 ረቂቅ ኤክሴል</button>
+  ${P.close?`${field("no","የፔመንት ቁጥር","number",v.no)}<button id="close">ፔመንት ዝጋ</button>`:""}</div>
+  <div class="card"><b>የተዘጉ ፔመንቶች</b>${v.closed.slice().reverse().map(c=>`<div class="li"><div>ፔመንት ${c.no}<br><small>${c.day}</small></div><button class="sec" data-no="${c.no}">📥</button></div>`).join("")||"<div><small>የለም</small></div>"}
+  ${P.close&&v.closed.length?'<button class="sec" id="reopen">የመጨረሻውን ክፈት</button>':""}</div>
+  ${P.close?`<details class="card"><summary>የሰነድ ስሞች</summary>${[["client","Client"],["consultant","Consultant"],["contractor_rep","Contractor Representative"],["consultant_rep","Consultant Representative"],["manager","ፕሮጀክት ኃላፊ"],["engineer","ቢሮ መሐንዲስ"]].map(([k,l])=>field("i_"+k,l,"text",info[k])).join("")}<button id="isave">አስቀምጥ</button></details>`:""}`;
+  $("day").onchange=()=>pay(val("day"));
+  on("x",()=>xlsx({what:"pay",day:val("day")}));
+  on("close",async()=>{if(!confirm("ፔመንት "+val("no")+" ይዘጋ?"))return;await api("pay_close",{day:val("day"),no:val("no")});await pay(val("day"))});
+  on("reopen",async()=>{if(!confirm("የመጨረሻው ፔመንት ይከፈት?"))return;await api("pay_reopen");await pay(val("day"))});
+  on("isave",async()=>{const b={};["client","consultant","contractor_rep","consultant_rep","manager","engineer"].forEach(k=>b[k]=val("i_"+k));await api("info_set",b);say("✅ ተቀምጧል")});
+  $("view").querySelectorAll("[data-no]").forEach(e=>e.onclick=()=>busy(e,()=>xlsx({what:"pay",no:e.dataset.no})))}
+
+let CY,CM,CK="req",CS="allow";
+async function cash(){
+  const period={year:CY,month:CM},L=await api("cash_list",period);
+  const names=Object.fromEntries([...M.ops,...M.lab]),lab=M.lab.some(x=>x[0]==CS);
+  const opts=a=>a.map(([k,n])=>`<option value="${k}" ${k==CS?"selected":""}>${esc(n)}</option>`).join("");
+  $("view").innerHTML=`<div class="card"><div class="row"><select id="m">${M.months.map((n,i)=>`<option value="${i+1}" ${i+1==CM?"selected":""}>${n}</option>`).join("")}</select><input id="y" type="number" value="${CY}"></div>
+  <select id="k"><option value="req">አዲስ መጠየቂያ</option><option value="set" ${CK=="set"?"selected":""}>የሚወራረድ</option></select>
+  <select id="s"><optgroup label="ሥራ ማስኬጃ">${opts(M.ops)}</optgroup><optgroup label="የሠራተኛ ክፍያ">${opts(M.lab)}</optgroup></select>
+  ${field("name","ዝርዝር")}
+  ${CK=="set"?field("amount","ብር","number"):`<div class="row">${lab?field("heads","ብዛት (ሰው)","number"):field("unit","መለኪያ")}${field("qty",lab?"የሰው ቀን / መጠን":"መጠን","number")}${field("price","ነጠላ ዋጋ","number")}</div>`}
+  <button id="save">መዝግብ</button></div>
+  <div class="card"><div>አዲስ መጠየቂያ<b class="num">${fmt(L.filter(x=>x.kind=="req").reduce((a,x)=>a+ +x.amount,0))}</b></div><div>የሚወራረድ<b class="num">${fmt(L.filter(x=>x.kind=="set").reduce((a,x)=>a+ +x.amount,0))}</b></div>
+  ${L.map(x=>`<div class="li"><div>${esc(x.name)} — <b>${fmt(x.amount)}</b><br><small>${x.kind=="set"?"የሚወራረድ":"መጠየቂያ"} · ${esc(names[x.section])}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join("")}</div>
+  <button class="sec" id="x">📥 ፔቲ ካሽ ኤክሴል</button>`;
+  $("m").onchange=()=>{CM=+val("m");cash()};$("y").onchange=()=>{CY=+val("y");cash()};
+  $("k").onchange=()=>{CK=val("k");cash()};$("s").onchange=()=>{CS=val("s");cash()};
+  on("save",async()=>{const b={...period,kind:CK,section:CS};["name","amount","heads","unit","qty","price"].forEach(k=>b[k]=val(k));await api("cash_add",b);await cash()});
+  on("x",()=>xlsx({what:"cash",...period}));
+  $("view").querySelectorAll("[data-del]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ይሰረዝ?"))return;await api("cash_delete",{id:e.dataset.del});await cash()}))}
+
+function show(){
+  const allowed={take:P.take,pay:P.pay,cash:P.cash};if(!allowed[tab])tab=Object.keys(allowed).find(k=>allowed[k]);
+  document.querySelectorAll(".tabs button").forEach(b=>{b.hidden=!allowed[b.dataset.t];b.className=b.dataset.t==tab?"on":""});
+  $("view").innerHTML="";({take,pay,cash})[tab]().catch(()=>{})}
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{if(P){tab=b.dataset.t;show()}});
+(async()=>{M=await api("projects");CY=M.year;CM=M.month;
+  if(!M.projects.length){$("view").innerHTML='<div class="card">ፈቃድ ያለዎት ፕሮጀክት የለም።</div>';return}
+  $("proj").innerHTML=M.projects.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  P=M.projects[0];$("proj").onchange=()=>{P=M.projects.find(p=>p.id==val("proj"));show()};show()})().catch(()=>{});
+</script></body></html>
+"""
+
+
+def _build_forms():
+    from types import SimpleNamespace
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+
+    A = {}                                   # የ bot.py ስሞች (register() ይሞላዋል)
+    TAKE_ROLES = ("admin", "manager", "site_eng", "office_eng")
+    PAY_VIEW = ("admin", "manager", "cashier")
+    PAY_CLOSE = ("admin", "manager")
+    CASH_ROLES = ("admin", "manager", "cashier")
+    VAT = 0.15
+    CONTRACTOR = "WATER WORKS CORPORATION"
+    MONTHS = ["መስከረም", "ጥቅምት", "ኅዳር", "ታኅሣሥ", "ጥር", "የካቲት", "መጋቢት", "ሚያዝያ", "ግንቦት", "ሰኔ", "ሐምሌ", "ነሐሴ", "ጳጉሜ"]
+
+    # (ኮድ፣ ርዕስ) — ከድርጅቱ ፎርም
+    OPS = [("allow", "የአበልና ትራንስፖርት"), ("other", "Other Construction Material"), ("local", "የአካባቢ የግንባታ ግብዓት"),
+           ("station", "ለአላቂ እቃዎች (ስቴሽነሪ)"), ("phone", "Telephone, Water & Electricity"), ("fitting", "Fitting Expense"),
+           ("fuel", "ለነዳጅና ቅባት"), ("spare", "መሳሪያዎች ስፔርና ጥገና"), ("tyre", "Tyre & Inner Tube"),
+           ("wage", "Wage Expense (Loading/Unloading)"), ("pre", "ለቅድመ ቁርጥና ኮንክሪት ሥራ"),
+           ("tools", "የኮንስትራክሽን መሳሪያዎች"), ("misc", "ላልታሰቡ ልዩ ልዩ ወጪዎች")]
+    LAB = [("daily", "በቀን ሥራ ለተሰራ ክፍያ"), ("piece", "በቁርጥ ለተሰራ ሥራ ክፍያ"), ("rent", "ኪራይ፣ ማጓጓዝና ማቴሪያል")]
+    SECTIONS = dict(OPS + LAB)
+
+    SCHEMA = """
+    CREATE TABLE IF NOT EXISTS fm_takeoff (
+        id SERIAL PRIMARY KEY,
+        entry_id INT NOT NULL REFERENCES boq_entries(id) ON DELETE CASCADE,
+        location TEXT, t NUMERIC(14,3), l NUMERIC(14,3), w NUMERIC(14,3), h NUMERIC(14,3));
+    CREATE TABLE IF NOT EXISTS fm_opening (
+        item_id INT PRIMARY KEY REFERENCES boq_items(id) ON DELETE CASCADE,
+        qty NUMERIC(16,3) NOT NULL);
+    CREATE TABLE IF NOT EXISTS fm_cert (
+        id SERIAL PRIMARY KEY,
+        project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+        no INT NOT NULL, day DATE NOT NULL, lines TEXT NOT NULL, by_user BIGINT,
+        UNIQUE (project_id, no));
+    CREATE TABLE IF NOT EXISTS fm_info (
+        project_id INT PRIMARY KEY REFERENCES hr_projects(id) ON DELETE CASCADE,
+        client TEXT, consultant TEXT, contractor_rep TEXT, consultant_rep TEXT, manager TEXT, engineer TEXT);
+    CREATE TABLE IF NOT EXISTS fm_cash (
+        id SERIAL PRIMARY KEY,
+        project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+        year INT NOT NULL, month INT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('req','set')),
+        section TEXT NOT NULL, name TEXT NOT NULL, unit TEXT,
+        heads NUMERIC(10,2), qty NUMERIC(16,3), price NUMERIC(16,2),
+        amount NUMERIC(16,2) NOT NULL, by_user BIGINT);
+    """
+    INFO_KEYS = ("client", "consultant", "contractor_rep", "consultant_rep", "manager", "engineer")
+
+
+    # ============================== ረዳቶች ==============================
+    def err(msg):
+        raise A["HRError"](msg)
+
+
+    def query(sql, args=()):
+        with A["db"]() as c:
+            cur = c.cursor()
+            cur.execute(sql, args)
+            return [dict(r) for r in cur.fetchall()]
+
+
+    def run(sql, args=()):
+        with A["db"]() as c:
+            c.cursor().execute(sql, args)
+
+
+    def need(uid, pid, allowed):
+        pid = A["_int"](pid, "ፕሮጀክት")
+        role = A["_project_role"](uid, pid)
+        if role not in allowed:
+            err("ይህን ለማድረግ ፈቃድ የለዎትም")
+        return pid, role
+
+
+    def num(v, what, blank=False):
+        if v in (None, ""):
+            if blank:
+                return None
+            err(f"{what} ያስገቡ")
+        try:
+            x = float(str(v).replace(",", "").strip())
+        except ValueError:
+            err(f"{what}፦ ልክ ያልሆነ ቁጥር")
+        if not math.isfinite(x) or not 0 <= x < 1e11:
+            err(f"{what}፦ ልክ ያልሆነ ቁጥር")
+        return x
+
+
+    def text(v, what, need_it=True):
+        s = str(v or "").strip()[:200]
+        if need_it and not s:
+            err(f"{what} ያስገቡ")
+        return s
+
+
+    def the_item(uid, item_id, allowed):
+        r = query("SELECT * FROM boq_items WHERE id=%s", (A["_int"](item_id, "ሥራ"),))
+        if not r:
+            err("ሥራው አልተገኘም")
+        _, role = need(uid, r[0]["project_id"], allowed)
+        return r[0], role
+
+
+    # ============================== ቴክ ኦፍ ==============================
+    def projects(uid, b):
+        out = []
+        for p in query("SELECT id, name FROM hr_projects WHERE active ORDER BY name"):
+            role = A["_project_role"](uid, p["id"])
+            if role in TAKE_ROLES + CASH_ROLES:
+                out.append({**p, "take": role in TAKE_ROLES, "pay": role in PAY_VIEW,
+                            "close": role in PAY_CLOSE, "cash": role in CASH_ROLES})
+        y, m = A["ethiopian_date"](A["_today"]())[2], A["ethiopian_date"](A["_today"]())[1]
+        return {"projects": out, "today": A["_today"]().isoformat(), "year": y, "month": m,
+                "months": MONTHS, "ops": OPS, "lab": LAB}
+
+
+    def items(uid, b):
+        pid, _ = need(uid, b.get("project_id"), TAKE_ROLES + CASH_ROLES)
+        return query("""SELECT i.id, i.boq_no, i.item_no, i.description, i.unit, i.qty,
+                            COALESCE(o.qty,0) AS opening,
+                            COALESCE((SELECT SUM(e.qty) FROM boq_entries e
+                                      WHERE e.item_id=i.id AND e.kind='done'),0) AS done
+                        FROM boq_items i LEFT JOIN fm_opening o ON o.item_id=i.id
+                        WHERE i.project_id=%s ORDER BY i.id""", (pid,))
+
+
+    def tk_add(uid, b):
+        it, role = the_item(uid, b.get("item_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        dims = [num(b.get(k), k.upper(), blank=True) for k in ("t", "l", "w", "h")]
+        given = [x for x in dims if x is not None]
+        if not given or any(x <= 0 for x in given):
+            err("ቢያንስ አንድ ልኬት ያስገቡ፤ ሁሉም ከዜሮ መብለጥ አለባቸው")
+        qty = round(math.prod(given), 3)
+        if not 0 < qty < 1e12:
+            err("ብዛቱ ልክ አይደለም")
+        day = A["_day"](b.get("day"))
+        with A["db"]() as c:                 # ሁለቱም ወይም ምንም
+            cur = c.cursor()
+            cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
+                           VALUES (%s,'done',%s,%s,%s) RETURNING id""", (it["id"], qty, day, uid))
+            eid = cur.fetchone()["id"]
+            cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h)
+                           VALUES (%s,%s,%s,%s,%s,%s)""",
+                        (eid, text(b.get("location"), "ቦታ", False), *dims))
+        return {"ok": True, "qty": qty}
+
+
+    def tk_list(uid, b):
+        it, _ = the_item(uid, b.get("item_id"), TAKE_ROLES + CASH_ROLES)
+        return query("""SELECT t.id, t.location, t.t, t.l, t.w, t.h, e.qty, e.day FROM fm_takeoff t
+                        JOIN boq_entries e ON e.id=t.entry_id WHERE e.item_id=%s ORDER BY t.id DESC""",
+                     (it["id"],))
+
+
+    def tk_delete(uid, b):
+        it, role = the_item(uid, b.get("item_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        run("""DELETE FROM boq_entries WHERE item_id=%s AND id IN
+               (SELECT entry_id FROM fm_takeoff WHERE id=%s)""", (it["id"], A["_int"](b.get("id"))))
+        return {"ok": True}
+
+
+    def opening_set(uid, b):
+        """ከዚህ ሲስተም በፊት የተሠራ (ለምሳሌ እስከ ባለፈው ፔመንት)"""
+        it, _ = the_item(uid, b.get("item_id"), PAY_CLOSE)
+        if query("SELECT 1 AS x FROM fm_cert WHERE project_id=%s LIMIT 1", (it["project_id"],)):
+            err("ፔመንት ከተዘጋ በኋላ መነሻ አይቀየርም")
+        run("""INSERT INTO fm_opening (item_id, qty) VALUES (%s,%s)
+               ON CONFLICT (item_id) DO UPDATE SET qty=EXCLUDED.qty""",
+            (it["id"], round(num(b.get("qty"), "መጠን"), 3)))
+        return {"ok": True}
+
+
+    def info_get(uid, b):
+        pid, _ = need(uid, b.get("project_id"), TAKE_ROLES + CASH_ROLES)
+        r = query("SELECT * FROM fm_info WHERE project_id=%s", (pid,))
+        return {k: (r[0][k] if r else "") or "" for k in INFO_KEYS}
+
+
+    def info_set(uid, b):
+        pid, _ = need(uid, b.get("project_id"), PAY_CLOSE)
+        vals = [text(b.get(k), k, False) for k in INFO_KEYS]
+        run(f"""INSERT INTO fm_info (project_id, {','.join(INFO_KEYS)}) VALUES (%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (project_id) DO UPDATE SET {','.join(f'{k}=EXCLUDED.{k}' for k in INFO_KEYS)}""",
+            (pid, *vals))
+        return {"ok": True}
+
+
+    # ============================== ፔመንት ==============================
+    def certs(pid):
+        return query("SELECT no, day, lines FROM fm_cert WHERE project_id=%s ORDER BY no", (pid,))
+
+
+    def pay_data(pid, day=None, no=None):
+        """no ካለ የተዘጋ ፔመንት፤ ከሌለ እስከ day ያለው ረቂቅ"""
+        closed = certs(pid)
+        if no is not None:
+            idx = next((i for i, c in enumerate(closed) if c["no"] == no), None)
+            if idx is None:
+                err("ፔመንቱ አልተገኘም")
+            cert, prev = closed[idx], closed[idx - 1] if idx else None
+            saved, day = json.loads(cert["lines"]), str(cert["day"])
+        else:
+            prev = closed[-1] if closed else None
+            no, saved = (prev["no"] + 1 if prev else 1), None
+        before = json.loads(prev["lines"]) if prev else {}
+        rows = query("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit, i.qty, i.rate,
+                            COALESCE(o.qty,0) AS opening,
+                            COALESCE((SELECT SUM(e.qty) FROM boq_entries e
+                                      WHERE e.item_id=i.id AND e.kind='done' AND e.day<=%s),0) AS done
+                        FROM boq_items i LEFT JOIN fm_opening o ON o.item_id=i.id
+                        WHERE i.project_id=%s ORDER BY i.id""", (day, pid))
+        out = []
+        for r in rows:
+            key, contract = str(r["id"]), float(r["qty"])
+            opening = float(r["opening"])
+            total, rate = opening + float(r["done"]), float(r["rate"])
+            if saved is not None:
+                if key not in saved:
+                    continue
+                total, rate = saved[key]["total"], saved[key]["rate"]
+            was = before[key]["total"] if key in before else (0 if prev else opening)
+            out.append({"id": r["id"], "bill": r["boq_no"], "bill_name": r["boq_name"] or "",
+                        "item": r["item_no"], "desc": r["description"], "unit": r["unit"],
+                        "contract": contract, "rate": rate, "prev": round(was, 3), "total": round(total, 3)})
+        return {"no": no, "day": str(day), "items": out}
+
+
+    def money_totals(rows):
+        t = {"contract": 0, "prev": 0, "current": 0, "total": 0, "exceed": 0}
+        for r in rows:
+            t["contract"] += r["contract"] * r["rate"]
+            t["prev"] += r["prev"] * r["rate"]
+            t["total"] += r["total"] * r["rate"]
+            t["exceed"] += max(r["total"] - r["contract"], 0) * r["rate"]
+        t["current"] = t["total"] - t["prev"]
+        t = {k: round(v, 2) for k, v in t.items()}
+        t["vat"] = round(t["current"] * VAT, 2)
+        t["payable"] = round(t["current"] + t["vat"], 2)
+        return t
+
+
+    def pay_view(uid, b):
+        pid, role = need(uid, b.get("project_id"), PAY_VIEW)
+        closed = certs(pid)
+        d = pay_data(pid, day=A["_day"](b.get("day")))
+        return {"no": d["no"], "totals": money_totals(d["items"]),
+                "closed": [{"no": c["no"], "day": str(c["day"])} for c in closed],
+                "items": [r for r in d["items"] if r["total"] or r["prev"]]}
+
+
+    def pay_close(uid, b):
+        pid, role = need(uid, b.get("project_id"), PAY_CLOSE)
+        A["gate"](uid, "work", role)
+        day = A["_day"](b.get("day"))
+        closed = certs(pid)
+        no = A["_int"](b.get("no"), "የፔመንት ቁጥር")
+        if closed and (no <= closed[-1]["no"] or day.isoformat() < str(closed[-1]["day"])):
+            err("ቁጥሩና ቀኑ ካለፈው ፔመንት በኋላ መሆን አለባቸው")
+        if not 0 < no < 100000:
+            err("የፔመንት ቁጥር ልክ አይደለም")
+        d = pay_data(pid, day=day)
+        if not any(r["total"] != r["prev"] for r in d["items"]):
+            err("አዲስ የተሠራ ነገር የለም")
+        lines = {str(r["id"]): {"total": r["total"], "rate": r["rate"]} for r in d["items"]}
+        run("INSERT INTO fm_cert (project_id, no, day, lines, by_user) VALUES (%s,%s,%s,%s,%s)",
+            (pid, no, day, json.dumps(lines), uid))
+        return {"ok": True}
+
+
+    def pay_reopen(uid, b):
+        """የመጨረሻውን ፔመንት ብቻ መክፈት"""
+        pid, _ = need(uid, b.get("project_id"), PAY_CLOSE)
+        closed = certs(pid)
+        if not closed:
+            err("የተዘጋ ፔመንት የለም")
+        run("DELETE FROM fm_cert WHERE project_id=%s AND no=%s", (pid, closed[-1]["no"]))
+        return {"ok": True}
+
+
+    # ============================== ፔቲ ካሽ ==============================
+    def cash_period(b):
+        y, m = A["_int"](b.get("year"), "ዓ.ም"), A["_int"](b.get("month"), "ወር")
+        if not (2000 <= y <= 2100 and 1 <= m <= 13):
+            err("ወሩ ወይም ዓ.ም ልክ አይደለም")
+        return y, m
+
+
+    def cash_add(uid, b):
+        pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
+        y, m = cash_period(b)
+        kind, sec = b.get("kind"), b.get("section")
+        if kind not in ("req", "set") or sec not in SECTIONS:
+            err("ዓይነት ወይም ክፍል ይምረጡ")
+        name = text(b.get("name"), "ዝርዝር")
+        unit, heads, qty, price = None, None, None, None
+        if kind == "set":
+            amount = num(b.get("amount"), "ብር")
+        else:
+            unit = text(b.get("unit"), "መለኪያ", False)
+            heads = num(b.get("heads"), "ብዛት (ሰው)", blank=True)
+            qty, price = num(b.get("qty"), "መጠን"), num(b.get("price"), "ነጠላ ዋጋ")
+            amount = qty * price
+        if not 0 < amount < 1e13:
+            err("ገንዘቡ ከዜሮ መብለጥ አለበት")
+        run("""INSERT INTO fm_cash (project_id, year, month, kind, section, name, unit, heads, qty,
+                   price, amount, by_user) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (pid, y, m, kind, sec, name, unit, heads, qty, price, round(amount, 2), uid))
+        return {"ok": True}
+
+
+    def cash_list(uid, b):
+        pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
+        y, m = cash_period(b)
+        return query("""SELECT id, kind, section, name, unit, qty, price, amount FROM fm_cash
+                        WHERE project_id=%s AND year=%s AND month=%s ORDER BY id DESC""", (pid, y, m))
+
+
+    def cash_delete(uid, b):
+        pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
+        run("DELETE FROM fm_cash WHERE project_id=%s AND id=%s", (pid, A["_int"](b.get("id"))))
+        return {"ok": True}
+
+
+    # ============================== ኤክሴል ==============================
+    BOLD, HEAD = Font(bold=True), PatternFill("solid", fgColor="D9E1F2")
+    EDGE = Border(*(Side(style="thin"),) * 4)
+    NF = "#,##0.00"
+
+
+    def safe(v):
+        s = str(v or "")
+        return "'" + s if s.startswith(("=", "+", "-", "@")) else s
+
+
+    def row_out(ws, r, values, bold=False, fill=None, fmt=NF, box=True):
+        for k, v in enumerate(values, 1):
+            x = ws.cell(r, k, v)
+            x.alignment = Alignment(wrap_text=True, vertical="top")
+            if box:
+                x.border = EDGE
+            if bold:
+                x.font = BOLD
+            if fill:
+                x.fill = fill
+            if isinstance(v, float) or (isinstance(v, str) and v.startswith("=")):
+                x.number_format = fmt
+
+
+    def new_sheet(wb, title, widths, heading):
+        base = re.sub(r"[\[\]:*?/\\']", " ", title)[:28] or "Sheet"
+        name, n = base, 2
+        while name.lower() in [s.lower() for s in wb.sheetnames]:
+            name, n = f"{base} {n}", n + 1
+        ws = wb.create_sheet(name)
+        for i, w in enumerate(widths):
+            ws.column_dimensions[chr(65 + i)].width = w
+        for r, line in enumerate(heading, 1):
+            ws.cell(r, 1, safe(line)).font = BOLD
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        return ws
+
+
+    def context(pid):
+        name = query("SELECT name FROM hr_projects WHERE id=%s", (pid,))[0]["name"]
+        r = query("SELECT * FROM fm_info WHERE project_id=%s", (pid,))
+        return name, {k: (r[0][k] if r else "") or "" for k in INFO_KEYS}
+
+
+    def headings(name, info, title):
+        return [CONTRACTOR, f"{name} — {title}", f"Project Name: {name}", f"Client: {info['client']}",
+                f"Consultant: {info['consultant']}", f"Contractor: Water Works Corporation"]
+
+
+    def signatures(ws, r, info):
+        for k, (who, key) in enumerate((("Contractor Representative", "contractor_rep"),
+                                        ("Consultant Representative", "consultant_rep"))):
+            col = 2 if k == 0 else 6
+            ws.cell(r, col, who).font = BOLD
+            ws.cell(r + 1, col, safe("Name: " + info[key]))
+            ws.cell(r + 2, col, "Signature: ______________")
+            ws.cell(r + 3, col, "Date: ______________")
+
+
+    def by_bill(rows):
+        out = {}
+        for r in rows:
+            out.setdefault(r["bill"], []).append(r)
+        return out
+
+
+    def takeoff_xlsx(pid, day):
+        name, info = context(pid)
+        recs = query("""SELECT i.boq_no, i.boq_name, i.item_no, i.description, i.unit,
+                            t.location, t.t, t.l, t.w, t.h, e.qty, e.day
+                        FROM fm_takeoff t JOIN boq_entries e ON e.id=t.entry_id
+                        JOIN boq_items i ON i.id=e.item_id
+                        WHERE i.project_id=%s AND e.day<=%s ORDER BY i.id, e.day, t.id""", (pid, day))
+        if not recs:
+            err("እስካሁን ቴክ ኦፍ አልገባም")
+        wb = Workbook()
+        wb.remove(wb.active)
+        bills = {}
+        for x in recs:
+            bills.setdefault(x["boq_no"], {}).setdefault(x["item_no"], []).append(x)
+        for bill, its in bills.items():
+            ws = new_sheet(wb, f"BOQ {bill}", (9, 46, 8, 9, 10, 9, 9, 13, 26),
+                           headings(name, info, "TAKE OFF SHEET"))
+            ws.cell(7, 2, safe(f"Bill No. {bill}: {next(iter(its.values()))[0]['boq_name'] or ''}")).font = BOLD
+            row_out(ws, 8, ["Item No.", "Work Description", "Unit", "T", "L/D/A", "W", "H", "Qty", "Remark"],
+                    True, HEAD)
+            r = 9
+            for item_no, lines in its.items():
+                row_out(ws, r, [safe(item_no), safe(lines[0]["description"]), safe(lines[0]["unit"])] + [None] * 6, True)
+                r, first = r + 1, r + 1
+                for x in lines:
+                    dims = [None if x[k] is None else float(x[k]) for k in ("t", "l", "w", "h")]
+                    q = f'=ROUND(PRODUCT(D{r}:G{r}),3)'
+                    row_out(ws, r, [None, safe(x["location"]), safe(x["unit"])] + dims + [q, str(x["day"])])
+                    r += 1
+                row_out(ws, r, [None, "Total", None, None, None, None, None, f"=SUM(H{first}:H{r-1})", None], True)
+                r += 1
+            signatures(ws, r + 1, info)
+        return wb
+
+
+    def pay_xlsx(pid, day=None, no=None):
+        name, info = context(pid)
+        d = pay_data(pid, day=day, no=no)
+        if not d["items"]:
+            err("BOQ አልገባም")
+        title = f"PAYMENT No-{d['no']} (እስከ {d['day']})"
+        wb = Workbook()
+        summary = wb.active
+        summary.title = "Summary"
+        widths = (8, 44, 8, 12, 11, 15, 11, 15, 11, 15, 11, 15)
+        main, over = [], []
+        for bill, rows in by_bill(d["items"]).items():
+            bname = rows[0]["bill_name"]
+            for exceed in (False, True):
+                part = [r for r in rows if not exceed or max(r["total"], r["prev"]) > r["contract"]]
+                if not part:
+                    continue
+                ws = new_sheet(wb, f"{'Exceeding ' if exceed else 'Bill '}{bill}", widths,
+                               headings(name, info, title))
+                ws.cell(7, 2, safe(f"Bill No. {bill}: {bname}{' — Exceeding works' if exceed else ''}")).font = BOLD
+                row_out(ws, 8, ["Item No", "Work Description", "Unit", "Unit Price (birr)", "Agreement Qty",
+                                "Agreement Amount", "Previous Qty", "Previous Amount", "Current Qty",
+                                "Current Amount", "Total Qty", "Total Amount"], True, HEAD)
+                for i, x in enumerate(part):
+                    r = 9 + i
+                    cut = (lambda q: max(q - x["contract"], 0)) if exceed else (lambda q: min(q, x["contract"]))
+                    agreed = 0.0 if exceed else x["contract"]
+                    row_out(ws, r, [safe(x["item"]), safe(x["desc"]), safe(x["unit"]), x["rate"], agreed,
+                                    f"=D{r}*E{r}", float(round(cut(x["prev"]), 3)), f"=D{r}*G{r}",
+                                    f"=K{r}-G{r}", f"=D{r}*I{r}", float(round(cut(x["total"]), 3)),
+                                    f"=D{r}*K{r}"])
+                last = 8 + len(part)
+                row_out(ws, last + 1, [None, "Total", None, None, None] +
+                        [f"=SUM(F9:F{last})", None, f"=SUM(H9:H{last})", None, f"=SUM(J9:J{last})",
+                         None, f"=SUM(L9:L{last})"], True)
+                signatures(ws, last + 3, info)
+                (over if exceed else main).append((bill, bname, ws.title, last + 1))
+        for i, w in enumerate((10, 60, 18, 18, 18, 18)):
+            summary.column_dimensions[chr(65 + i)].width = w
+        for r, line in enumerate(headings(name, info, "Summary of " + title), 1):
+            summary.cell(r, 1, safe(line)).font = BOLD
+        row_out(summary, 8, ["Bill No", "Description", "Agreement Amount (ETB)", "Previously Executed",
+                             "Currently Executed", "Total Executed"], True, HEAD)
+        r, subs = 9, []
+        for label, group in (("Civil, Supply and Installation Works", main), ("Exceeding works", over)):
+            if not group:
+                continue
+            row_out(summary, r, [None, label] + [None] * 4, True)
+            r, first = r + 1, r + 1
+            for bill, bname, sheet, tr in group:
+                row_out(summary, r, [safe(bill), safe(bname)] + [f"='{sheet}'!{c}{tr}" for c in "FHJL"])
+                r += 1
+            row_out(summary, r, [None, "Sub-Total"] + [f"=SUM({c}{first}:{c}{r-1})" for c in "CDEF"], True)
+            subs.append(r)
+            r += 1
+        total = r
+        row_out(summary, r, [None, "Total"] + ["=" + "+".join(f"{c}{s}" for s in subs) for c in "CDEF"], True)
+        row_out(summary, r + 1, [None, "VAT at 15%"] + [f"={c}{total}*{VAT}" for c in "CDEF"])
+        row_out(summary, r + 2, [None, "Grand Total"] + [f"={c}{total}+{c}{total+1}" for c in "CDEF"], True)
+        signatures(summary, r + 4, info)
+        summary.page_setup.fitToWidth, summary.page_setup.fitToHeight = 1, 0
+        summary.sheet_properties.pageSetUpPr.fitToPage = True
+        return wb, d["no"]
+
+
+    def cash_xlsx(pid, y, m):
+        name, info = context(pid)
+        recs = query("SELECT * FROM fm_cash WHERE project_id=%s ORDER BY id", (pid,))
+        recs = [x for x in recs if (x["year"], x["month"]) <= (y, m)]
+        if not recs:
+            err("ለዚህ ወር ምንም አልገባም")
+        wb = Workbook()
+        wb.remove(wb.active)
+        totals = []
+        for sheet, secs, labour in (("Pity Cash", OPS, False), ("የሠራተኛ ክፍያ መጠየቂያ", LAB, True)):
+            ws = new_sheet(wb, sheet, (7, 46, 16, 16, 16, 12, 14, 14, 17, 12), [
+                "ውሃ ሥራዎች ኮርፖሬሽን",
+                "የሠራተኛ ክፍያ መጠየቂያ ቅጽ" if labour else "የፕሮጀክቶች ወርሃዊ የሥራ ማስኬጃ መጠየቂያ ቅጽ",
+                f"ክፍያ የተጠየቀለት ወር፦ {MONTHS[m-1]} {y} ዓ.ም      {name}",
+                f"የፕሮጀክት ኃላፊ ስም፦ {info['manager']}"])
+            row_out(ws, 6, ["ተ.ቁ", "ዝርዝር", "እስከ ባለፈው ወር የተወራረደ", "በዚህ ወር እንዲወራረድ የቀረበ", "እስካሁን ድምር",
+                            "ብዛት (ሰው)" if labour else "መለኪያ", "የሰው ቀን / መጠን" if labour else "መጠን",
+                            "ነጠላ ዋጋ ብር", "ጠቅላላ ዋጋ ብር", "ምርመራ"], True, HEAD)
+            r, subs, n = 7, [], 0
+            for code, label in secs:
+                mine = [x for x in recs if x["section"] == code]
+                if not mine:
+                    continue
+                n += 1
+                row_out(ws, r, [n, label] + [None] * 8, True)
+                r, first = r + 1, r + 1
+                lines = {}
+                for x in mine:
+                    now = (x["year"], x["month"]) == (y, m)
+                    if x["kind"] == "req" and not now:
+                        continue
+                    price = float(x["price"] or 0)
+                    key = (x["name"], x["kind"] == "req" and (price, x["unit"]))
+                    v = lines.setdefault(x["name"], {"old": 0.0, "new": 0.0, "req": []})
+                    if x["kind"] == "req":
+                        v["req"].append(x)
+                    else:
+                        v["new" if now else "old"] += float(x["amount"])
+                for i, (item, v) in enumerate(lines.items(), 1):
+                    for j, q in enumerate(v["req"] or [None]):
+                        req = [None] * 4
+                        if q:
+                            heads = None if q["heads"] is None else float(q["heads"])
+                            req = [heads if labour else safe(q["unit"]), float(q["qty"]), float(q["price"]),
+                                   f"=ROUND(G{r}*H{r},2)"]
+                        row_out(ws, r, [f"{n}.{i}" if j == 0 else None, safe(item),
+                                        v["old"] if j == 0 else None, v["new"] if j == 0 else None,
+                                        f"=C{r}+D{r}"] + req + [None])
+                        r += 1
+                if r == first:
+                    row_out(ws, r, [None] * 10)
+                    r += 1
+                row_out(ws, r, [None, f"ድምር ({n})"] + [f"=SUM({c}{first}:{c}{r-1})" for c in "CDE"] +
+                        [None] * 3 + [f"=SUM(I{first}:I{r-1})", None], True)
+                subs.append(r)
+                r += 1
+            sums = {c: "+".join(f"{c}{s}" for s in subs) or "0" for c in "CDEI"}
+            row_out(ws, r, [None, "ጠቅላላ ድምር"] + ["=" + sums[c] for c in "CDE"] + [None] * 3 +
+                    ["=" + sums["I"], None], True, HEAD)
+            totals.append((ws, r))
+            r += 2
+            for heads in (("ያዘጋጀው ቢሮ መሐንዲስ", "የጠየቀው ፕሮጀክት ኃላፊ", "የግንባታ ክትትልና ድጋፍ መሐንዲስ", "የክትትልና ድጋፍ ቡድን አስተባባሪ"),
+                          ("የኮንስትራክሽን ኦፕሬሽን ዋና ክፍል ኃላፊ", "የመረመረው ቢሮ መሐንዲስ", "የሀብት አጠቃቀም ቡድን አስተባባሪ", "ያፀደቀው")):
+                names = (info["engineer"], info["manager"], "", "") if heads[0].startswith("ያዘ") else ("",) * 4
+                for col, head, who in zip((2, 3, 5, 8), heads, names):
+                    ws.cell(r, col, head).font = BOLD
+                    ws.cell(r + 1, col, safe("ስም፦ " + (who or "………………")))
+                    ws.cell(r + 2, col, "ፊርማ ………………")
+                    ws.cell(r + 3, col, "ቀን ………………")
+                r += 5
+        (ws1, r1), (ws2, r2) = totals            # የሁለቱ ቅጾች አጠቃላይ ድምር
+        row_out(ws1, r1 + 1, [None, "አጠቃላይ ድምር (ከሠራተኛ ክፍያ ጋር)"] +
+                [f"={c}{r1}+'{ws2.title}'!{c}{r2}" for c in "CDE"] + [None] * 3 +
+                [f"=I{r1}+'{ws2.title}'!I{r2}", None], True, HEAD)
+        return wb
+
+
+    def export(uid, b):
+        """(የፋይል ስም፣ ይዘት)"""
+        what = b.get("what")
+        if what == "takeoff":
+            pid, _ = need(uid, b.get("project_id"), TAKE_ROLES)
+            wb, fname = takeoff_xlsx(pid, A["_day"](b.get("day"))), "Take off.xlsx"
+        elif what == "pay":
+            pid, _ = need(uid, b.get("project_id"), PAY_VIEW)
+            no = A["_int"](b["no"], "ቁጥር") if b.get("no") else None
+            wb, n = pay_xlsx(pid, day=None if no else A["_day"](b.get("day")), no=no)
+            fname = f"Payment {n}{'' if no else ' draft'}.xlsx"
+        elif what == "cash":
+            pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
+            y, m = cash_period(b)
+            wb, fname = cash_xlsx(pid, y, m), f"Petty cash {m}-{y}.xlsx"
+        else:
+            err("ያልታወቀ ሪፖርት")
+        buf = io.BytesIO()
+        wb.save(buf)
+        return fname, buf.getvalue()
+
+
+    ACTIONS = {f.__name__: f for f in (
+        projects, items, tk_add, tk_list, tk_delete, opening_set, info_get, info_set,
+        pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete)}
+
+
+    # ============================== ከ bot.py ጋር ማገናኘት ==============================
+    def register(app_globals, web_app):
+        from aiohttp import web
+        A.update(app_globals)
+        run(SCHEMA)
+        async def page(request):
+            return web.Response(text=FORMS_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+        async def call(request):
+            uid = A["auth"](request)
+            action = request.match_info["action"]
+            try:
+                body = await request.json()
+                if action == "export":
+                    fname, content = await asyncio.to_thread(export, uid, body)
+                    await request.app["bot"].send_document(uid, document=io.BytesIO(content), filename=fname)
+                    return web.json_response({"ok": True})
+                if action not in ACTIONS:
+                    err("ያልታወቀ ድርጊት")
+                return web.json_response(A["jsonable"](ACTIONS[action](uid, body)))
+            except A["BizError"] as e:
+                return web.json_response({"ok": False, "error": str(e)}, status=400)
+            except Exception as e:
+                A["log"].exception("forms: %s", action)
+                return web.json_response({"ok": False, "error": f"{type(e).__name__}"}, status=500)
+
+        web_app.add_routes([web.get("/forms", page), web.post("/api/fm/{action}", call)])
+
+    return SimpleNamespace(register=register, export=export, run=run, ACTIONS=ACTIONS, SCHEMA=SCHEMA, A=A)
+
+
+forms = _build_forms()
 
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),

@@ -4235,6 +4235,10 @@ button{background:var(--blue);color:#fff;border:0;font-weight:600}button.sec{bac
 label,small{color:var(--mute);font-size:12px}.tabs button{background:var(--card);color:var(--ink)}.tabs button.on{background:var(--blue);color:#fff}
 .li{display:flex;justify-content:space-between;gap:8px;border-top:1px solid #9aa6b833;padding:8px 0}.li button{width:auto;padding:4px 10px}
 b.num{float:right}
+button.pick{text-align:left;background:var(--card);color:var(--ink);border:1px solid #9aa6b855;font-weight:400;padding:12px}
+label.chk{display:flex;gap:10px;align-items:center;padding:8px 0;color:var(--ink);font-size:15px}label.chk input{width:20px;height:20px;margin:0;flex:none}
+.ln{border-top:1px solid #9aa6b833;padding:8px 0}
+.bar{height:5px;background:#9aa6b844;border-radius:3px;margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--blue)}
 #viewer{display:none;position:sticky;top:0;z-index:5;background:var(--card);border-radius:12px;padding:6px;margin:8px 0;box-shadow:0 3px 10px #0003}
 #viewer .row button{padding:6px}#pages{overflow:auto;height:42vh;background:#fff;border-radius:8px}
 #viewer.big #pages{height:75vh}#pages img,#pages canvas{display:block;width:100%;height:auto;margin-bottom:6px}
@@ -4249,7 +4253,7 @@ const tg=window.Telegram&&Telegram.WebApp;tg&&tg.ready(),tg&&tg.expand();
 const $=id=>document.getElementById(id),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=n=>(+n).toLocaleString("en-US",{maximumFractionDigits:2});
 const say=m=>tg&&tg.showAlert&&tg.isVersionAtLeast("6.2")?tg.showAlert(m):alert(m);
-let M,P,tab="take",ITEMS=[];
+let M,P,tab="take",ITEMS=[],BILL=null,ITEM=null,PDAY=null,ONLY=false;
 async function api(a,b={}){
   const r=await fetch("/api/fm/"+a,{method:"POST",headers:{"Content-Type":"application/json","X-Init-Data":tg?tg.initData:""},body:JSON.stringify({project_id:P&&P.id,...b})});
   const j=await r.json().catch(()=>({error:r.status==401?"ከቴሌግራም ቦቱ ውስጥ ይክፈቱ":"ስህተት "+r.status}));
@@ -4287,12 +4291,12 @@ $("zin").onclick=()=>zoom(ZOOM*1.4);$("zout").onclick=()=>zoom(ZOOM/1.4);
 $("vbig").onclick=()=>$("viewer").classList.toggle("big");$("vclose").onclick=closeDrawing;
 const b64=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(",")[1]);r.onerror=no;r.readAsDataURL(f)});
 async function drawings(){
-  const item=val("item"),L=await api("dr_list",{item_id:item});if(item!=val("item")||!$("drlist"))return;
+  const item=ITEM,L=await api("dr_list",{item_id:item});if(item!=ITEM||!$("drlist"))return;
   $("drlist").innerHTML=L.map(x=>`<div class="li"><div>${x.mime=="application/pdf"?"📄":"🖼"} ${esc(x.name)}<br><small>${x.item_no?"አይተም "+esc(x.item_no):"ለመላው ፕሮጀክት"}${x.mine?" · ለዚህ ሥራ":""}</small></div><div class="row" style="flex:0"><button data-open="${x.id}">👁</button><button class="sec" data-rm="${x.id}">✕</button></div></div>`).join("")||"<div><small>ድሮይንግ የለም</small></div>";
   $("drlist").querySelectorAll("[data-open]").forEach(e=>e.onclick=()=>busy(e,()=>openDrawing(+e.dataset.open)));
   $("drlist").querySelectorAll("[data-rm]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ድሮይንጉ ይሰረዝ?"))return;await api("dr_delete",{id:e.dataset.rm});if(DID==e.dataset.rm)closeDrawing();await drawings()}))}
 async function upload(files){
-  const item=$("drproj").checked?null:val("item");let last=null;
+  const item=$("drproj").checked?null:ITEM;let last=null;
   try{for(const f of files){
     if(f.size>8*1024*1024){say(f.name+"፦ ከ 8 MB ይበልጣል");continue}
     $("drmsg").textContent="⏳ በመጫን ላይ፦ "+f.name;
@@ -4301,86 +4305,155 @@ async function upload(files){
   await drawings();if(last)await openDrawing(last)}
 document.addEventListener("paste",e=>{const f=[...(e.clipboardData?.files||[])];if(f.length&&$("drfile")){e.preventDefault();upload(f).catch(()=>{})}});
 
+// ---------- BOQ → አይተሞች (ቴክ ኦፍ እና ፔመንት የሚጠቀሙት) ----------
+const groups=(L,key)=>{const m=new Map();L.forEach(i=>{const k=i[key];m.has(k)||m.set(k,[]);m.get(k).push(i)});return[...m]};
+const bar=(a,b)=>`<div class="bar"><i style="width:${b>0?Math.max(0,Math.min(100,a/b*100)):0}%"></i></div>`;
+const back=label=>`<button class="sec" id="back">⬅️ ${label}</button>`;
+const search='<input id="q_" type="search" placeholder="🔎 አይተም ቁጥር ወይም የሥራ ስም ፈልግ">';
+function bindSearch(){const e=$("q_");if(e)e.oninput=()=>{const q=e.value.trim().toLowerCase();$("view").querySelectorAll("[data-s]").forEach(x=>x.hidden=!x.dataset.s.includes(q))}}
+function bindPick(attr,fn){$("view").querySelectorAll("["+attr+"]").forEach(e=>e.onclick=()=>fn(e.getAttribute(attr),e))}
+const top_=()=>window.scrollTo(0,0);
+
+// ---------- ቴክ ኦፍ ----------
+const doneOf=i=>+i.opening+ +i.done;
+const leftText=i=>{const left=i.qty-doneOf(i);return left<0?"⚠️ ከውል ያለፈ "+fmt(-left):"ቀሪ "+fmt(left)};
+
 async function take(){
-  ITEMS=await api("items");
+  ITEMS=await api("items");closeDrawing();
   if(!ITEMS.length){$("view").innerHTML='<div class="card">ይህ ፕሮጀክት BOQ የለውም። መጀመሪያ BOQ ኤክሴሉን ያስገቡ።</div>';return}
-  const bills=[...new Set(ITEMS.map(i=>i.boq_no))];
-  $("view").innerHTML=`<div class="card"><label>ቢል (BOQ No)</label><select id="bill">${bills.map(b=>`<option>${esc(b)}</option>`).join("")}</select>
-  <label>ሥራ</label><select id="item"></select><small id="left"></small>
+  if(ITEM!=null&&ITEMS.some(i=>i.id==ITEM))return takeItem();
+  ITEM=null;
+  if(BILL!=null&&ITEMS.some(i=>i.boq_no==BILL))return takeList();
+  BILL=null;
+  const bills=groups(ITEMS,"boq_no");
+  $("view").innerHTML=`<div class="card"><b>BOQ ይምረጡ</b>${bills.map(([no,L],n)=>{const d=L.filter(i=>doneOf(i)>0).length;
+    return `<button class="pick" data-b="${n}"><b>BOQ ${esc(no)}</b> ${esc(L[0].boq_name)}<br><small>${L.length} አይተም · ${d} የተጀመረ</small>${bar(d,L.length)}</button>`}).join("")}</div>
+  <button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>`;
+  bindPick("data-b",n=>{BILL=bills[n][0];top_();take().catch(()=>{})});
+  on("x",()=>xlsx({what:"takeoff"}))}
+
+function takeList(){
+  const L=ITEMS.filter(i=>i.boq_no==BILL);
+  $("view").innerHTML=`${back("ወደ BOQ ዝርዝር")}<div class="card"><b>BOQ ${esc(BILL)}</b> ${esc(L[0].boq_name)}${search}
+  ${L.map(i=>`<button class="pick" data-i="${i.id}" data-s="${esc((i.item_no+" "+i.description).toLowerCase())}"><b>${esc(i.item_no)}</b> ${esc(i.description)}<br><small>ውል ${fmt(i.qty)} · የተሠራ ${fmt(doneOf(i))} · ${leftText(i)} ${esc(i.unit)}</small>${bar(doneOf(i),+i.qty)}</button>`).join("")}</div>`;
+  bindSearch();bindPick("data-i",id=>{ITEM=+id;top_();take().catch(()=>{})});
+  on("back",async()=>{BILL=null;await take()})}
+
+function takeItem(){
+  const cur=()=>ITEMS.find(i=>i.id==ITEM),it=cur();BILL=it.boq_no;
+  $("view").innerHTML=`${back("ወደ አይተሞች")}<div class="card"><small>BOQ ${esc(it.boq_no)} ${esc(it.boq_name)}</small><div><b>${esc(it.item_no)}</b> ${esc(it.description)}</div><small id="left"></small>
   ${field("loc","ቦታ / መግለጫ")}<div class="row">${field("t","T (ብዛት)","number")}${field("l","ርዝመት","number")}${field("w","ስፋት","number")}${field("h","ቁመት","number")}</div>
   ${field("day","ቀን","date",M.today)}<div>ብዛት፦ <b class="num" id="q">0</b></div><button id="save">መዝግብ</button></div>
   <div class="card" id="list"></div>
   <div class="card"><b>📎 ድሮይንጎች</b><label style="display:block"><input type="checkbox" id="drproj" style="width:auto"> ለመላው ፕሮጀክት (ለአንድ ሥራ ብቻ ካልሆነ)</label>
   <input type="file" id="drfile" accept="image/png,image/jpeg,image/webp,application/pdf" multiple><small id="drmsg">ስክሪንሾት፣ ፎቶ ወይም PDF (እስከ 8 MB)</small><div id="drlist"></div></div>
-  ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}
-  <button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>`;
-  const cur=()=>ITEMS.find(i=>i.id==val("item"));
+  ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}`;
   const calc=()=>{const d=["t","l","w","h"].map(val).filter(x=>x!=="");$("q").textContent=d.length?fmt(d.reduce((a,b)=>a*b,1).toFixed(3))+" "+cur().unit:"0"};
   ["t","l","w","h"].forEach(k=>$(k).oninput=calc);
   async function pick(){
-    const i=cur(),done=+i.opening+ +i.done,left=i.qty-done;
-    $("left").innerHTML=`ውል ${fmt(i.qty)} · የተሠራ ${fmt(done)} · ${left<0?"⚠️ ከውል ያለፈ "+fmt(-left):"ቀሪ "+fmt(left)} ${esc(i.unit)}`;
+    const i=cur();
+    $("left").innerHTML=`ውል ${fmt(i.qty)} · የተሠራ ${fmt(doneOf(i))} · ${leftText(i)} ${esc(i.unit)}`;
     if($("open"))$("open").value=+i.opening||"";calc();
-    const L=await api("tk_list",{item_id:i.id});
-    $("list").innerHTML="<b>የገቡ ልኬቶች</b>"+(L.length?L.map(x=>`<div class="li"><div>${esc(x.location)||"—"}<br><small>${esc(x.day)} · ${["t","l","w","h"].map(k=>x[k]).filter(v=>v!=null).join(" × ")} = ${fmt(x.qty)}</small>${x.drawing_id?` <a href="#" data-dr="${x.drawing_id}">📎</a>`:""}</div><button class="sec" data-del="${x.id}">✕</button></div>`).join(""):"<div><small>የለም</small></div>");
+    const L=await api("tk_list",{item_id:i.id});if(ITEM!=i.id||!$("list"))return;
+    $("list").innerHTML="<b>የገቡ ልኬቶች</b>"+measures(L,true);
     $("list").querySelectorAll("[data-dr]").forEach(e=>e.onclick=ev=>{ev.preventDefault();openDrawing(+e.dataset.dr).catch(()=>{})});
     drawings().catch(()=>{});
     $("list").querySelectorAll("[data-del]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ይሰረዝ?"))return;await api("tk_delete",{item_id:i.id,id:e.dataset.del});await reload()}))}
   async function reload(){ITEMS=await api("items");await pick()}
-  function fill(){$("item").innerHTML=ITEMS.filter(i=>i.boq_no==val("bill")).map(i=>`<option value="${i.id}">${esc(i.item_no)} — ${esc(i.description.slice(0,70))}</option>`).join("");pick()}
-  $("bill").onchange=fill;$("item").onchange=pick;fill();
-  on("save",async()=>{await api("tk_add",{item_id:val("item"),location:val("loc"),t:val("t"),l:val("l"),w:val("w"),h:val("h"),day:val("day"),drawing_id:DID});["loc","t","l","w","h"].forEach(k=>$(k).value="");await reload()});
-  on("openb",async()=>{await api("opening_set",{item_id:val("item"),qty:val("open")});await reload();say("✅ ተቀምጧል")});
-  $("drfile").onchange=e=>upload([...e.target.files]).catch(()=>{});
-  on("x",()=>xlsx({what:"takeoff"}))}
+  pick().catch(()=>{});
+  on("back",async()=>{ITEM=null;await take()});
+  on("save",async()=>{await api("tk_add",{item_id:ITEM,location:val("loc"),t:val("t"),l:val("l"),w:val("w"),h:val("h"),day:val("day"),drawing_id:DID});["loc","t","l","w","h"].forEach(k=>$(k).value="");await reload()});
+  on("openb",async()=>{await api("opening_set",{item_id:ITEM,qty:val("open")});await reload();say("✅ ተቀምጧል")});
+  $("drfile").onchange=e=>upload([...e.target.files]).catch(()=>{})}
+
+const measures=(L,edit)=>L.length?L.map(x=>`<div class="li"><div>${esc(x.location)||"—"}<br><small>${esc(x.day)} · ${["t","l","w","h"].map(k=>x[k]).filter(v=>v!=null).join(" × ")} = ${fmt(x.qty)}</small>${edit&&x.drawing_id?` <a href="#" data-dr="${x.drawing_id}">📎</a>`:""}</div>${edit?`<button class="sec" data-del="${x.id}">✕</button>`:""}</div>`).join(""):"<div><small>የለም</small></div>";
+
+// ---------- ፔመንት ----------
+const money=L=>L.reduce((a,x)=>(a.contract+=x.contract*x.rate,a.prev+=x.prev*x.rate,a.current+=(x.total-x.prev)*x.rate,a.total+=x.total*x.rate,a),{contract:0,prev:0,current:0,total:0});
+const line=(n,x)=>`<div>${n}<b class="num">${fmt(x)}</b></div>`;
 
 async function pay(day){
-  day=day||M.today;
-  const [v,info]=await Promise.all([api("pay_view",{day}),api("info_get")]),t=v.totals;
-  const line=(n,x)=>`<div>${n}<b class="num">${fmt(x)}</b></div>`;
-  $("view").innerHTML=`<div class="card">${field("day","እስከ ቀን","date",day)}
+  PDAY=day||PDAY||M.today;
+  const [v,info]=await Promise.all([api("pay_view",{day:PDAY}),api("info_get")]),t=v.totals;
+  if(BILL!=null&&v.items.some(i=>i.bill==BILL))return payList(v);
+  BILL=null;
+  const bills=groups(v.items,"bill");
+  $("view").innerHTML=`<div class="card">${field("day","እስከ ቀን","date",PDAY)}
   ${line("የውል ጠቅላላ",t.contract)}${line("ቀደም የተሠራ",t.prev)}${line("አሁን የተሠራ",t.current)}${line("ጠቅላላ የተሠራ",t.total)}${line("ከዚህ ውስጥ ከውል ያለፈ",t.exceed)}${line("ቫት 15% (በአሁኑ)",t.vat)}${line("<b>አሁን የሚከፈል</b>",t.payable)}
   <button class="sec" id="x">📥 ረቂቅ ኤክሴል</button>
   ${P.close?`${field("no","የፔመንት ቁጥር","number",v.no)}<button id="close">ፔመንት ዝጋ</button>`:""}</div>
+  <div class="card"><b>BOQ ይምረጡ</b>${bills.map(([no,L],n)=>{const s=money(L);
+    return `<button class="pick" data-b="${n}"><b>BOQ ${esc(no)}</b> ${esc(L[0].bill_name)}<br><small>ውል ${fmt(s.contract)} · አሁን ${fmt(s.current)} · ጠቅላላ ${fmt(s.total)} ብር</small>${bar(s.total,s.contract)}</button>`}).join("")||"<div><small>BOQ የለም</small></div>"}</div>
   <div class="card"><b>የተዘጉ ፔመንቶች</b>${v.closed.slice().reverse().map(c=>`<div class="li"><div>ፔመንት ${c.no}<br><small>${c.day}</small></div><button class="sec" data-no="${c.no}">📥</button></div>`).join("")||"<div><small>የለም</small></div>"}
   ${P.close&&v.closed.length?'<button class="sec" id="reopen">የመጨረሻውን ክፈት</button>':""}</div>
   ${P.close?`<details class="card"><summary>የሰነድ ስሞች</summary>${[["client","Client"],["consultant","Consultant"],["contractor_rep","Contractor Representative"],["consultant_rep","Consultant Representative"],["manager","ፕሮጀክት ኃላፊ"],["engineer","ቢሮ መሐንዲስ"]].map(([k,l])=>field("i_"+k,l,"text",info[k])).join("")}<button id="isave">አስቀምጥ</button></details>`:""}`;
-  $("day").onchange=()=>pay(val("day"));
+  $("day").onchange=()=>pay(val("day")).catch(()=>{});
+  bindPick("data-b",n=>{BILL=bills[n][0];top_();pay().catch(()=>{})});
   on("x",()=>xlsx({what:"pay",day:val("day")}));
   on("close",async()=>{if(!confirm("ፔመንት "+val("no")+" ይዘጋ?"))return;await api("pay_close",{day:val("day"),no:val("no")});await pay(val("day"))});
   on("reopen",async()=>{if(!confirm("የመጨረሻው ፔመንት ይከፈት?"))return;await api("pay_reopen");await pay(val("day"))});
   on("isave",async()=>{const b={};["client","consultant","contractor_rep","consultant_rep","manager","engineer"].forEach(k=>b[k]=val("i_"+k));await api("info_set",b);say("✅ ተቀምጧል")});
   $("view").querySelectorAll("[data-no]").forEach(e=>e.onclick=()=>busy(e,()=>xlsx({what:"pay",no:e.dataset.no})))}
 
-let CY,CM,CK="req",CS="allow";
+function payList(v){
+  const L=v.items.filter(i=>i.bill==BILL),s=money(L),shown=ONLY?L.filter(i=>i.total||i.prev):L;
+  $("view").innerHTML=`${back("ወደ BOQ ዝርዝር")}<div class="card"><b>BOQ ${esc(BILL)}</b> ${esc(L[0].bill_name)}<br><small>ፔመንት ${v.no} · እስከ ${esc(PDAY)} · ያለ ቫት (ብር)</small>
+  ${line("የውል ጠቅላላ",s.contract)}${line("ቀደም የተሠራ",s.prev)}${line("አሁን የተሠራ",s.current)}${line("ጠቅላላ የተሠራ",s.total)}</div>
+  <div class="card">${search}<label style="display:block"><input type="checkbox" id="only" style="width:auto" ${ONLY?"checked":""}> የተሠራባቸውን ብቻ አሳይ</label>
+  ${shown.map(x=>`<div data-s="${esc((x.item+" "+x.desc).toLowerCase())}"><button class="pick" data-i="${x.id}"><b>${esc(x.item)}</b> ${esc(x.desc)}<br><small>ውል ${fmt(x.contract)} ${esc(x.unit)} × ${fmt(x.rate)} ብር<br>ቀደም ${fmt(x.prev)} · አሁን ${fmt(x.total-x.prev)} · ጠቅላላ ${fmt(x.total)}${x.total>x.contract?" · ⚠️ ከውል ያለፈ":""}</small><br><b>አሁን፦ ${fmt((x.total-x.prev)*x.rate)} ብር</b>${bar(x.total,x.contract)}</button><div id="m${x.id}"></div></div>`).join("")||"<div><small>የተሠራ አይተም የለም</small></div>"}</div>`;
+  bindSearch();
+  $("only").onchange=()=>{ONLY=$("only").checked;payList(v)};
+  bindPick("data-i",async(id,e)=>{const box=$("m"+id);if(box.innerHTML){box.innerHTML="";return}
+    await busy(e,async()=>{box.innerHTML='<small>የገቡ ልኬቶች</small>'+measures(await api("tk_list",{item_id:id}),false)})});
+  on("back",async()=>{BILL=null;await pay()})}
+
+let CY,CM,CK="req",DRAFT={};
 async function cash(){
   const period={year:CY,month:CM},L=await api("cash_list",period);
-  const names=Object.fromEntries([...M.ops,...M.lab]),lab=M.lab.some(x=>x[0]==CS);
-  const opts=a=>a.map(([k,n])=>`<option value="${k}" ${k==CS?"selected":""}>${esc(n)}</option>`).join("");
+  const names=Object.fromEntries([...M.ops,...M.lab]);
+  const boxes=(title,a)=>`<small>${title}</small>${a.map(([k,n])=>`<label class="chk"><input type="checkbox" value="${k}" ${DRAFT[k]?"checked":""}><span>${esc(n)}</span></label>`).join("")}`;
   $("view").innerHTML=`<div class="card"><div class="row"><select id="m">${M.months.map((n,i)=>`<option value="${i+1}" ${i+1==CM?"selected":""}>${n}</option>`).join("")}</select><input id="y" type="number" value="${CY}"></div>
   <select id="k"><option value="req">አዲስ መጠየቂያ</option><option value="set" ${CK=="set"?"selected":""}>የሚወራረድ</option></select>
-  <select id="s"><optgroup label="ሥራ ማስኬጃ">${opts(M.ops)}</optgroup><optgroup label="የሠራተኛ ክፍያ">${opts(M.lab)}</optgroup></select>
-  ${field("name","ዝርዝር")}
-  ${CK=="set"?field("amount","ብር","number"):`<div class="row">${lab?field("heads","ብዛት (ሰው)","number"):field("unit","መለኪያ")}${field("qty",lab?"የሰው ቀን / መጠን":"መጠን","number")}${field("price","ነጠላ ዋጋ","number")}</div>`}
-  <button id="save">መዝግብ</button></div>
+  <b>ክፍሎችን ይምረጡ (ከአንድ በላይ ይቻላል)</b><div id="secs">${boxes("ሥራ ማስኬጃ",M.ops)}${boxes("የሠራተኛ ክፍያ",M.lab)}</div></div>
+  <div id="form"></div>
   <div class="card"><div>አዲስ መጠየቂያ<b class="num">${fmt(L.filter(x=>x.kind=="req").reduce((a,x)=>a+ +x.amount,0))}</b></div><div>የሚወራረድ<b class="num">${fmt(L.filter(x=>x.kind=="set").reduce((a,x)=>a+ +x.amount,0))}</b></div>
   ${L.map(x=>`<div class="li"><div>${esc(x.name)} — <b>${fmt(x.amount)}</b><br><small>${x.kind=="set"?"የሚወራረድ":"መጠየቂያ"} · ${esc(names[x.section])}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join("")}</div>
   <button class="sec" id="x">📥 ፔቲ ካሽ ኤክሴል</button>`;
   $("m").onchange=()=>{CM=+val("m");cash()};$("y").onchange=()=>{CY=+val("y");cash()};
-  $("k").onchange=()=>{CK=val("k");cash()};$("s").onchange=()=>{CS=val("s");cash()};
-  on("save",async()=>{const b={...period,kind:CK,section:CS};["name","amount","heads","unit","qty","price"].forEach(k=>b[k]=val(k));await api("cash_add",b);await cash()});
+  $("k").onchange=()=>{CK=val("k");cash()};
+  $("secs").querySelectorAll("input").forEach(e=>e.onchange=()=>{
+    if(e.checked)DRAFT[e.value]=[{}];
+    else{if(DRAFT[e.value].some(x=>Object.values(x).some(v=>v))&&!confirm("የጻፉት ይጥፋ?")){e.checked=true;return}delete DRAFT[e.value]}
+    cashForm(period,names)});
+  cashForm(period,names);
   on("x",()=>xlsx({what:"cash",...period}));
   $("view").querySelectorAll("[data-del]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ይሰረዝ?"))return;await api("cash_delete",{id:e.dataset.del});await cash()}))}
+
+// የተመረጡት ክፍሎች ማስገቢያ፤ የተጻፈው DRAFT ውስጥ ስለሚቀመጥ ሲታደስ አይጠፋም
+function cashForm(period,names){
+  const keys=[...M.ops,...M.lab].map(x=>x[0]).filter(k=>DRAFT[k]),all=()=>keys.flatMap(k=>DRAFT[k].map(x=>({...x,section:k})));
+  const sum=()=>all().reduce((a,x)=>a+(CK=="set"?+x.amount||0:(+x.qty||0)*(+x.price||0)),0);
+  const inp=(k,n,f,label,type="text")=>`<div><label>${label}</label><input data-k="${k}" data-n="${n}" data-f="${f}" type="${type}" ${type=="number"?'step="any" inputmode="decimal"':""} value="${esc(DRAFT[k][n][f])}"></div>`;
+  $("form").innerHTML=keys.map(k=>{const lab=M.lab.some(x=>x[0]==k);
+    return `<div class="card"><b>${esc(names[k])}</b>${DRAFT[k].map((x,n)=>`<div class="ln">${inp(k,n,"name",`ዝርዝር ${n+1}`)}
+    ${CK=="set"?inp(k,n,"amount","ብር","number"):`<div class="row">${lab?inp(k,n,"heads","ብዛት (ሰው)","number"):inp(k,n,"unit","መለኪያ")}${inp(k,n,"qty",lab?"የሰው ቀን / መጠን":"መጠን","number")}${inp(k,n,"price","ነጠላ ዋጋ","number")}</div>`}
+    ${DRAFT[k].length>1?`<button class="sec" data-rm="${k}" data-n="${n}">✕ መስመሩን አስወግድ</button>`:""}</div>`).join("")}
+    <button class="sec" data-more="${k}">➕ ሌላ ዝርዝር ጨምር</button></div>`}).join("")+
+    (keys.length?`<div class="card"><div>ድምር<b class="num" id="sum">${fmt(sum())}</b></div><button id="save">ሁሉንም መዝግብ (${all().length})</button></div>`:"");
+  $("form").querySelectorAll("input").forEach(e=>e.oninput=()=>{DRAFT[e.dataset.k][e.dataset.n][e.dataset.f]=e.value;$("sum").textContent=fmt(sum())});
+  $("form").querySelectorAll("[data-more]").forEach(e=>e.onclick=()=>{DRAFT[e.dataset.more].push({});cashForm(period,names)});
+  $("form").querySelectorAll("[data-rm]").forEach(e=>e.onclick=()=>{DRAFT[e.dataset.rm].splice(+e.dataset.n,1);cashForm(period,names)});
+  on("save",async()=>{await api("cash_add",{...period,kind:CK,lines:all()});DRAFT={};await cash();say("✅ ተመዝግቧል")})}
 
 function show(){
   const allowed={take:P.take,pay:P.pay,cash:P.cash};if(!allowed[tab])tab=Object.keys(allowed).find(k=>allowed[k]);
   document.querySelectorAll(".tabs button").forEach(b=>{b.hidden=!allowed[b.dataset.t];b.className=b.dataset.t==tab?"on":""});
-  closeDrawing();$("view").innerHTML="";({take,pay,cash})[tab]().catch(()=>{})}
+  closeDrawing();BILL=ITEM=null;$("view").innerHTML="";({take,pay,cash})[tab]().catch(()=>{})}
 document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{if(P){tab=b.dataset.t;show()}});
 (async()=>{M=await api("projects");CY=M.year;CM=M.month;
   if(!M.projects.length){$("view").innerHTML='<div class="card">ፈቃድ ያለዎት ፕሮጀክት የለም።</div>';return}
   $("proj").innerHTML=M.projects.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join("");
-  P=M.projects[0];$("proj").onchange=()=>{P=M.projects.find(p=>p.id==val("proj"));show()};show()})().catch(()=>{});
+  P=M.projects[0];$("proj").onchange=()=>{P=M.projects.find(p=>p.id==val("proj"));DRAFT={};show()};show()})().catch(()=>{});
 </script></body></html>
 """
 
@@ -4514,7 +4587,7 @@ def _build_forms():
 
     def items(uid, b):
         pid, _ = need(uid, b.get("project_id"), TAKE_ROLES + CASH_ROLES)
-        return query("""SELECT i.id, i.boq_no, i.item_no, i.description, i.unit, i.qty,
+        return query("""SELECT i.id, i.boq_no, COALESCE(i.boq_name,'') AS boq_name, i.item_no, i.description, i.unit, i.qty,
                             COALESCE(o.qty,0) AS opening,
                             COALESCE((SELECT SUM(e.qty) FROM boq_entries e
                                       WHERE e.item_id=i.id AND e.kind='done'),0) AS done
@@ -4714,7 +4787,7 @@ def _build_forms():
         d = pay_data(pid, day=A["_day"](b.get("day")))
         return {"no": d["no"], "totals": money_totals(d["items"]),
                 "closed": [{"no": c["no"], "day": str(c["day"])} for c in closed],
-                "items": [r for r in d["items"] if r["total"] or r["prev"]]}
+                "items": d["items"]}
 
 
     def pay_close(uid, b):
@@ -4755,26 +4828,40 @@ def _build_forms():
 
 
     def cash_add(uid, b):
+        """ብዙ መስመሮችን በአንድ ጊዜ (ሁሉም ወይም ምንም)"""
         pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
         y, m = cash_period(b)
-        kind, sec = b.get("kind"), b.get("section")
-        if kind not in ("req", "set") or sec not in SECTIONS:
-            err("ዓይነት ወይም ክፍል ይምረጡ")
-        name = text(b.get("name"), "ዝርዝር")
-        unit, heads, qty, price = None, None, None, None
-        if kind == "set":
-            amount = num(b.get("amount"), "ብር")
-        else:
-            unit = text(b.get("unit"), "መለኪያ", False)
-            heads = num(b.get("heads"), "ብዛት (ሰው)", blank=True)
-            qty, price = num(b.get("qty"), "መጠን"), num(b.get("price"), "ነጠላ ዋጋ")
-            amount = qty * price
-        if not 0 < amount < 1e13:
-            err("ገንዘቡ ከዜሮ መብለጥ አለበት")
-        run("""INSERT INTO fm_cash (project_id, year, month, kind, section, name, unit, heads, qty,
-                   price, amount, by_user) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (pid, y, m, kind, sec, name, unit, heads, qty, price, round(amount, 2), uid))
-        return {"ok": True}
+        kind, lines = b.get("kind"), b.get("lines")
+        if kind not in ("req", "set"):
+            err("ዓይነት ይምረጡ")
+        if not isinstance(lines, list) or not 0 < len(lines) <= 100:
+            err("ከ 1 እስከ 100 መስመር ያስገቡ")
+        rows, count = [], {}
+        for x in lines:                       # መጀመሪያ ሁሉም ይፈተሻሉ
+            sec = x.get("section") if isinstance(x, dict) else None
+            if sec not in SECTIONS:
+                err("ክፍል ይምረጡ")
+            count[sec] = count.get(sec, 0) + 1
+            at = f"«{SECTIONS[sec]}» መስመር {count[sec]}፦ "
+            name = text(x.get("name"), at + "ዝርዝር")
+            unit, heads, qty, price = None, None, None, None
+            if kind == "set":
+                amount = num(x.get("amount"), at + "ብር")
+            else:
+                unit = text(x.get("unit"), "መለኪያ", False)
+                heads = num(x.get("heads"), at + "ብዛት (ሰው)", blank=True)
+                qty, price = num(x.get("qty"), at + "መጠን"), num(x.get("price"), at + "ነጠላ ዋጋ")
+                amount = qty * price
+            if not 0 < amount < 1e13:
+                err(at + "ገንዘቡ ከዜሮ መብለጥ አለበት")
+            rows.append((pid, y, m, kind, sec, name, unit, heads, qty, price, round(amount, 2), uid))
+        with A["db"]() as c:
+            cur = c.cursor()
+            for r in rows:
+                cur.execute("""INSERT INTO fm_cash (project_id, year, month, kind, section, name, unit,
+                                   heads, qty, price, amount, by_user)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", r)
+        return {"ok": True, "added": len(rows)}
 
 
     def cash_list(uid, b):
@@ -4839,7 +4926,7 @@ def _build_forms():
 
     def headings(name, info, title):
         return [CONTRACTOR, f"{name} — {title}", f"Project Name: {name}", f"Client: {info['client']}",
-                "Consultant: {info['consultant']}", "Contractor: Water Works Corporation"]
+                f"Consultant: {info['consultant']}", "Contractor: Water Works Corporation"]
 
 
     def signatures(ws, r, info):

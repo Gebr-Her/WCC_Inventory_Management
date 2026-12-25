@@ -1111,14 +1111,16 @@ function bqFolders() {
   }
   top += `<button class="btn" style="width:100%;margin-bottom:10px" onclick="dcbaOpen()">📊 DCBA — ዕለታዊ ወጪ እና ገቢ ሪፖርት</button>`;
   top += `<div class="f"><input id="bq_q" placeholder="🔎 በሁሉም BOQ ፈልግ (ለምሳሌ: concrete)" value="${esc(bq.q)}"></div><div id="bq_res"></div>`;
-  bqShow(top);
+  bqShow(top + xaForm("", true));
+  xaBind(async () => bqFolders());
   $("bq_q").oninput = e => { bq.q = e.target.value; bqFilter(); };
   bqFilter();
 }
+const bqLeft = r => r.is_extra ? "➕ ተጨማሪ ሥራ" : "ቀሪ " + fmt(r.qty - r.done);
 function bqItemRow(r, showBoq) {
-  return bqRow(`bqItem(${r.id})`, esc(r.item_no) + " · " + esc(r.description),
+  return bqRow(`bqItem(${r.id})`, (r.is_extra ? "➕ " : "") + esc(r.item_no) + " · " + esc(r.description),
     `${showBoq ? "BOQ " + esc(r.boq_no) + " · " : ""}መጠን ${fmt(r.qty)} · የታቀደ ${fmt(r.planned)} · የተሠራ ${fmt(r.done)} ${esc(r.unit)}`,
-    bqPct(r.done, r.qty));
+    r.is_extra ? "ተጨማሪ" : bqPct(r.done, r.qty));
 }
 function bqFilter() {
   const d = bq.data, q = norm(bq.q);
@@ -1147,7 +1149,8 @@ function bqFolder(i) {
   const [no, rows] = bqGroups()[i];
   bq.boq = no; bq.item = null;
   bqShow(`<h2>📁 BOQ ${esc(no)}${rows[0].boq_name ? " — " + esc(rows[0].boq_name) : ""}</h2><div class="note">${esc(bq.pname)}</div>`
-    + rows.map(r => bqItemRow(r, false)).join(""));
+    + rows.map(r => bqItemRow(r, false)).join("") + xaForm(no, true));
+  xaBind(async () => bqFolder(bqGroups().findIndex(g => g[0] === no)));
 }
 async function bqItem(id) {
   const r = bq.data.items.find(x => x.id === id);
@@ -1158,7 +1161,7 @@ async function bqItem(id) {
   bqShow(`<h2>${esc(r.item_no)} · ${esc(r.description)}</h2>
     <div class="note">${esc(bq.pname)} · BOQ ${esc(r.boq_no)}${r.std_code ? " · " + esc(r.std_code) : ""}</div>
     <div class="cards" style="padding:0">${[[fmt(r.qty), "የ BOQ መጠን (" + esc(r.unit) + ")"], [fmt(r.done), "የተሠራ"],
-      [fmt(r.qty - r.planned), "ያልታቀደ ቀሪ"], [fmt(r.qty - r.done), "ያልተሠራ ቀሪ"]].map(c =>
+      [r.is_extra ? "—" : fmt(r.qty - r.planned), "ያልታቀደ ቀሪ"], [r.is_extra ? "➕ ተጨማሪ" : fmt(r.qty - r.done), "ያልተሠራ ቀሪ"]].map(c =>
       `<div class="card"><div class="n">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("")}</div>
     ${d.money ? `<div class="note">Unit Rate ${fmt(r.rate)} · የውል ዋጋ ${fmt(r.qty * r.rate)} · የተሠራ ${fmt(r.done * r.rate)} ብር</div>` : ""}
     ${r.unit_mismatch ? `<div class="note low">⚠️ የ BOQ መለኪያ (${esc(r.unit)}) ከስታንዳርዱ (${esc(r.std_unit)}) ይለያል፤ ስሌት አይደረግም።</div>` : ""}
@@ -1240,6 +1243,35 @@ function bqPayDel(id) {
     try { await bqCall("pay_delete", { project_id: bq.pid, id }); await bqLoad(); bqFolders(); } catch (e) { bqFail(e); }
   });
 }
+// ---------------- ተጨማሪ ሥራ (BOQ ውስጥ የሌለ) ----------------
+const xaRole = () => (projects.find(x => x.id === bq.pid) || {}).my_role;
+function xaForm(boqNo, withQty) {
+  if (!["admin", "manager", "site_eng", "office_eng"].includes(xaRole())) return "";
+  const money = ["admin", "manager"].includes(xaRole());
+  const f = (id, label, type = "text", v = "") => `<div class="f" style="flex:1"><label>${label}</label><input id="${id}" type="${type}" ${type === "number" ? 'inputmode="decimal" min="0"' : ""} value="${esc(v)}"></div>`;
+  return `<details class="extra" style="margin-bottom:12px"><summary class="btn ghost">➕ ተጨማሪ ሥራ ጨምር</summary>
+    <div style="display:flex;gap:8px;margin-top:10px">${f("xa_boq", "BOQ ቁጥር", "text", boqNo)}${f("xa_no", "አይተም ቁጥር")}</div>
+    ${f("xa_desc", "የሥራ መግለጫ")}
+    <div style="display:flex;gap:8px">${f("xa_unit", "መለኪያ")}${money ? f("xa_rate", "ነጠላ ዋጋ (ብር)", "number") : ""}</div>
+    ${withQty ? f("xa_done", "የተሠራ መጠን (ካለ)", "number") : ""}
+    <button class="btn" style="width:100%" id="xa_save">ተጨማሪ ሥራ መዝግብ</button></details>`;
+}
+function xaBind(after) {
+  const btn = $("xa_save");
+  if (!btn) return;
+  const v = id => $(id) ? $(id).value : "";
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const x = await post("/api/fm/extra_add", { project_id: bq.pid, boq_no: v("xa_boq"), item_no: v("xa_no"),
+        description: v("xa_desc"), unit: v("xa_unit"), rate: v("xa_rate"), done: v("xa_done"), day: bq.day || bqToday() });
+      await bqLoad();
+      tg.showAlert("✅ ተጨማሪ ሥራ ተመዝግቧል");
+      await after(x.id);
+    } catch (e) { bqFail(e); btn.disabled = false; }
+  };
+}
+
 // ---------------- DCBA ----------------
 function ecDate(iso) {
   const [y, m, d] = iso.split("-").map(Number);
@@ -1451,9 +1483,11 @@ dcbaOpen = async () => {
     <div class="dw-list" id="dw_items">${bqGroups().map(([no, rows]) => `<div class="dw-sec"><div class="dw-grp">BOQ ${esc(no)}</div>` + rows.map(r =>
       `<label data-h="${esc(norm(r.item_no + " " + r.description))}"><input type="checkbox" value="${r.id}">
        <span>${r.std_unit && !r.unit_mismatch ? "🔗 " : ""}<b>${esc(r.item_no)}</b> · ${esc(r.description.slice(-90))}
-       <span class="mini">(ቀሪ ${fmt(r.qty - r.done)} ${esc(r.unit)})</span></span></label>`).join("") + "</div>").join("")}</div>
+       <span class="mini">(${bqLeft(r)} ${esc(r.unit)})</span></span></label>`).join("") + "</div>").join("")}</div>
     <div class="hrsec" id="dw_count"></div><div id="dw_cards"></div><div id="dw_total"></div>
-    <button class="btn ok" style="width:100%" id="dw_save">✅ የተመረጡትን ሁሉ መዝግብ</button></div>`;
+    <button class="btn ok" style="width:100%" id="dw_save">✅ የተመረጡትን ሁሉ መዝግብ</button>${xaForm("", false)}</div>`;
+  // አዲሱ ተጨማሪ ሥራ ወዲያው የተመረጠ ሆኖ ይታያል፤ መጠኑን እዚያው ይጽፋሉ
+  xaBind(async id => { bq.sel.set(id, ""); await dcbaOpen(); });
   $("dw_find").oninput = () => {
     const t = norm($("dw_find").value).split(" ");
     document.querySelectorAll("#dw_items label").forEach(l =>
@@ -1503,7 +1537,7 @@ function dwAdd(id) {
   if (!r) return;
   $("dw_cards").insertAdjacentHTML("beforeend", `<div class="dw-card" id="dw_c${id}" data-id="${id}">
     <b>${esc(r.item_no)}</b> · ${esc(r.description.slice(-90))}
-    <div class="two"><div class="f"><label>የተሠራ መጠን (${esc(r.unit)}፣ ቀሪ ${fmt(r.qty - r.done)})</label>
+    <div class="two"><div class="f"><label>የተሠራ መጠን (${esc(r.unit)}፣ ${bqLeft(r)})</label>
       <input class="dw_q" type="number" inputmode="decimal" min="0" value="${esc(bq.sel.get(id))}"></div>
     <div class="f"><label>ቀን (ባዶ = ከላይ ያለው)</label><input class="dw_d" type="date" max="${bqToday()}"></div></div>
     <div class="dw_res"></div></div>`);

@@ -4947,8 +4947,6 @@ def build_bot():
 async def main():
     init_db()
     bot_app = build_bot()
-    import web_login
-    web_login.register(globals(), web_app, bot_app)
     web_app = web.Application(middlewares=[perm_mw], client_max_size=12 * 1024 * 1024)   # ድሮይንግ ለመጫን
     forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ (ሰንጠረዦቹንም ይፈጥራል)
     xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ

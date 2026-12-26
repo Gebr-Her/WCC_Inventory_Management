@@ -109,18 +109,50 @@ def local_ts(ts):
     return (ts + ADDIS_OFFSET).strftime("%d/%m %H:%M") if ts else ""
 
 # ============================== ዳታቤዝ ==============================
+# ግንኙነቶች ተከፍተው ደጋግመው ያገለግላሉ (ለእያንዳንዱ ጥያቄ አዲስ መክፈት ያዘገያል)
+_IDLE = []          # (conn, ለመጨረሻ ጊዜ የተጠቀመበት)
+_IDLE_MAX = 8
+
+def _take_conn():
+    while True:
+        try:
+            conn, used = _IDLE.pop()
+        except IndexError:
+            break
+        if conn.closed:
+            continue
+        if time.time() - used > 30:      # ብዙ የቆየ ከሆነ መኖሩን አረጋግጥ
+            try:
+                conn.cursor().execute("SELECT 1")
+                conn.rollback()
+            except Exception:
+                conn.close()
+                continue
+        return conn
+    return psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor,
+                            keepalives=1, keepalives_idle=30, keepalives_interval=10,
+                            keepalives_count=3)
+
 @contextmanager
 def db():
-    conn = psycopg2.connect(DATABASE_URL,
-                            cursor_factory=psycopg2.extras.RealDictCursor)
+    conn = _take_conn()
+    clean = False
     try:
         yield conn
         conn.commit()
+        clean = True
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+            clean = True
+        except Exception:
+            pass
         raise
     finally:
-        conn.close()
+        if clean and not conn.closed and len(_IDLE) < _IDLE_MAX:
+            _IDLE.append((conn, time.time()))
+        else:
+            conn.close()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -3750,8 +3782,6 @@ POST_PERM = {"/api/move": "move", "/api/move_many": "move", "/api/undo": "move",
              "/api/product/update": None, "/api/role": None, "/api/sub": None,
              "/api/send_xlsx": None, "/api/project_xlsx": None}
 
-ACTION_PERM.update({"people_add": "hr", "mach_add": "machine"})
-
 def _setting(role, perm, default):
     with db() as c:
         cur = c.cursor()
@@ -4154,7 +4184,17 @@ async def api_hr(request):
         await request.app["bot"].send_document(uid, document=io.BytesIO(content),
                                                filename=fname, caption=caption[:1000])
         return web.json_response({"ok": True})
-    return web.json_response(jsonable(hr_dispatch(uid, action, body)))
+    if action in READ_ACTIONS:       # ማንበብ ብቻ፦ ሌሎችን ሳያስጠብቅ በሌላ thread
+        result = await asyncio.to_thread(hr_dispatch, uid, action, body)
+    else:                            # መመዝገብ ተራ በተራ ይሰራል
+        result = hr_dispatch(uid, action, body)
+    resp = web.json_response(jsonable(result))
+    resp.enable_compression()
+    return resp
+
+READ_ACTIONS = {"projects", "employees", "att_day", "summary", "machines", "mach_day",
+                "boq_projects", "boq_list", "boq_entries", "dcba_meta", "dcba_list",
+                "dcba_summary", "dcba_period"}
 
 def need_std(request):
     if not std_allowed(auth(request)):
@@ -4180,15 +4220,12 @@ async def api_std_calc(request):
 
 async def serve_app(request):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
-    with open(path, encoding="utf-8-sig") as f:
+    with open(path, "rb") as f:
         page = f.read()
-    button = ("""<button type="button" onclick="location.href='/home?go=pick'+location.hash" """
-              """style="position:fixed;right:12px;bottom:76px;z-index:99;width:auto;padding:12px 16px;border:0;"""
-              """border-radius:24px;background:#2563eb;color:#fff;font-weight:600;box-shadow:0 3px 10px #0005">"""
-              """☑️ በቲክ ጨምር</button>""")
-    head, tag, tail = page.rpartition("</body>")
-    page = head + button + tag + tail if tag else page + button
-    return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
+    resp = web.Response(body=page, content_type="text/html", charset="utf-8",
+                        headers={"Cache-Control": "no-store"})
+    resp.enable_compression()
+    return resp
 
 # ============================== ሚኒ አፕ /home (ስሪት 2.5) ==============================
 async def serve_home(request):
@@ -4260,7 +4297,7 @@ function home(v){
   if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
   menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
 const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
-const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView],["☑️ ሠራተኛ · ማሽነሪ በቲክ",pickView]]);
+const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView]]);
 const reportMenu=v=>menu(v,[["📈 ዕለታዊ ማጠቃለያ",daily],["🧾 ታሪክ",history],["📑 ኤክሴል · ምዝገባ",excel]]);
 
 function storeSelect(v,onChange,list=STORES){
@@ -4431,38 +4468,6 @@ function excel(v){return storeSelect(v,async sid=>{
   $("freq").value=sub.freq;$("freq").onchange=async()=>{await api("/api/sub",{store_id:sid,freq:$("freq").value});say("✅ ተቀምጧል")};
   on($("xl"),async()=>{await api("/api/send_xlsx",{store_id:sid});say("✅ ወደ ቻቱ ተልኳል")})})}
 
-/* ---------- በቲክ መመዝገብ ---------- */
-async function pickView(v){
-  const s=await projectSelect(v,["admin","manager","keeper","office_eng","site_eng"]);if(!s)return;
-  const load=async()=>{
-    localStorageSet("project",s.value);const pid=+s.value,box=$("body");box.textContent="⏳";$("bar").style.display="none";
-    const meta=await hr("pick_meta",{project_id:pid});if(+s.value!=pid)return;
-    const tabs=[...(meta.can_people?[["staff","👔 ስታፍ"],["daily","👷 የቀን ሠራተኛ"]]:[]),...(meta.can_machine?[["machine","🚜 ማሽነሪ"]]:[])];
-    if(!tabs.length){box.innerHTML='<div class="card">ለመመዝገብ ፈቃድ የለዎትም።</div>';return}
-    let kind=tabs[0][0];const sel=new Map();
-    box.innerHTML='<div class="row" id="kinds"></div><input id="pq" placeholder="🔎 ፈልግ"><div class="card" id="rows"></div><input id="nw" placeholder="ዝርዝሩ ውስጥ የሌለ ስም"><button class="sec" id="add">➕ ጨምር</button>';
-    const save=async()=>{
-      const rows=[...sel].map(([title,x])=>({title,...x}));
-      if(!rows.length)return say("ከዝርዝሩ ይምረጡ");
-      if(rows.some(r=>!(num(r.count)>=1)))return say("ብዛት ያስገቡ");
-      if(!await ask(rows.reduce((n,r)=>n+Math.floor(num(r.count)),0)+" ይመዝገብ?"))return;
-      const res=await hr(kind=="machine"?"mach_add":"people_add",{project_id:pid,emp_type:kind,rows:rows.map(r=>({...r,count:Math.floor(num(r.count))}))});
-      await load();say(`✅ ${res.saved} ተመዝግቧል`)};
-    const total=()=>footer(`የተመረጡ: ${sel.size}`,save);
-    const list=()=>{const q=$("pq").value.trim().toLowerCase(),have=meta.have[kind];
-      $("rows").innerHTML=meta.lists[kind].map((t,i)=>{if(q&&!t.toLowerCase().includes(q))return "";const x=sel.get(t);
-        const inp=(f,label,mode)=>`<div><small>${label}</small><input ${mode?'inputmode="decimal"':""} data-f="${f}" data-i="${i}" value="${esc(x[f]??"")}"></div>`;
-        return `<div><label class="li"><input type="checkbox" data-i="${i}" ${x?"checked":""}><span class="t">${esc(t)}${have[t]?` <small>(ተመዝግቧል: ${have[t]})</small>`:""}</span></label>${x?`<div class="in row">${inp("count","ብዛት",1)}${inp("name",kind=="machine"?"ስም / ሰሌዳ (አማራጭ)":"ሙሉ ስም (አማራጭ)")}${kind!="machine"?`<div><small>ጾታ</small><select data-f="gender" data-i="${i}"><option value="M">ወንድ</option><option value="F" ${x.gender=="F"?"selected":""}>ሴት</option></select></div>`:""}${meta.money?inp("rate",kind=="machine"?"የቀን ዋጋ":"የቀን አበል",1):""}</div>`:""}</div>`}).join("")||"<small>አልተገኘም</small>";
-      $("rows").querySelectorAll("[type=checkbox]").forEach(e=>e.onchange=()=>{const t=meta.lists[kind][e.dataset.i];e.checked?sel.set(t,{count:"1",name:"",gender:"M",rate:""}):sel.delete(t);list();total()});
-      $("rows").querySelectorAll("[data-f]").forEach(e=>e.oninput=()=>{sel.get(meta.lists[kind][e.dataset.i])[e.dataset.f]=e.value})};
-    const bar=()=>{$("kinds").innerHTML=tabs.map(([k,l])=>`<button class="sec${k==kind?" on":""}" data-k="${k}">${l}</button>`).join("");
-      $("kinds").querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{kind=b.dataset.k;sel.clear();bar();list();total()})};
-    $("pq").oninput=list;
-    $("add").onclick=()=>{const t=$("nw").value.trim().slice(0,60);if(!t)return say("ስሙን ይጻፉ");
-      if(!meta.lists[kind].includes(t))meta.lists[kind].push(t);sel.set(t,{count:"1",name:"",gender:"M",rate:""});$("nw").value="";$("pq").value="";list();total()};
-    bar();list();total()};
-  s.onchange=load;await load()}
-
 /* ---------- አስተዳደር ---------- */
 function adminMenu(v){
   const list=[["👥 ቡድንና ሚና",team]];
@@ -4486,7 +4491,7 @@ function team(v){
 
 async function loadBase(){[META,STORES]=await Promise.all([api("/api/meta"),api("/api/stores")])}
 tg&&tg.BackButton&&tg.BackButton.onClick(back);
-loadBase().then(()=>{go("ዋና ገጽ",home);if(new URLSearchParams(location.search).get("go")=="pick")go("በቲክ መመዝገብ",pickView)}).catch(e=>$("view").textContent="❌ "+e.message);
+loadBase().then(()=>go("ዋና ገጽ",home)).catch(e=>$("view").textContent="❌ "+e.message);
 </script></body></html>
 '''
 
@@ -4716,106 +4721,6 @@ def period_xlsx(uid, b):
 
 HR_ACTIONS.update({"dcba_add_many": dcba_add_many, "dcba_suggest": dcba_suggest,
                    "dcba_period": dcba_period})
-
-# ---------- ከዝርዝር በቲክ መመዝገብ ----------
-PICK_LISTS = {
-    "staff": ["ፕሮጀክት ኃላፊ", "ምክትል ፕሮጀክት ኃላፊ", "ሳይት መሐንዲስ", "ኦፊስ መሐንዲስ", "ሰርቬየር", "ኮንስትራክሽን ፎርማን",
-              "ጄነራል ፎርማን", "ስቶር ማን", "ካሼር", "አካውንታንት", "ግዥ ሠራተኛ", "የሰው ኃይል ባለሙያ", "ታይም ኪፐር",
-              "የደህንነት (Safety) ባለሙያ", "መካኒክ", "ኤሌክትሪሽያን", "ሾፌር", "ኦፕሬተር", "ጸሐፊ", "ጽዳት", "ምግብ አብሳይ"],
-    "daily": ["የቀን ሠራተኛ", "አናጢ", "ግንበኛ", "ብረት ሠሪ (ባር ቤንደር)", "ለሳኝ", "ቀለም ቀቢ", "ንጣፍ (ታይል) ሠሪ", "ቧንቧ ሠራተኛ",
-              "ኤሌክትሪክ ሠራተኛ", "ብየዳ ሠራተኛ", "ኮንክሪት ሠራተኛ", "ቁፋሮ ሠራተኛ", "ድንጋይ ጠራቢ", "ሚክሰር ኦፕሬተር",
-              "ቫይብሬተር ኦፕሬተር", "ውሃ አጠጪ (Curing)", "ጋንግ ሊደር", "ጥበቃ", "ረዳት"],
-    "machine": ["Excavator", "Dozer", "Loader", "Grader", "Roller", "Backhoe Loader", "Dump Truck", "Water Truck",
-                "Fuel Truck", "Crane Truck", "Truck Mixer", "Concrete Mixer", "Batching Plant", "Vibrator",
-                "Compactor", "Jack Hammer", "Compressor Pump", "Dewatering Pump", "Generator",
-                "Welding Generator", "HDPE Welding Machine", "AC Welding Machine", "Light Vehicle"],
-}
-
-def pick_meta(uid, b):
-    pid = _int(b.get("project_id"), "ፕሮጀክት")
-    role = _need(uid, pid, ALL_ROLES)
-    lists = {k: list(v) for k, v in PICK_LISTS.items()}
-    have = {k: {} for k in lists}
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("""SELECT emp_type AS kind, TRIM(job_position) AS title, COUNT(*) AS n FROM hr_employees
-                       WHERE project_id=%s AND active AND TRIM(COALESCE(job_position,''))<>''
-                       GROUP BY 1, 2""", (pid,))
-        found = cur.fetchall()
-        cur.execute("""SELECT 'machine' AS kind, COALESCE(NULLIF(TRIM(kind),''), name) AS title, COUNT(*) AS n
-                       FROM hr_machinery WHERE project_id=%s AND active GROUP BY 2""", (pid,))
-        found += cur.fetchall()
-    for r in found:
-        kind = r["kind"] if r["kind"] in lists else "staff"
-        if r["title"] not in lists[kind]:
-            lists[kind].append(r["title"])
-        have[kind][r["title"]] = r["n"]
-    return {"lists": lists, "have": have, "can_people": role in EDIT_ROLES,
-            "can_machine": role in MACH_ROLES, "money": role in PAY_ROLES}
-
-def _pick_rows(b):
-    rows = b.get("rows")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 60:
-        raise HRError("ከዝርዝሩ ይምረጡ")
-    out = []
-    for r in rows:
-        title = " ".join(str(r.get("title") or "").split())[:60]
-        count = _int(r.get("count") or 1, "ብዛት")
-        if not title or not 1 <= count <= 100:
-            raise HRError("ብዛት ከ1 እስከ 100 መሆን አለበት")
-        name = " ".join(str(r.get("name") or "").split())[:80]
-        out.append((title, count, name, r))
-    return out
-
-def _numbered(used, base, count):
-    """የተያዘ ስም ሳይደግም: ግንበኛ 1, ግንበኛ 2 ..."""
-    if count == 1 and base not in used:
-        used.add(base)
-        return [base]
-    names, n = [], 1
-    while len(names) < count:
-        if f"{base} {n}" not in used:
-            names.append(f"{base} {n}")
-            used.add(names[-1])
-        n += 1
-    return names
-
-def people_add(uid, b):
-    pid = _int(b.get("project_id"), "ፕሮጀክት")
-    role = _need(uid, pid, EDIT_ROLES)
-    kind = "daily" if b.get("emp_type") == "daily" else "staff"
-    saved = 0
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("SELECT full_name FROM hr_employees WHERE project_id=%s AND active", (pid,))
-        used = {r["full_name"] for r in cur.fetchall()}
-        for title, count, name, r in _pick_rows(b):
-            gender = "F" if r.get("gender") == "F" else "M"
-            rate = _money(r.get("rate"), "አበል") if role in PAY_ROLES else 0
-            for full in _numbered(used, name or title, count):
-                cur.execute("""INSERT INTO hr_employees (project_id, full_name, gender, job_position,
-                                   emp_type, per_diem) VALUES (%s,%s,%s,%s,%s,%s)""",
-                            (pid, full, gender, title, kind, rate))
-                saved += 1
-    return {"ok": True, "saved": saved}
-
-def mach_add(uid, b):
-    pid = _int(b.get("project_id"), "ፕሮጀክት")
-    role = _need(uid, pid, MACH_ROLES)
-    saved = 0
-    with db() as c:
-        cur = c.cursor()
-        cur.execute("SELECT name FROM hr_machinery WHERE project_id=%s AND active", (pid,))
-        used = {r["name"] for r in cur.fetchall()}
-        for title, count, name, r in _pick_rows(b):
-            rate = _money(r.get("rate"), "ዋጋ") if role in PAY_ROLES else 0
-            for full in _numbered(used, name or title, count):
-                cur.execute("""INSERT INTO hr_machinery (project_id, name, kind, day_rate)
-                               VALUES (%s,%s,%s,%s)""", (pid, full, title, rate))
-                saved += 1
-    return {"ok": True, "saved": saved}
-
-HR_ACTIONS.update({"pick_meta": pick_meta, "people_add": people_add, "mach_add": mach_add})
 
 async def serve_health(request):
     return web.Response(text="ok")

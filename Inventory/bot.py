@@ -2026,6 +2026,10 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "ፋይሉ የኤክሴል (.xlsx ወይም .xlsm) አይደለም። ለማስገባት ኤክሴል ፋይል ይላኩ።")
         return
+    size = update.message.document.file_size or 0
+    if size > 20 * 1024 * 1024:
+        await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። የሚያስፈልገውን ሺት ብቻ ወደ አዲስ .xlsx ፋይል ገልብጠው ይላኩ።".format(size / 1048576))
+        return
     await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... እባክዎ ይጠብቁ (ደግመው አይላኩ)።")
     try:
         await _do_import(update, ctx, uid)
@@ -7684,6 +7688,10 @@ def _build_xls():
         if kind in ("pay", "take") and not pid:
             await update.message.reply_text("መጀመሪያ ፕሮጀክት ይምረጡ፤ ከዚያ ፋይሉን እንደገና ይላኩ።",
                                             reply_markup=project_keyboard(kind) or B["main_menu"](uid))
+            raise ApplicationHandlerStop
+        size = update.message.document.file_size or 0
+        if size > 20 * 1024 * 1024:
+            await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። የሚያስፈልገውን ሺት ብቻ ወደ አዲስ .xlsx ፋይል ገልብጠው ይላኩ።".format(size / 1048576))
             raise ApplicationHandlerStop
         absent, content = [], None
         try:

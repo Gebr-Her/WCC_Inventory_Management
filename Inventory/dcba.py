@@ -49,12 +49,51 @@ def removed_labor(name):
     return bool(REMOVED_LABOR.match(re.sub(r"[^a-z]", "", str(name or "").lower())))
 
 
+# ከስታንዳርድ ኖርም የማይወሰዱ፦ ነዳጅ፣ ቀላል ተሽከርካሪና ሃንድ ቱል፤ ወጪያቸው በመዝገብ ከውጪ ይገባል።
+# ሌሎች ማሽኖች (ኤክስካቫተር፣ ዶዘር፣ ሎደር፣ ሚክሰር...) እንዳሉ ናቸው
+OUTSIDE = ("Light Vehicle", "Hand Tools")
+
+
+def no_norm(cat, name):
+    return cat in ("ነዳጅ", "Fuel") or (cat in ("ማሽነሪ", "Machinery")
+                                      and bool(re.match(r"(light ?vehicle|hand ?tools)", name.lower())))
+
+
+def thickness_m(text):
+    """ውፍረት በሜትር፤ ካልተጻፈ ወይም ክልል (10-15ሳ.ሜ) ከሆነ None"""
+    t = " ".join(str(text or "").lower().split())
+    num, unit = r"(?<![\d.\-])(\d+(?:\.\d+)?)", r"\s*(cm|mm|ሳ\.?ሜ|ሚ\.?ሜ)"
+    for pat in (num + unit + r"\.?\s*thick", r"(?:\bt\s*=|thickness(?: of)?|thk\.?|ውፍረት)\s*:?\s*" + num + unit,
+                "^" + num + unit):
+        m = re.search(pat, t)
+        if m:
+            return float(m.group(1)) / (1000 if m.group(2).startswith(("mm", "ሚ")) else 100)
+    return None
+
+
+def area_factor(it, norms):
+    """በ m² የተጻፈ ኮንክሪት የ m³ ኖርም ከያዘ ውፍረቱን ይመልሳል፤ አለበለዚያ 1"""
+    unit = re.sub(r"[ .^]", "", match_norm(it.get("unit")))
+    text = match_norm(it.get("description"))
+    if unit != "m2" or match_kind(text) != "concrete":
+        return 1
+    # ሲሚንቶ ≥1.4 ኩንታል ከሆነ ኖርሙ ገና ለ 1 m³ ነው (በእጅ ለ m² የገባ ኖርም አይባዛም)
+    per_m3 = any(("cement" in k[1].lower() or "ሲሚንቶ" in k[1]) and (v or 0) >= 1.4 for k, v in norms.items())
+    return (thickness_m(text) or 1) if per_m3 else 1
+
+
 def without_removed(d):
-    """የተወገዱትን የሌበር ስሞች ከኖርምና ከወጪ መዝገብ ያወጣል"""
+    """የተወገዱትን ከኖርምና (የሌበር ስሞችን) ከወጪ መዝገብ ያወጣል"""
     lab = ("ሌበር", "Labour")
-    return {**d,
-            "items": [{**it, "norms": {k: v for k, v in it["norms"].items()
-                                       if not (k[0] in lab and removed_labor(k[1]))}} for it in d["items"]],
+    items = []
+    for it in d["items"]:
+        norms = {k: v for k, v in it["norms"].items()
+                 if not no_norm(*k) and not (k[0] in lab and removed_labor(k[1]))}
+        f = area_factor(it, norms)
+        if f != 1:
+            norms = {k: v * f for k, v in norms.items()}
+        items.append({**it, "norms": norms})
+    return {**d, "items": items,
             "cost": [r for r in d["cost"] if not (r[4] in lab and removed_labor(r[5]))]}
 
 
@@ -427,7 +466,7 @@ def tr(x):
 
 
 # ================ BOQ ሥራ ስም → ስታንዳርድ ኮድ ማዛመጃ
-STD_PREFIX = "WWC-"
+STD_PREFIX = "AWWCE-"
 
 
 def match_norm(s):
@@ -435,21 +474,30 @@ def match_norm(s):
     return s.replace("³", "3").replace("²", "2")
 
 
+GRADE = r"(?<!/)\b(?:c|grade|m) ?-? ?(\d{1,2})\b"
+
+
 def match_kind(t):
-    # ቅደም ተከተሉ ወሳኝ ነው፦ "formwork for C-25 concrete column" ፎርምወርክ እንጂ ኮንክሪት አይደለም
-    for kind, pat in (
+    """በመግለጫው ላይ መጀመሪያ የተጠቀሰው ሥራ ይወስናል፦
+    "C-25 concrete ... fill into formwork" ኮንክሪት ነው፤ "formwork for C-25 concrete" ፎርምወርክ ነው"""
+    found = []
+    for order, (kind, pat) in enumerate((
         ("formwork", r"form ?-?work|shutter|ፎርም ?ወርክ"),
-        ("rebar", r"reinf|re-?bar|deformed bar|ፌሮ"),
+        # "reinforced concrete" ኮንክሪት እንጂ ብረት አይደለም
+        ("rebar", r"reinf(?!\w*\.? +(?:cement +)?(?:c ?-? ?\d\d +)?concrete)|re-?bar|deformed bar|ፌሮ"),
         ("hardcore", r"hard ?-?cor|ሃርድ ?ኮር|ሀርድ ?ኮር"),
         ("masonry", r"mason|ግንብ"),
         ("hcb", r"\bh[cb]{2}\b|hollow"),
         ("plaster", r"plaster|ልስን"),
         ("pipe", r"pipe|fitting|ቧንቧ"),
-        ("concrete", r"concrete|ኮንክሪት|አርማታ|\bc ?- ?\d{1,2}\b"),
-    ):
-        if re.search(pat, t):
-            return kind
-    return None
+        ("concrete", r"concrete(?! +(?:pipes?|hollow|blocks?)\b)|ኮንክሪት|አርማታ|(?<!/)\bc ?-? ?\d{1,2}\b"),
+        ("other", r"paint|\btil(?:e|ing)|pointing|render|screed|glaz|excavat|ቀለም|ቁፋሮ"),
+    )):
+        m = re.search(pat, t)
+        if m:
+            found.append((m.start(), order, kind))
+    kind = min(found)[2] if found else None
+    return None if kind == "other" else kind
 
 
 def match_height(t):
@@ -490,14 +538,25 @@ def match_formwork(t):
 
 
 def match_concrete(t):
-    if re.search(r"lean|1\s*:\s*4\s*:\s*8|\bc ?- ?[57]\b", t):
+    if re.search(r"lean|1\s*:\s*4\s*:\s*8|\bc ?-? ?[57]\b", t):
         return match_pick(["004-01"], "ሊን ኮንክሪት")
-    g = re.search(r"\bc ?- ?(\d{2})\b", t)
-    if not g:
+    found = re.search(GRADE, t)
+    if found:
+        g = int(found.group(1))
+    else:      # ግሬድ ካልተጻፈ በሚክስ ሬሾ (ስታንዳርዱ ላይ እንዳለው)
+        ratio = re.sub(r"\s", "", t)
+        g = next((v for k, v in (("1:3:6", 10), ("1:2:4", 15), ("1:2:3", 20)) if k in ratio), None)
+    if g is None:
         return match_pick([], "ኮንክሪት፦ ግሬድ (C-..) አልተጠቀሰም")
-    g, h = int(g.group(1)), match_height(t)
-    floor = bool(re.search(r"floor|slab on|ground slab|ወለል", t))
-    vertical = bool(re.search(r"column|wall|roof|reservoir|ኮለም|ግድግዳ", t))
+    h = match_height(t)
+    vertical = bool(re.search(r"column|wall|reservoir|ኮለም|ግድግዳ|ምሰሶ", t))
+    elevated = bool(re.search(r"suspended|roof|(first|second|third|fourth|upper|1st|2nd|3rd|4th) floor", t))
+    if h is None and re.search(r"footing|foundation|grade beam|ground beam|መሠረት|መሰረት", t):
+        h = "low"
+    elif h is None and elevated:
+        h = "high"
+    floor = (bool(re.search(r"floor|slab on|ground slab|ወለል", t))
+             and not (vertical or elevated or re.search(r"beam|ቢም|footing|stair", t)))
     why = f"ኮንክሪት C-{g}"
 
     if re.search(r"kg ?/ ?m3|ኪ\.?ግ|batch|truck mix", t):      # ባቺንግ ፕላንት ተከታታይ
@@ -554,19 +613,36 @@ MATCH_RULES = {"formwork": match_formwork, "concrete": match_concrete, "hardcore
 MATCH_UNITS = {"formwork": "m2", "concrete": "m3", "hardcore": "m2", "rebar": "kg"}
 
 
+def match_method(t):
+    if re.search(r"by (?:\w+ )?(machine|machinery|excavator|dozer|loader|gr[e]?ader)|using (?:\w+ )?(machine|excavator|dozer|loader)|በማሽን", t):
+        return "machine"
+    if re.search(r"by (?:hand )?labou?r|manual|by hand|በሰው", t):
+        return "labor"
+    return None
+
+
 def match_std(description, unit="", items=()):
     """(code ወይም None, አማራጮች, ምክንያት)። items = standard.json ["items"]"""
     t = match_norm(description)
     kind = match_kind(t)
     u = re.sub(r"[ .^]", "", match_norm(unit))
     if kind in MATCH_RULES:
+        if kind == "concrete" and u == "m2":
+            thick = thickness_m(t)
+            if not thick:
+                return None, [], "ኮንክሪት በ m²፦ ውፍረቱ አልተጠቀሰም"
+            code, codes, why = match_concrete(t)
+            return code, codes, f"{why}፣ m² × {thick:g} ሜ ውፍረት"
         if u and u != MATCH_UNITS[kind]:
             return None, [], f"መለኪያ አይገጥምም፦ {kind} {MATCH_UNITS[kind]} ነው፣ BOQ ላይ {unit}"
         return MATCH_RULES[kind](t)
     # ሌሎች ሥራዎች፦ ከተመሳሳይ ዓይነት ውስጥ ብቻ በቃላት ተመሳሳይነት፤ ምርጫው የተጠቃሚ ነው
     words = lambda s: set(re.findall(r"[a-z0-9.:/]+|[\u1200-\u137f]+", match_norm(s)))
     a, scored = words(t), []
+    method = match_method(t)
     for it in items:
+        if method and match_method(match_norm(it["name"])) not in (None, method):
+            continue
         if match_kind(match_norm(it["name"])) != kind or (u and re.sub(r"[ .^]", "", match_norm(it["unit"])) != u):
             continue
         b = words(it["name"])
@@ -915,10 +991,14 @@ def build(d):
         for p in (0,1):
             cost_sum="+".join(f"{L(7+2*j+p)}{r}" for j in range(len(COSTS)))
             indirect="+".join(f"{L(7+2*j+p)}{r}" for j in range(DIRECT,len(COSTS)))
-            if isun:
-                c(dcba,r,pf+p,None); req="0"
+            if isun:    # ያልተመደበ የማሽነሪ ወጪ (ለምሳሌ ቀላል ተሽከርካሪ)
+                c(dcba,r,pf+p,None)
+                req=f"'{RS['Machinery'][0]}'!{L(RS['Machinery'][1]+1+2*p)}{RS['Machinery'][2]+i}"
             else:
                 req="+".join(f"'{RS[x][0]}'!{L(RS[x][1]+2*p)}{RS[x][2]+i}" for x in ("Labour","Material","Machinery"))
+                period=on(CK) if p==0 else upto(CK)
+                for n_ in OUTSIDE:
+                    req+=f'+SUMIFS({CA},{CI},$A{r},{CC},"Machinery",{CN},"{n_}",{period})'
                 # Planned = Plan ብር − (Plan መጠን × ኖርም ወጪ)
                 perunit="+".join(f"N(Norms!{L(c0+m)}{I0+i})*'{RS[cat][0]}'!{L(6+2*m)}$8" for cat,lst,c0 in RES for m in range(len(lst)))
                 c(dcba,r,pf+p,f"={L(3+p)}{r}-Measurement!{'FG'[p]}{I0+i}*({perunit})",fmt=M)
@@ -1091,7 +1171,8 @@ def build(d):
     def fill(r, lo, hi):
         inc = S_(WEB,WK,lo,hi)
         direct = "-".join(S_(CA,CK,lo,hi,f',{CC},"{x}"') for x in ("Labour","Material","Machinery"))
-        indirect = f"({S_(CA,CK,lo,hi)}-{direct}+N({OH})*{inc})"
+        outside = "".join("+" + S_(CA,CK,lo,hi,f',{CC},"Machinery",{CN},"{n}"') for n in OUTSIDE)
+        indirect = f"({S_(CA,CK,lo,hi)}-{direct}{outside}+N({OH})*{inc})"
         for k,f,fmt in ((3,"="+S_(WPB,WK,lo,hi),M), (4,"="+inc,M), (5,"="+S_(WPC,WK,lo,hi),M),
                         (6,f"={S_(CA,CK,lo,hi)}+N({OH})*{inc}",M),
                         (7,f"=IF(D{r}=0,0,D{r}-{S_(WEC,WK,lo,hi)}-{indirect})",M),

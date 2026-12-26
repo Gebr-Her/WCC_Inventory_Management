@@ -3525,27 +3525,96 @@ HR_ACTIONS["dcba_work_many"] = dcba_work_many
 
 # ===== UPDATE-AUTO: BOQ ዲስክሪፕሽንን ከቅርቡ ስታንዳርድ ጋር በራስ ማገናኘት =====
 HR_SCHEMA += "\nALTER TABLE boq_items ADD COLUMN IF NOT EXISTS std_auto BOOLEAN NOT NULL DEFAULT FALSE;\n"
-_AUTO_TYPES = (("form", r"form ?work|shutter"), ("rebar", r"reinf\b|reinf\.|reinforcement|re-?bar|deformed bar"),
-    ("hcb", r"hcb|hbc|hollow (concrete )?block"), ("brick", r"brick work|brick wall"), ("masonry", r"masonry"),
-    ("plaster", r"plaster"), ("render", r"render"), ("screed", r"screed"), ("point", r"pointing"),
-    ("paint", r"paint"), ("tile", r"tile|ceramic"), ("cart", r"cart(ing)? ?away|dispos"),
-    ("fill", r"back ?fill|\bfill"), ("excav", r"excavat|\btrench"), ("pipe", r"\bpipes?\b|\b(dn|od)[ -]?\d"),
-    ("lean", r"lean concrete"), ("concrete", r"concrete|conctrete|\bc ?- ?\d\d\b"), ("clear", r"clearing"))
+# የሥራ ዓይነት → (ቃላት)። ከአንድ በላይ ከተጠቀሰ መጨረሻ ላይ የተጠቀሰው ሥራውን ይወስናል።
+_AUTO_TYPES = (
+    ("form", r"form ?-?work|shutter\w*|ፎርም ?ወርክ"),
+    # "reinforced concrete" ብረት አይደለም
+    ("rebar", r"reinforcement(?!\s+(?:cement\s+)?concrete)|\breinf\b\.?(?!\s*concrete)|re-?bars?\b|deformed bars?|\bbars?\b|ፌሮ|ብረት"),
+    ("lean", r"lean[ -]concrete"),
+    ("concrete", r"con[ct]+rete\b|\bc ?- ?\d\d\b|ኮንክሪት|አርማታ"),
+    ("hcb", r"\bh[cb]{2}\b|hollow (?:concrete )?blocks?"), ("brick", r"brick ?(?:work|wall)"),
+    ("hardcore", r"hard ?-?core?\b"), ("gabion", r"gabion"), ("joint", r"expansion joint"),
+    ("masonry", r"\bmasonry\b|stone pavement|ግንብ"), ("dress", r"stone dressing"),
+    ("plaster", r"plaster(?:ing)?\b|ልስን"), ("render", r"render(?:ing)?\b"), ("screed", r"screed(?:ing)?\b"),
+    ("point", r"pointing"), ("paint", r"paint(?:ing)?\b|varnish|ቀለም"), ("tile", r"\btil(?:e|es|ing)\b|ceramic|skirting|skrting|marble|terrazz?o|clinker"),
+    ("cart", r"cart(?:ing)? ?away|dispos\w*"), ("fill", r"back ?fill\w*|\bfill(?:ing)?\b"),
+    ("excav", r"excavat(?:e|ion|ing)\b|\btre?a?nch\b|ቁፋሮ"), ("clear", r"clearing"),
+    ("pipe", r"(?:precast )?concrete pipes?|\bpipes?\b|\b(?:dn|od)[ -]?\d+|ቧንቧ"),
+    ("roof", r"roof (?:work|cover\w*|sheet\w*)|\bcis roof|\bega\b|\bg ?- ?(?:28|30|32)\b"),
+    ("door", r"\bdoors?\b|\bgates?\b"), ("window", r"\bwindows?\b(?! sill)"), ("ceiling", r"chip ?wood|ceiling(?:-| board| cover)"),
+    ("facia", r"fac?s?cia"), ("purlin", r"purlin"), ("gutter", r"gutter|down pipe"),
+    ("waterstop", r"water ?stop"), ("truss", r"truss"), ("fence", r"fenc(?:e|ing)\b|barbed wire"),
+    ("earth", r"compaction|spreading|hauling|transporting|loading|shaving|tre?a?ming|trimming|materials? production"),
+    ("glaz", r"glaz\w*|alumini?um"),
+)
+# ዓይነት → የስታንዳርዱ ዋና ኮድ (WWC-<ዋና ኮድ>-..)
+_AUTO_SECTIONS = {
+    "form": ("002",), "rebar": ("003",), "lean": ("004",), "concrete": ("004",),
+    "hcb": ("005",), "brick": ("005",), "hardcore": ("005",), "gabion": ("005",), "joint": ("005",),
+    "masonry": ("005",), "dress": ("005",),
+    "plaster": ("006",), "render": ("006",), "screed": ("006",), "point": ("006",),
+    "paint": ("009",), "tile": ("009",),
+    "earth": ("001",), "cart": ("001",), "fill": ("001",), "excav": ("001",), "clear": ("001",),
+    "pipe": ("007", "0011", "0012", "0013", "0014", "0015"),
+    "roof": ("002",), "door": ("002", "0017"), "window": ("002", "0017"), "ceiling": ("002",),
+    "facia": ("002",), "purlin": ("002",), "gutter": ("002",), "waterstop": ("002",), "truss": ("002",),
+    "fence": ("002", "0017"), "glaz": ("0010",),
+}
+# ሥራውን የማይወስኑ ሐረጎች
+_AUTO_NOISE = (
+    r"\([^)]*(?:includ|exclu|separat)[^)]*\)",
+    r"[^,;.()]*\b(?:measured|paid) separately\b",
+    r"\b(?:including|excluding|inclusive of|price includes?|rate includes?)\b.*",
+    r"\b(?:fill(?:ed)?|pour(?:ed)?|placed?|cast) (?:in ?to|in) (?:the )?form ?-?work",
+    r"\b(?:with|using) (?:the )?(?:excavated|selected) (?:materials?|soil)",
+    r"\b(?:surplus )?excavated (?:materials?|soil)",
+    # "formwork FOR C-25 concrete"፣ "plaster TO HCB wall"
+    r"\b(?:for|to|on|onto|under)\s+(?:the\s+)?(?:[\w&/]+\s+){0,3}?"
+    r"(?:(?:c ?- ?\d\d\s+)?(?:reinforced\s+)?concrete(?!\s+pipes?)(?:\s+c ?- ?\d\d)?|c ?- ?\d\d|"
+    r"(?:plastered|rendered)(?:\s+\w+)?\s+surfaces?|surfaces?|hcb walls?|masonry walls?)\b",
+)
 _AUTO_PIPES = (("upvc", r"u?pvc"), ("hdpe", r"hdpe"), ("grp", r"\bgrp\b"), ("gi", r"\bgi\b|galv"),
     ("dci", r"\bd?ci\b|ductile|cast iron"), ("precast", r"precast|concrete pipe"))
 
 def _first(table, text):
     return next((k for k, p in table if re.search(p, text)), None)
 
-def _auto_info(text):
+def _auto_last(segment, noise=True):
+    """በአንድ ክፍል ውስጥ መጨረሻ ላይ የተጠቀሰው ሥራ (ወይም None)"""
+    for pat in _AUTO_NOISE if noise else ():
+        segment = re.sub(pat, " ", segment)
+    hits = [(m.start(), m.end(), kind) for kind, pat in _AUTO_TYPES for m in re.finditer(pat, segment)]
+    # በሌላ ውስጥ ያለ ቃል አይቆጠርም (ለምሳሌ "hollow concrete block" ውስጥ ያለው "concrete")
+    hits = [h for h in hits if not any(o[0] <= h[0] and h[1] <= o[1] and o[1] - o[0] > h[1] - h[0] for o in hits)]
+    if not hits:
+        return None
+    if any(h[2] == "glaz" for h in hits):      # አልሙኒየም በር/መስኮት → ግላዚንግ
+        return "glaz"
+    if segment.lstrip().startswith("fenc"):
+        return "fence"
+    hits = [h for h in hits if h[2] != "earth"] or hits     # "compaction" ብቻውን ከሆነ ብቻ
+    return max(hits, key=lambda h: h[1])[2]
+
+def _auto_dia(t, kind):
+    m = (re.search(r"(?:\bdn|\bod|\bdia(?:meter)?\b\.?|ø|φ|#)\s*[-.]?\s*(\d+)", t)
+         or re.search(r"(\d+)\s*mm\s*(?:ø|φ|dia)", t)
+         or (kind == "rebar" and re.search(r"(\d+)\s*mm\b", t)))
+    return float(m.group(1)) if m else None
+
+def _auto_info(text, unit=""):
     t = " ".join(str(text).lower().split())
-    last = t.split("›")[-1]
+    parts = [p.strip() for p in t.split("›")]
     num = lambda p: (lambda m: float(m.group(1)) if m else None)(re.search(p, t))
-    kind = _first(_AUTO_TYPES, last) or _first(_AUTO_TYPES, t)
+    # ከመጨረሻው ክፍል ወደ ዋናው ርዕስ፦ መጀመሪያ ዓይነቱን የሚገልጸው ይወስናል
+    kind = next((k for k in map(_auto_last, reversed(parts)) if k), None)
+    kind = kind or _auto_last(parts[-1], noise=False)     # ለምሳሌ "For floor concreting C-25"
+    # መለኪያው kg ሆኖ መጨረሻ ላይ ዲያሜትር ካለ የብረት ሥራ ነው
+    if unit == "kg" and re.search(r"(?:ø|φ|#|\bdia(?:meter)?\b)\s*\.?\s*-?\s*\d+|\d+\s*mm\s*(?:ø|φ|dia)", parts[-1]):
+        kind = "rebar"
     return {
         "t": t, "kind": kind,
         "grade": num(r"\bc ?- ?(\d\d)\b"),
-        "dia": num(r"(?:\bdn|\bod|\bdia(?:meter)?\.?|ø|#)\s*[-.]?\s*(\d+)") if kind in ("pipe", "rebar") else None,
+        "dia": _auto_dia(t, kind) if kind in ("pipe", "rebar") else None,
         "thick": num(r"(\d+(?:\.\d+)?)\s*cm\b"),
         "pipe": _first(_AUTO_PIPES, t) if kind == "pipe" else None,
         "soil": "hard" if "hard rock" in t else "soft" if re.search(r"soft rock|medium soil|weathered", t) else "ordinary",
@@ -3556,6 +3625,15 @@ def _auto_info(text):
         "ratio": (lambda m: m.group(0).replace(" ", "") if m else None)(re.search(r"1 ?: ?\d", t)),
         "parts": {p for p in ("column", "floor", "beam", "slab", "wall", "stair", "footing") if p in t},
         "waste": bool(re.search(r"waste|sanit|sewer|drain", t)),
+        "high": bool(re.search(r"su(?:p|pp)er[ -]?struct|supper|above", t)),
+        "tail": re.sub(r"[^\w<>=.:]", "", parts[-1]),
+        "numset": {float(x) for x in re.findall(r"\d+(?:\.\d+)?", re.sub(r"c ?- ?\d\d", " ", t))},
+        "bounds": {(">" if m.group(1) in (">", "above", "between") else "<", float(m.group(2)))
+                   for m in re.finditer(r"(>|<|above|below|between|less ?than|up ?to)\s*=?\s*(\d+(?:\.\d+)?)", t)},
+        "coats": (lambda m: m.group(1) if m else None)(re.search(r"\b(one|two|three) coat", t)),
+        "ptype": (lambda m: m.group(0) if m else None)(re.search(r"plastic|oil|enamel|varnish|quart|anti ?r[ue]st", t)),
+        "batch": bool(re.search(r"kg ?/ ?m|batch|truck mix", t)),
+        "dismantle": bool(re.search(r"dismant|remov\w* (?:of )?form|striking", t)),
         "words": set(re.findall(r"[a-z]{4,}", t)),
     }
 
@@ -3563,11 +3641,20 @@ def _auto_score(b, s):
     """ትንሽ ነጥብ = የቀረበ። None = ፈጽሞ የማይስማማ"""
     if b["kind"] != s["kind"]:
         return None
+    # ግሬድ ያልተጠቀሰ ኮንክሪት አይገመትም፤ ተጠቃሚው ይምረጥ
+    if b["kind"] == "concrete" and b["grade"] is None:
+        return None
     if b["kind"] == "excav" and b["soil"] != s["soil"]:
         return None
     if b["kind"] in ("pipe", "rebar") and (b["dia"] is None or s["dia"] is None or b["pipe"] != s["pipe"]):
         return None
     score = 100 * (b["method"] != s["method"])
+    if b["tail"] == s["tail"]:                  # ስሙ በትክክል ከስታንዳርዱ ጋር አንድ ነው
+        score -= 1000
+    # ከፍታ/ጥልቀት (>3m፣ <2m)፣ ከዚያ ሌሎች ቁጥሮች (ርቀት፣ መጠን፣ ጌጅ)
+    if b["bounds"]:
+        score += 6 * len(b["bounds"] ^ s["bounds"])
+    score += 2 * len(b["numset"] ^ s["numset"])
     for key, weight in (("grade", 10), ("dia", 1), ("thick", 5)):
         if b[key] is not None and s[key] is not None:
             score += weight * abs(b[key] - s[key])
@@ -3585,6 +3672,16 @@ def _auto_score(b, s):
         score += 15
     if b["kind"] == "pipe" and b["waste"] != s["waste"]:
         score += 10
+    if b["kind"] == "rebar" and b["high"] != s["high"]:
+        score += 5
+    if b["dismantle"] != s["dismantle"]:
+        score += 50
+    if b["coats"] and s["coats"] and b["coats"] != s["coats"]:
+        score += 8
+    if b["kind"] == "paint" and b["ptype"] and b["ptype"] != s["ptype"]:
+        score += 20
+    if b["kind"] == "concrete" and b["batch"] != s["batch"]:
+        score += 3
     return score - len(b["words"] & s["words"])
 
 
@@ -3595,15 +3692,18 @@ def boq_auto(uid, b):
     with db() as c:
         cur = c.cursor()
         cur.execute("SELECT code, name, unit FROM std_items ORDER BY code")
-        std = [(r["code"], _norm_unit(r["unit"]), _auto_info(r["name"])) for r in cur.fetchall()]
+        std = [(r["code"], _norm_unit(r["unit"]), _auto_info(r["name"], _norm_unit(r["unit"])))
+               for r in cur.fetchall()]
         cur.execute("""SELECT id, description, unit FROM boq_items
-                       WHERE project_id=%s AND std_code IS NULL""", (pid,))
+                       WHERE project_id=%s AND (std_code IS NULL OR std_auto)""", (pid,))
         for it in cur.fetchall():
-            info, unit = _auto_info(it["description"]), _norm_unit(it["unit"])
+            unit = _norm_unit(it["unit"])
+            info = _auto_info(it["description"], unit)
+            sections = _AUTO_SECTIONS.get(info["kind"], ())      # መጀመሪያ ዋናው ኮድ
             found = []
             if info["kind"]:
                 for code, u, s in std:
-                    if u == unit:
+                    if u == unit and code.split("-")[1] in sections:
                         score = _auto_score(info, s)
                         if score is not None:
                             found.append((score, code))
@@ -3612,6 +3712,7 @@ def boq_auto(uid, b):
                             (min(found)[1], it["id"]))
                 filled += 1
             else:
+                cur.execute("UPDATE boq_items SET std_code=NULL, std_auto=FALSE WHERE id=%s", (it["id"],))
                 missed += 1
     return {"filled": filled, "missed": missed}
 
@@ -3648,6 +3749,8 @@ POST_PERM = {"/api/move": "move", "/api/move_many": "move", "/api/undo": "move",
              "/api/transfer": "request", "/api/decide": "move",
              "/api/product/update": None, "/api/role": None, "/api/sub": None,
              "/api/send_xlsx": None, "/api/project_xlsx": None}
+
+ACTION_PERM.update({"people_add": "hr", "mach_add": "machine"})
 
 def _setting(role, perm, default):
     with db() as c:
@@ -4077,7 +4180,15 @@ async def api_std_calc(request):
 
 async def serve_app(request):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
-    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+    with open(path, encoding="utf-8-sig") as f:
+        page = f.read()
+    button = ("""<button type="button" onclick="location.href='/home?go=pick'+location.hash" """
+              """style="position:fixed;right:12px;bottom:76px;z-index:99;width:auto;padding:12px 16px;border:0;"""
+              """border-radius:24px;background:#2563eb;color:#fff;font-weight:600;box-shadow:0 3px 10px #0005">"""
+              """☑️ በቲክ ጨምር</button>""")
+    head, tag, tail = page.rpartition("</body>")
+    page = head + button + tag + tail if tag else page + button
+    return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
 
 # ============================== ሚኒ አፕ /home (ስሪት 2.5) ==============================
 async def serve_home(request):
@@ -4149,7 +4260,7 @@ function home(v){
   if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
   menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
 const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
-const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView]]);
+const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView],["☑️ ሠራተኛ · ማሽነሪ በቲክ",pickView]]);
 const reportMenu=v=>menu(v,[["📈 ዕለታዊ ማጠቃለያ",daily],["🧾 ታሪክ",history],["📑 ኤክሴል · ምዝገባ",excel]]);
 
 function storeSelect(v,onChange,list=STORES){
@@ -4320,6 +4431,38 @@ function excel(v){return storeSelect(v,async sid=>{
   $("freq").value=sub.freq;$("freq").onchange=async()=>{await api("/api/sub",{store_id:sid,freq:$("freq").value});say("✅ ተቀምጧል")};
   on($("xl"),async()=>{await api("/api/send_xlsx",{store_id:sid});say("✅ ወደ ቻቱ ተልኳል")})})}
 
+/* ---------- በቲክ መመዝገብ ---------- */
+async function pickView(v){
+  const s=await projectSelect(v,["admin","manager","keeper","office_eng","site_eng"]);if(!s)return;
+  const load=async()=>{
+    localStorageSet("project",s.value);const pid=+s.value,box=$("body");box.textContent="⏳";$("bar").style.display="none";
+    const meta=await hr("pick_meta",{project_id:pid});if(+s.value!=pid)return;
+    const tabs=[...(meta.can_people?[["staff","👔 ስታፍ"],["daily","👷 የቀን ሠራተኛ"]]:[]),...(meta.can_machine?[["machine","🚜 ማሽነሪ"]]:[])];
+    if(!tabs.length){box.innerHTML='<div class="card">ለመመዝገብ ፈቃድ የለዎትም።</div>';return}
+    let kind=tabs[0][0];const sel=new Map();
+    box.innerHTML='<div class="row" id="kinds"></div><input id="pq" placeholder="🔎 ፈልግ"><div class="card" id="rows"></div><input id="nw" placeholder="ዝርዝሩ ውስጥ የሌለ ስም"><button class="sec" id="add">➕ ጨምር</button>';
+    const save=async()=>{
+      const rows=[...sel].map(([title,x])=>({title,...x}));
+      if(!rows.length)return say("ከዝርዝሩ ይምረጡ");
+      if(rows.some(r=>!(num(r.count)>=1)))return say("ብዛት ያስገቡ");
+      if(!await ask(rows.reduce((n,r)=>n+Math.floor(num(r.count)),0)+" ይመዝገብ?"))return;
+      const res=await hr(kind=="machine"?"mach_add":"people_add",{project_id:pid,emp_type:kind,rows:rows.map(r=>({...r,count:Math.floor(num(r.count))}))});
+      await load();say(`✅ ${res.saved} ተመዝግቧል`)};
+    const total=()=>footer(`የተመረጡ: ${sel.size}`,save);
+    const list=()=>{const q=$("pq").value.trim().toLowerCase(),have=meta.have[kind];
+      $("rows").innerHTML=meta.lists[kind].map((t,i)=>{if(q&&!t.toLowerCase().includes(q))return "";const x=sel.get(t);
+        const inp=(f,label,mode)=>`<div><small>${label}</small><input ${mode?'inputmode="decimal"':""} data-f="${f}" data-i="${i}" value="${esc(x[f]??"")}"></div>`;
+        return `<div><label class="li"><input type="checkbox" data-i="${i}" ${x?"checked":""}><span class="t">${esc(t)}${have[t]?` <small>(ተመዝግቧል: ${have[t]})</small>`:""}</span></label>${x?`<div class="in row">${inp("count","ብዛት",1)}${inp("name",kind=="machine"?"ስም / ሰሌዳ (አማራጭ)":"ሙሉ ስም (አማራጭ)")}${kind!="machine"?`<div><small>ጾታ</small><select data-f="gender" data-i="${i}"><option value="M">ወንድ</option><option value="F" ${x.gender=="F"?"selected":""}>ሴት</option></select></div>`:""}${meta.money?inp("rate",kind=="machine"?"የቀን ዋጋ":"የቀን አበል",1):""}</div>`:""}</div>`}).join("")||"<small>አልተገኘም</small>";
+      $("rows").querySelectorAll("[type=checkbox]").forEach(e=>e.onchange=()=>{const t=meta.lists[kind][e.dataset.i];e.checked?sel.set(t,{count:"1",name:"",gender:"M",rate:""}):sel.delete(t);list();total()});
+      $("rows").querySelectorAll("[data-f]").forEach(e=>e.oninput=()=>{sel.get(meta.lists[kind][e.dataset.i])[e.dataset.f]=e.value})};
+    const bar=()=>{$("kinds").innerHTML=tabs.map(([k,l])=>`<button class="sec${k==kind?" on":""}" data-k="${k}">${l}</button>`).join("");
+      $("kinds").querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{kind=b.dataset.k;sel.clear();bar();list();total()})};
+    $("pq").oninput=list;
+    $("add").onclick=()=>{const t=$("nw").value.trim().slice(0,60);if(!t)return say("ስሙን ይጻፉ");
+      if(!meta.lists[kind].includes(t))meta.lists[kind].push(t);sel.set(t,{count:"1",name:"",gender:"M",rate:""});$("nw").value="";$("pq").value="";list();total()};
+    bar();list();total()};
+  s.onchange=load;await load()}
+
 /* ---------- አስተዳደር ---------- */
 function adminMenu(v){
   const list=[["👥 ቡድንና ሚና",team]];
@@ -4343,7 +4486,7 @@ function team(v){
 
 async function loadBase(){[META,STORES]=await Promise.all([api("/api/meta"),api("/api/stores")])}
 tg&&tg.BackButton&&tg.BackButton.onClick(back);
-loadBase().then(()=>go("ዋና ገጽ",home)).catch(e=>$("view").textContent="❌ "+e.message);
+loadBase().then(()=>{go("ዋና ገጽ",home);if(new URLSearchParams(location.search).get("go")=="pick")go("በቲክ መመዝገብ",pickView)}).catch(e=>$("view").textContent="❌ "+e.message);
 </script></body></html>
 '''
 
@@ -4441,16 +4584,28 @@ def dcba_suggest(uid, b):
             for (cat, name), (n, unit) in _std_resources(it).items()]
 
 # ---------- ሳምንታዊ / ወርሃዊ ----------
+# የሪፖርት ሳምንት፦ 26–2፣ 3–9፣ 10–16፣ 17–22፣ 23–25። ወሩ ከ26 እስከ 25 ነው (ጳጉሜ በሳምንት 1)
+def _week_no(g):
+    d, m, _ = ethiopian_date(g)
+    if m == 13 or d >= 26 or d <= 2:
+        return 1
+    return 2 if d <= 9 else 3 if d <= 16 else 4 if d <= 22 else 5
+
 def _period_range(kind, day):
-    if kind == "week":                               # ከሰኞ እስከ እሑድ
-        start = day - timedelta(days=day.weekday())
-        return start, start + timedelta(days=6)
-    if kind != "month":
+    if kind not in ("week", "month"):
         raise HRError("ሳምንታዊ ወይም ወርሃዊ ይምረጡ")
-    d, m, _ = ethiopian_date(day)                    # የኢትዮጵያ ወር
-    start = end = day - timedelta(days=d - 1)
-    while ethiopian_date(end + timedelta(days=1))[1] == m:
-        end += timedelta(days=1)
+    one = timedelta(days=1)
+    start = end = day
+    if kind == "week":
+        while _week_no(start - one) == _week_no(day):
+            start -= one
+        while _week_no(end + one) == _week_no(day):
+            end += one
+    else:
+        while not (_week_no(start - one) == 5 and _week_no(start) == 1):
+            start -= one
+        while not (_week_no(end) == 5 and _week_no(end + one) == 1):
+            end += one
     return start, end
 
 def _et(d):
@@ -4500,16 +4655,18 @@ def dcba_period(uid, b):
                 "profit": round(inc - cost, 2)}
     if kind == "week":
         week = ("ሰኞ", "ማክሰኞ", "ረቡዕ", "ሐሙስ", "ዓርብ", "ቅዳሜ", "እሑድ")
-        rows = [row(f"{week[i]} {_et(d)}", *days.get(d, (0, 0)))
-                for i, d in enumerate(start + timedelta(days=n) for n in range(7))]
+        rows = [row(f"{week[d.weekday()]} {_et(d)}", *days.get(d, (0, 0)))
+                for d in (start + timedelta(days=n) for n in range((end - start).days + 1))]
     else:
-        rows, d, no = [], start, 1
+        rows, d = [], start
         while d <= end:
-            last = min(end, d + timedelta(days=6 - d.weekday()))
+            no, last = _week_no(d), d
+            while last < end and _week_no(last + timedelta(days=1)) == no:
+                last += timedelta(days=1)
             inc = sum(v[0] for k, v in days.items() if d <= k <= last)
             cost = sum(v[1] for k, v in days.items() if d <= k <= last)
             rows.append(row(f"ሳምንት {no} ({_et(d)} – {_et(last)})", inc, cost))
-            d, no = last + timedelta(days=1), no + 1
+            d = last + timedelta(days=1)
     cats = {}
     for r in names.values():
         cats[r["category"]] = cats.get(r["category"], 0) + r["amount"]
@@ -4559,6 +4716,106 @@ def period_xlsx(uid, b):
 
 HR_ACTIONS.update({"dcba_add_many": dcba_add_many, "dcba_suggest": dcba_suggest,
                    "dcba_period": dcba_period})
+
+# ---------- ከዝርዝር በቲክ መመዝገብ ----------
+PICK_LISTS = {
+    "staff": ["ፕሮጀክት ኃላፊ", "ምክትል ፕሮጀክት ኃላፊ", "ሳይት መሐንዲስ", "ኦፊስ መሐንዲስ", "ሰርቬየር", "ኮንስትራክሽን ፎርማን",
+              "ጄነራል ፎርማን", "ስቶር ማን", "ካሼር", "አካውንታንት", "ግዥ ሠራተኛ", "የሰው ኃይል ባለሙያ", "ታይም ኪፐር",
+              "የደህንነት (Safety) ባለሙያ", "መካኒክ", "ኤሌክትሪሽያን", "ሾፌር", "ኦፕሬተር", "ጸሐፊ", "ጽዳት", "ምግብ አብሳይ"],
+    "daily": ["የቀን ሠራተኛ", "አናጢ", "ግንበኛ", "ብረት ሠሪ (ባር ቤንደር)", "ለሳኝ", "ቀለም ቀቢ", "ንጣፍ (ታይል) ሠሪ", "ቧንቧ ሠራተኛ",
+              "ኤሌክትሪክ ሠራተኛ", "ብየዳ ሠራተኛ", "ኮንክሪት ሠራተኛ", "ቁፋሮ ሠራተኛ", "ድንጋይ ጠራቢ", "ሚክሰር ኦፕሬተር",
+              "ቫይብሬተር ኦፕሬተር", "ውሃ አጠጪ (Curing)", "ጋንግ ሊደር", "ጥበቃ", "ረዳት"],
+    "machine": ["Excavator", "Dozer", "Loader", "Grader", "Roller", "Backhoe Loader", "Dump Truck", "Water Truck",
+                "Fuel Truck", "Crane Truck", "Truck Mixer", "Concrete Mixer", "Batching Plant", "Vibrator",
+                "Compactor", "Jack Hammer", "Compressor Pump", "Dewatering Pump", "Generator",
+                "Welding Generator", "HDPE Welding Machine", "AC Welding Machine", "Light Vehicle"],
+}
+
+def pick_meta(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, ALL_ROLES)
+    lists = {k: list(v) for k, v in PICK_LISTS.items()}
+    have = {k: {} for k in lists}
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT emp_type AS kind, TRIM(job_position) AS title, COUNT(*) AS n FROM hr_employees
+                       WHERE project_id=%s AND active AND TRIM(COALESCE(job_position,''))<>''
+                       GROUP BY 1, 2""", (pid,))
+        found = cur.fetchall()
+        cur.execute("""SELECT 'machine' AS kind, COALESCE(NULLIF(TRIM(kind),''), name) AS title, COUNT(*) AS n
+                       FROM hr_machinery WHERE project_id=%s AND active GROUP BY 2""", (pid,))
+        found += cur.fetchall()
+    for r in found:
+        kind = r["kind"] if r["kind"] in lists else "staff"
+        if r["title"] not in lists[kind]:
+            lists[kind].append(r["title"])
+        have[kind][r["title"]] = r["n"]
+    return {"lists": lists, "have": have, "can_people": role in EDIT_ROLES,
+            "can_machine": role in MACH_ROLES, "money": role in PAY_ROLES}
+
+def _pick_rows(b):
+    rows = b.get("rows")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 60:
+        raise HRError("ከዝርዝሩ ይምረጡ")
+    out = []
+    for r in rows:
+        title = " ".join(str(r.get("title") or "").split())[:60]
+        count = _int(r.get("count") or 1, "ብዛት")
+        if not title or not 1 <= count <= 100:
+            raise HRError("ብዛት ከ1 እስከ 100 መሆን አለበት")
+        name = " ".join(str(r.get("name") or "").split())[:80]
+        out.append((title, count, name, r))
+    return out
+
+def _numbered(used, base, count):
+    """የተያዘ ስም ሳይደግም: ግንበኛ 1, ግንበኛ 2 ..."""
+    if count == 1 and base not in used:
+        used.add(base)
+        return [base]
+    names, n = [], 1
+    while len(names) < count:
+        if f"{base} {n}" not in used:
+            names.append(f"{base} {n}")
+            used.add(names[-1])
+        n += 1
+    return names
+
+def people_add(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, EDIT_ROLES)
+    kind = "daily" if b.get("emp_type") == "daily" else "staff"
+    saved = 0
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT full_name FROM hr_employees WHERE project_id=%s AND active", (pid,))
+        used = {r["full_name"] for r in cur.fetchall()}
+        for title, count, name, r in _pick_rows(b):
+            gender = "F" if r.get("gender") == "F" else "M"
+            rate = _money(r.get("rate"), "አበል") if role in PAY_ROLES else 0
+            for full in _numbered(used, name or title, count):
+                cur.execute("""INSERT INTO hr_employees (project_id, full_name, gender, job_position,
+                                   emp_type, per_diem) VALUES (%s,%s,%s,%s,%s,%s)""",
+                            (pid, full, gender, title, kind, rate))
+                saved += 1
+    return {"ok": True, "saved": saved}
+
+def mach_add(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    role = _need(uid, pid, MACH_ROLES)
+    saved = 0
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM hr_machinery WHERE project_id=%s AND active", (pid,))
+        used = {r["name"] for r in cur.fetchall()}
+        for title, count, name, r in _pick_rows(b):
+            rate = _money(r.get("rate"), "ዋጋ") if role in PAY_ROLES else 0
+            for full in _numbered(used, name or title, count):
+                cur.execute("""INSERT INTO hr_machinery (project_id, name, kind, day_rate)
+                               VALUES (%s,%s,%s,%s)""", (pid, full, title, rate))
+                saved += 1
+    return {"ok": True, "saved": saved}
+
+HR_ACTIONS.update({"pick_meta": pick_meta, "people_add": people_add, "mach_add": mach_add})
 
 async def serve_health(request):
     return web.Response(text="ok")

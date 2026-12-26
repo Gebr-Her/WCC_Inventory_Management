@@ -38,7 +38,7 @@ import psycopg2
 import psycopg2.extras
 from aiohttp import web
 from telegram import (Update, InlineKeyboardButton, InlineKeyboardMarkup,
-                      WebAppInfo)
+                      WebAppInfo, LoginUrl)
 from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           MessageHandler, ContextTypes, filters,
                           ConversationHandler)
@@ -1193,6 +1193,32 @@ BACK = [InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]
 def _btn(text, data):
     return InlineKeyboardButton(text, callback_data=data)
 
+WEB_DIRECT = False      # @BotFather /setdomain ከተደረገ main() ውስጥ True ይሆናል
+
+def web_button(app_url):
+    """«🌐 ዌብ»: ዌብሳይቱን ቀጥታ ይከፍታል፤ ዶሜኑ ካልተመዘገበ በድሮው አገናኝ"""
+    if WEB_DIRECT:
+        return InlineKeyboardButton("🌐 ዌብ", login_url=LoginUrl(app_url + "/tg-login"))
+    return _btn("🌐 ዌብ", "web:link")
+
+async def check_web_domain(bot):
+    """ዶሜኑ ሳይመዘገብ login_url ቁልፍ ከተላከ ምናሌው በሙሉ አይላክም፤ ስለዚህ መጀመሪያ ይሞከራል"""
+    global WEB_DIRECT
+    app_url = re.sub(r"/(home|app)?(\?.*)?$", "", PUBLIC_URL.strip().strip('"'))
+    try:
+        m = await bot.send_message(
+            SUPER_ADMIN, "🌐 የዌብ አዝራር ሙከራ", disable_notification=True,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "🌐 ዌብ", login_url=LoginUrl(app_url + "/tg-login"))]]))
+    except Exception as e:
+        log.warning("ዌብ ቀጥታ አይከፈትም፤ @BotFather ላይ /setdomain ያድርጉ: %s", e)
+        return
+    WEB_DIRECT = True
+    try:
+        await m.delete()
+    except Exception as e:
+        log.warning("የሙከራ መልእክት አልጠፋም: %s", e)
+
 def main_menu(uid):
     """ዋና አስተዳደር: ሁሉም ነገር በሚኒ አፕ፤ የቻት አስተዳደርው ለመጠባበቂያ"""
     app_url = re.sub(r"/(home|app)?(\?.*)?$", "", PUBLIC_URL.strip().strip('"'))
@@ -1202,7 +1228,7 @@ def main_menu(uid):
         [InlineKeyboardButton("📊 ሚኒ አፕ ክፈት", web_app=WebAppInfo(url=app_url + "/home?v=1"))],
         [_btn("🆔 አይዲ", "id:show")]
         + ([_btn("☰ የቻት አስተዳደር", "grp:chat")] if is_admin(uid) else []),
-        [_btn("🌐 ዌብ", "web:link")],
+        [web_button(app_url)],
     ])
 
 def chat_menu(uid):
@@ -5077,6 +5103,34 @@ def register_web(app_globals, web_app, bot_app):
                     '<button>አስቀምጥ</button></form>'
                     '<p><a href="/home">ወደ ዋና ገጽ</a> · <a href="/logout">ውጣ</a></p>')
 
+    async def tg_login(request):
+        """ከ«🌐 ዌብ» አዝራር: ማንነቱን ቴሌግራም በፊርማ ያረጋግጣል"""
+        data = dict(request.query)
+        their = data.pop("hash", "")
+        check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+        secret = hashlib.sha256(app_globals["BOT_TOKEN"].encode()).digest()
+        mine = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        try:
+            fresh = time.time() - int(data.get("auth_date", "0")) < LINK_AGE
+            uid = int(data.get("id", "0"))
+        except ValueError:
+            fresh, uid = False, 0
+        if not (fresh and uid and hmac.compare_digest(mine.encode(), their.encode())):
+            return page("<p>ከቴሌግራም ቦቱ ላይ «🌐 ዌብ» የሚለውን እንደገና ይጫኑ።</p>", 401)
+        with db() as c:
+            cur = c.cursor()
+            cur.execute("SELECT 1 FROM users WHERE tg_id=%s", (uid,))
+            known = cur.fetchone()
+            cur.execute("SELECT 1 FROM web_accounts WHERE user_id=%s", (uid,))
+            registered = cur.fetchone()
+        if not known:
+            return page("<p>መጀመሪያ ቦቱ ላይ /start ይበሉ።</p>", 403)
+        if registered:                          # ኢሜልና የይለፍ ቃል ይጠይቃል
+            raise web.HTTPSeeOther("/login")
+        resp = start_session(uid)               # አዲስ ሰው ኢሜሉን ያስመዘግባል
+        resp.headers["Location"] = "/account"
+        return resp
+
     async def account_get(request):
         if session_uid(request) is None:
             raise web.HTTPSeeOther("/login")
@@ -5130,6 +5184,7 @@ def register_web(app_globals, web_app, bot_app):
     bot_app.add_handler(CallbackQueryHandler(cmd_web, pattern=r"^web:link$"))
     web_app.add_routes([web.get("/login", login_get), web.post("/login", login_post),
                         web.post("/login/email", email_login),
+                        web.get("/tg-login", tg_login),
                         web.get("/account", account_get), web.post("/account", account_post),
                         web.get("/logout", logout)])
     # ዌብሳይት ላይ ብቻ (ቴሌግራም ውስጥ አይደለም) የመለያ አገናኝ ይታያል
@@ -5147,6 +5202,7 @@ async def main():
     xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
     await bot_app.initialize()
     await bot_app.start()
+    await check_web_domain(bot_app.bot)
     await bot_app.updater.start_polling(drop_pending_updates=True)
 
     web_app["bot"] = bot_app.bot

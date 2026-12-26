@@ -1018,11 +1018,14 @@ async function stdSearch() {
     const rows = await api("/api/std/search?q=" + encodeURIComponent($("std_q").value.trim()));
     if (seq !== stdFindSeq) return;
     stdFound = rows;
-    $("std_list").innerHTML = rows.length ? rows.map((r, i) => `
-      <div class="row" onclick="stdPick(${i})"><div><div class="nm">${esc(r.name)}</div>
-      <div class="sub">${esc(r.code)}</div></div><div class="mini">${esc(r.unit)}</div></div>`).join("")
-      + (rows.length === 40 ? '<div class="note">ለማጥበብ ተጨማሪ ቃል ይጻፉ።</div>' : "")
-      : stdMsg("አልተገኘም። ስሞቹ በእንግሊዝኛ ስለሆኑ በእንግሊዝኛ ይፈልጉ።");
+    const groups = new Map(), searching = $("std_q").value.trim() !== "";
+    rows.forEach((r, i) => { const k = r.section || "ሌላ"; groups.has(k) || groups.set(k, []); groups.get(k).push([r, i]); });
+    $("std_list").innerHTML = [...groups].map(([sec, L]) => `<details ${searching ? "open" : ""}>
+      <summary class="hrsec">${esc(sec)} <span class="mini">(${L.length})</span></summary>` + L.map(([r, i]) => `
+      <div class="row" onclick="stdPick(${i})"><div><div class="nm">${esc(r.code)}</div>
+      <div class="sub">${esc(r.name)}</div></div><div class="mini">${esc(r.unit)}</div></div>`).join("") + "</details>").join("")
+      || stdMsg("አልተገኘም። ስሞቹ በእንግሊዝኛ ስለሆኑ በእንግሊዝኛ ይፈልጉ።");
+    if (searching && rows.length === 40) $("std_list").insertAdjacentHTML("beforeend", '<div class="note">ለማጥበብ ተጨማሪ ቃል ይጻፉ።</div>');
   } catch (e) { if (seq === stdFindSeq) $("std_list").innerHTML = stdMsg("❌ " + e.message); }
 }
 function stdPick(i) {
@@ -1030,7 +1033,7 @@ function stdPick(i) {
   $("std_name").textContent = stdItem.name;
   $("std_code").textContent = stdItem.code;
   $("std_qlabel").textContent = "የሥራ መጠን (" + stdItem.unit + ")";
-  $("std_qty").value = ""; $("std_days").value = "";
+  $("std_qty").value = "1"; $("std_days").value = "";
   $("std_find").style.display = "none"; $("std_calc").style.display = "block";
   $("stdpage").scrollTop = 0;
   stdCompute();
@@ -1912,13 +1915,22 @@ async function periodView(v){
   s.onchange=load;$("day").onchange=load;await load()}
 
 function stdView(v){
-  v.innerHTML='<input id="q" placeholder="🔎 የሥራ ስም ወይም ኮድ"><div id="res"></div>';let timer,seq=0;
-  $("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(async()=>{const me=++seq,rows=await api("/api/std/search?q="+encodeURIComponent($("q").value));if(me!=seq)return;
-    $("res").innerHTML=rows.map((r,i)=>`<button class="sec" data-i="${i}" style="text-align:left">${esc(r.code)} · ${esc(r.name)} <small>(${esc(r.unit)})</small></button>`).join("");
-    $("res").querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>{const r=rows[b.dataset.i];
-      $("res").innerHTML=`<div class="card"><b>${esc(r.code)}</b><br>${esc(r.name)}<div class="row"><input id="qty" inputmode="decimal" placeholder="መጠን (${esc(r.unit)})"><button id="calc">አስላ</button></div><div id="need"></div></div>`;
-      on($("calc"),async()=>{const d=await api(`/api/std/calc?code=${encodeURIComponent(r.code)}&qty=${num($("qty").value)}`);
-        $("need").innerHTML=d.rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}</span><b>${fmt(x.need)} ${esc(x.unit||"")}</b></div>`).join("")})})},350)}}
+  v.innerHTML='<input id="q" placeholder="🔎 ኮድ ወይም የሥራ ስም (አማራጭ)"><div id="res">⏳</div><div id="one"></div>';let all=[],seq=0;
+  const list=()=>{const words=$("q").value.trim().toLowerCase().split(/\s+/).filter(Boolean),groups=new Map();
+    $("one").innerHTML="";$("res").style.display="";
+    all.filter(r=>{const t=(r.code+" "+r.name+" "+(r.section||"")).toLowerCase();return words.every(w=>t.includes(w))})
+      .forEach(r=>{const k=r.section||"ሌላ";groups.has(k)||groups.set(k,[]);groups.get(k).push(r)});
+    $("res").innerHTML=[...groups].map(([s,L])=>`<details class="card" ${words.length?"open":""}><summary>${esc(s)} <small>(${L.length})</small></summary>${L.map(r=>`<button class="sec" data-c="${esc(r.code)}" style="text-align:left">${esc(r.code)} · ${esc(r.name)} <small>(${esc(r.unit)})</small></button>`).join("")}</details>`).join("")||"<small>አልተገኘም</small>";
+    $("res").querySelectorAll("[data-c]").forEach(e=>e.onclick=()=>pick(all.find(r=>r.code==e.dataset.c)))};
+  const pick=r=>{$("res").style.display="none";
+    $("one").innerHTML=`<button class="sec" id="toList">⬅️ የኮዶች ዝርዝር</button><div class="card"><b>${esc(r.code)}</b><br>${esc(r.name)}<br><small>መጠን (${esc(r.unit)})</small><input id="qty" inputmode="decimal" value="1"><div id="need">⏳</div></div>`;
+    $("toList").onclick=()=>{seq++;$("one").innerHTML="";$("res").style.display=""};
+    const calc=async()=>{const me=++seq,q=num($("qty").value);if(!(q>0)){$("need").innerHTML="<small>መጠኑን ይጻፉ</small>";return}
+      const d=await api(`/api/std/calc?code=${encodeURIComponent(r.code)}&qty=${q}`);if(me!=seq||!$("need"))return;
+      $("need").innerHTML=d.rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}</span><b>${(+x.need).toLocaleString("en-US",{maximumFractionDigits:5})} ${esc(x.unit||"")}</b></div>`).join("")||"<small>ኖርም አልተቀመጠም</small>"};
+    $("qty").oninput=calc;calc();host.scrollTop=0};
+  $("q").oninput=list;
+  return api("/api/std/search?q=").then(rows=>{all=rows;list()})}
 
 /* ---------- ሪፖርት ---------- */
 function daily(v){return storeSelect(v,async sid=>{const d=await api("/api/summary/"+sid);$("body").innerHTML=`<div class="card" style="white-space:pre-wrap">${esc(d.text)}</div>`})}
@@ -1943,7 +1955,7 @@ function addForm(fields,what){return v=>{
   v.innerHTML=fields.map(([k,l,opts])=>`<small>${l}</small>`+(opts?`<select data-k="${k}">${opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`:`<input data-k="${k}">`)).join("")+'<button id="add">➕ ጨምር</button>';
   on($("add"),async()=>{const body={what};v.querySelectorAll("[data-k]").forEach(e=>body[e.dataset.k]=e.value);
     await api("/api/admin",body);await loadBase();say("✅ ተጨምሯል");back()})}}
-function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት ምናሌ → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
+function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት አስተዳደር → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
 function team(v){
   return storeSelect(v,async sid=>{
     const rows=await api("/api/members/"+sid);

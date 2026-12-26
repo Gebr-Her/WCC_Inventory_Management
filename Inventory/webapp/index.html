@@ -98,7 +98,7 @@ body { padding-bottom: 130px; }
 </head>
 <body>
 <header>
-  <h1>🏗 ፕሮጀክት ማኔጀር</h1>
+  <h1>🏗 ፕሮጀክት ማኔጀር <button class="btn ghost sm" id="hubbtn" style="float:right">🏠 ዋና ገጽ</button></h1>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
     <select id="store" style="flex:1 0 100%"></select>
     <button class="btn ghost" id="newproj" style="display:none;white-space:nowrap">➕</button>
@@ -261,7 +261,7 @@ let hrErr = "";                          // የሰው ኃይል ባክኤንድ 
 async function api(path, opt = {}) {
   const r = await fetch(path, { headers: H, ...opt });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText || ("HTTP " + r.status));
+  if (!r.ok) throw new Error(j.error || (r.status + " " + path));
   return j;
 }
 const isManager = () => data && ["manager", "viewer"].includes(data.role);
@@ -1700,6 +1700,263 @@ async function permOpen() {
 $("permbtn").onclick = permOpen;
 
 init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
+</script>
+<!-- ===== ዋና ገጽ ===== -->
+<div id="hub"></div>
+<template id="hubtpl"><style>
+:host{position:fixed;inset:0;z-index:1000;overflow-y:auto;display:block;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;--bg:var(--tg-theme-bg-color,#f4f6fa);--card:var(--tg-theme-secondary-bg-color,#fff);--ink:var(--tg-theme-text-color,#17202e);--mute:var(--tg-theme-hint-color,#6b7688);--blue:var(--tg-theme-button-color,#2a7de1);--line:#9aa6b844}
+*{box-sizing:border-box}#wrap{padding:12px 12px 90px}
+h2{font-size:17px;margin:8px 0}h3{font-size:14px;margin:14px 0 4px}small,label{color:var(--mute);font-size:12px}
+select,input,textarea,button{width:100%;font:inherit;padding:10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink);margin:4px 0}
+button{background:var(--blue);color:#fff;border:0;font-weight:600}button.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+button.on{background:var(--blue);color:#fff}button:disabled{opacity:.5}
+.row{display:flex;gap:6px}.row>*{flex:1;min-width:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid button{padding:18px 8px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.card{background:var(--card);border-radius:12px;padding:10px 12px;margin:8px 0}
+.li{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:9px 0}.li>input[type=checkbox]{width:22px;height:22px;flex:none;margin:0}
+.li .t{flex:1;min-width:0;overflow-wrap:anywhere}.li button{width:auto;padding:5px 10px}
+.in{padding:0 0 8px 32px}label.li{color:var(--ink);font-size:15px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:6px 5px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}td:first-child,th:first-child{text-align:left;white-space:normal}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:8px 12px;display:none}
+.neg{color:#d33}
+</style><div id="wrap">
+<div class="row" id="top" style="align-items:center"><h2 id="title">ዋና ገጽ</h2></div>
+<div id="view">⏳</div>
+<div class="bar" id="bar"><small id="total"></small><button id="save">✅ መዝግብ</button></div>
+</div></template>
+<script>
+(()=>{
+const HASH=location.hash;
+const tg=window.Telegram&&window.Telegram.WebApp;
+const host=document.getElementById("hub"),root=host.attachShadow({mode:"open"});
+root.innerHTML=document.getElementById("hubtpl").innerHTML;
+function closeHub(){host.style.display="none";tg&&tg.BackButton&&tg.BackButton.hide();const v=document.getElementById("store").value;v&&choose(v)}
+function openHub(){host.style.display="block";STACK=[];loadBase().then(()=>go("ዋና ገጽ",home))}
+document.getElementById("hubbtn").onclick=openHub;
+const $=id=>root.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=n=>(+n).toLocaleString("en-US",{maximumFractionDigits:2});
+const num=v=>parseFloat(String(v).replace(/,/g,""))||0;
+const say=m=>tg&&tg.showAlert&&tg.isVersionAtLeast("6.2")?tg.showAlert(m):alert(m);
+const ask=m=>new Promise(r=>tg&&tg.showConfirm&&tg.isVersionAtLeast("6.2")?tg.showConfirm(m,r):r(confirm(m)));
+const ROLES={manager:"ፕሮጀክት ኃላፊ",keeper:"ስቶር ማን",office_eng:"ኦፊስ መሐንዲስ",site_eng:"ሳይት መሐንዲስ",cashier:"ካሼር",viewer:"ተመልካች"};
+let META={},STORES=[],PROJECTS=[],ME=tg?.initDataUnsafe?.user?.id;
+
+async function api(url,body){
+  const r=await fetch(url,{method:body?"POST":"GET",headers:{"Content-Type":"application/json","X-Init-Data":tg?tg.initData:""},body:body?JSON.stringify(body):undefined});
+  const txt=await r.text();let j;try{j=JSON.parse(txt)}catch{j={error:r.status==401?"ከቴሌግራም ቦቱ ውስጥ ይክፈቱ":"ስህተት "+r.status+" "+url}}
+  if(!r.ok){say(j.error||"ስህተት");throw new Error(j.error)}return j}
+const hr=(a,b={})=>api("/api/hr/"+a,b);
+async function busy(btn,fn){if(btn.disabled)return;btn.disabled=true;try{await fn()}finally{btn.disabled=false}}
+function on(el,fn){el&&(el.onclick=()=>busy(el,fn))}
+
+/* ---------- ገጾችን መቀያየር ---------- */
+let STACK=[];
+function go(title,fn){STACK.push([title,fn]);draw()}
+function back(){STACK.pop();draw()}
+async function draw(){
+  const [title,fn]=STACK[STACK.length-1];$("title").textContent=title;$("bar").style.display="none";
+  if(tg&&tg.BackButton){STACK.length>1?tg.BackButton.show():tg.BackButton.hide()}
+  $("back")?.remove();
+  if(STACK.length>1){const b=document.createElement("button");b.id="back";b.className="sec";b.textContent="⬅️";b.style.cssText="flex:none;width:auto";b.onclick=back;$("top").prepend(b)}
+  const v=document.createElement("div");v.id="view";v.textContent="⏳";$("view").replaceWith(v);host.scrollTop=0;
+  try{await fn(v)}catch(e){v.innerHTML='<div class="card">❌ '+esc(e.message)+"</div>"}}
+function menu(v,list){v.innerHTML='<div class="grid">'+list.map((x,i)=>`<button data-i="${i}">${x[0]}</button>`).join("")+"</div>";
+  v.querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>{const [label,fn]=list[b.dataset.i];if(!fn)return closeHub();typeof fn=="string"?(tg&&tg.BackButton&&tg.BackButton.hide(),location.href=fn+HASH):go(label,fn)})}
+
+/* ---------- ምናሌዎች ---------- */
+function home(v){
+  const list=[["🏬 ስቶር",storeMenu],["🏗 ፕሮጀክት",projectMenu],["🧾 ሰነዶች<br><small>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</small>","/forms"],["📈 ሪፖርት",reportMenu]];
+  if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
+  menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
+const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
+const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ",null],["📐 ስታንዳርድ",stdView]]);
+const reportMenu=v=>menu(v,[["📈 ዕለታዊ ማጠቃለያ",daily],["🧾 ታሪክ",history],["📑 ኤክሴል · ምዝገባ",excel]]);
+
+function storeSelect(v,onChange,list=STORES){
+  v.innerHTML='<select id="st"></select><div id="body"></div>';
+  if(!list.length){v.innerHTML='<div class="card">ስቶር የለም፤ አስተዳዳሪውን ይጠይቁ።</div>';return}
+  const s=$("st");s.innerHTML=list.map(x=>`<option value="${x.id}">${x.is_hub?"🏭":"🏪"} ${esc(x.name)}</option>`).join("");
+  const saved=list.find(x=>x.id==localStorageGet("store"));if(saved)s.value=saved.id;
+  s.onchange=()=>{localStorageSet("store",s.value);onChange(+s.value)};return onChange(+s.value)}
+function localStorageGet(k){try{return localStorage.getItem(k)}catch{return null}}
+function localStorageSet(k,v){try{localStorage.setItem(k,v)}catch{}}
+
+/* ---------- ከዝርዝር መምረጫ (ለገቢ/ወጪ፣ ለዝውውር፣ ለወጪ ምዝገባ) ---------- */
+function picker(box,rows,sel,fields,onTotal){
+  const cats=[...new Set(rows.map(r=>r.cat||"ሌላ"))];
+  box.innerHTML=`<input id="q" placeholder="🔎 ፈልግ (ካስፈለገ)"><select id="cat" style="${cats.length>1?"":"display:none"}"><option value="">ሁሉም ምድብ</option>${cats.map(c=>`<option>${esc(c)}</option>`).join("")}</select><div class="card" id="rows"></div>`;
+  const show=()=>{const q=$("q").value.trim().toLowerCase(),c=$("cat").value;
+    const list=rows.filter(r=>(!c||(r.cat||"ሌላ")==c)&&(!q||r.name.toLowerCase().includes(q)));
+    $("rows").innerHTML=list.map(r=>{const s=sel.get(r.key);return `<div><label class="li"><input type="checkbox" data-k="${esc(r.key)}" ${s?"checked":""}><span class="t">${esc(r.name)}<br><small>${esc(r.info||"")}</small></span></label>${s?`<div class="in row">${fields(r).map(f=>`<div><small>${f[1]}</small><input inputmode="decimal" data-f="${f[0]}" data-k="${esc(r.key)}" value="${esc(s[f[0]]??"")}"></div>`).join("")}</div>`:""}</div>`}).join("")||"<small>ምንም የለም</small>";
+    $("rows").querySelectorAll("[type=checkbox]").forEach(e=>e.onchange=()=>{const k=e.dataset.k,r=rows.find(x=>x.key==k);e.checked?sel.set(k,{...r.defaults}):sel.delete(k);show();onTotal()});
+    $("rows").querySelectorAll("[data-f]").forEach(e=>e.oninput=()=>{sel.get(e.dataset.k)[e.dataset.f]=e.value;onTotal()})};
+  $("q").oninput=show;$("cat").onchange=show;show();onTotal();return show}
+function footer(text,save){$("bar").style.display="block";$("total").textContent=text;on($("save"),save)}
+
+/* ---------- ስቶር ---------- */
+function moveView(kind){return v=>{
+  const allowed=STORES.filter(s=>["manager","keeper"].includes(s.role));
+  return storeSelect(v,async sid=>{
+    const box=$("body");box.textContent="⏳";$("bar").style.display="none";
+    const data=await api("/api/report/"+sid);if(+$("st").value!=sid)return;
+    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,unit:r.unit,balance:r.balance,info:`ቀሪ ${fmt(r.balance)} ${r.unit||""}`,defaults:{qty:""}}));
+    box.innerHTML='<input id="note" placeholder="ማስታወሻ (ካለ)"><div id="pick"></div>';
+    const sel=new Map();
+    picker($("pick"),rows,sel,r=>[["qty",`ብዛት (${esc(r.unit||"")})`]],()=>footer(`የተመረጡ ዕቃዎች: ${sel.size}`,async()=>{
+      const lines=[];
+      for(const [k,s] of sel){const r=rows.find(x=>x.key==k),q=num(s.qty);
+        if(q<=0)return say(r.name+": ብዛት ያስገቡ");
+        if(kind=="out"&&q>r.balance)return say(`${r.name}: ቀሪው ${fmt(r.balance)} ብቻ ነው`);
+        lines.push({product_id:r.id,qty:q})}
+      if(!lines.length)return say("ዕቃ ይምረጡ");
+      if(!await ask(`${lines.length} ዕቃ ${kind=="in"?"ገቢ":"ወጪ"} ይመዝገብ?`))return;
+      const res=await api("/api/move_many",{store_id:sid,kind,lines,note:$("note").value});
+      say(`✅ ${res.saved} ዕቃ ተመዝግቧል`);draw()}))},allowed)}}
+
+function items(v){return storeSelect(v,async sid=>{
+  const box=$("body");box.textContent="⏳";const data=await api("/api/report/"+sid);if(+$("st").value!=sid)return;
+  const boss=data.role=="manager";
+  box.innerHTML='<div class="row"><button class="sec on" data-m="all">ሁሉም</button><button class="sec" data-m="re">⚠️ ሪ-ኦርደር</button><button class="sec" data-m="out">❌ ያለቀ</button></div><input id="q" placeholder="🔎 ዕቃ ፈልግ"><div class="card" id="rows"></div>';
+  let mode="all";
+  const show=()=>{const q=$("q").value.trim().toLowerCase();
+    $("rows").innerHTML=data.rows.filter(r=>(mode=="all"||(mode=="re"&&r.reorder)||(mode=="out"&&r.sold_out))&&(!q||(r.name+" "+(r.aliases||"")).toLowerCase().includes(q)))
+      .map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>ሪ-ኦርደር ደረጃ ${fmt(r.reorder_level)}</small></span><b>${fmt(r.balance)} ${esc(r.unit||"")}</b>${boss?`<button class="sec" data-r="${r.id}">🎚️</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
+    $("rows").querySelectorAll("[data-r]").forEach(b=>on(b,async()=>{const x=prompt("አዲሱ የሪ-ኦርደር ደረጃ (0 = ማስጠንቀቂያ የለም)");if(x===null||x.trim()=="")return;
+      await api("/api/reorder",{store_id:sid,product_id:+b.dataset.r,level:num(x)});draw()}))};
+  box.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{mode=b.dataset.m;box.querySelectorAll("[data-m]").forEach(x=>x.classList.toggle("on",x==b));show()});
+  $("q").oninput=show;show()})}
+
+async function hubView(v){
+  const hub=STORES.find(s=>s.is_hub),pending=await api("/api/pending");
+  v.innerHTML=(pending.length?'<h3>የሚጠባበቁ ጥያቄዎች</h3><div class="card">'+pending.map(t=>`<div class="li"><span class="t">${esc(t.pname)} × ${fmt(t.qty)}<br><small>${esc(t.sname)}</small></span><button data-ok="${t.id}">✅</button><button class="sec" data-no="${t.id}">❌</button></div>`).join("")+"</div>":"")+'<h3>ከቋት ዕቃ መጠየቅ</h3><div id="req"></div>';
+  for(const [attr,approve] of [["ok",true],["no",false]])v.querySelectorAll(`[data-${attr}]`).forEach(b=>on(b,async()=>{if(!await ask(approve?"ይጽደቅ?":"ይከልከል?"))return;await api("/api/decide",{id:+b.dataset[attr],approve});draw()}));
+  const allowed=STORES.filter(s=>!s.is_hub&&["manager","keeper","office_eng","site_eng"].includes(s.role));
+  if(!allowed.length){$("req").innerHTML="<small>ዕቃ የሚጠይቁበት ስቶር የለም</small>";return}
+  return storeSelect($("req"),async sid=>{
+    const box=$("body"),data=await api("/api/report/"+(hub&&(META.is_admin)?hub.id:sid));
+    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,unit:r.unit,info:r.unit,defaults:{qty:""}}));
+    const sel=new Map();
+    picker(box,rows,sel,()=>[["qty","ብዛት"]],()=>footer(`የተመረጡ: ${sel.size}`,async()=>{
+      const lines=[...sel].map(([k,s])=>({id:+k,qty:num(s.qty),k}));
+      if(!lines.length||lines.some(x=>x.qty<=0))return say("ዕቃ ይምረጡና ብዛት ያስገቡ");
+      let n=0;try{for(const x of lines){await api("/api/transfer",{to_store:sid,product_id:x.id,qty:x.qty});sel.delete(x.k);n++}}
+      finally{if(n)say(`✅ ${n} ጥያቄ ተልኳል`)}draw()}))},allowed)}
+
+/* ---------- ፕሮጀክት ---------- */
+async function projectSelect(v,roles){
+  PROJECTS=await hr("projects");const list=PROJECTS.filter(p=>roles.includes(p.my_role));
+  if(!list.length){v.innerHTML='<div class="card">ለዚህ ፈቃድ ያለዎት ፕሮጀክት የለም።</div>';return null}
+  v.innerHTML=`<select id="pr">${list.map(p=>`<option value="${p.id}">🏗 ${esc(p.name)}</option>`).join("")}</select><div id="body"></div>`;
+  const s=$("pr"),saved=list.find(x=>x.id==localStorageGet("project"));if(saved)s.value=saved.id;return s}
+
+async function costView(v){
+  const s=await projectSelect(v,["admin","manager","site_eng","office_eng","cashier"]);if(!s)return;
+  const load=async()=>{
+    localStorageSet("project",s.value);const pid=+s.value,box=$("body");box.textContent="⏳";$("bar").style.display="none";
+    const [meta,boq]=await Promise.all([hr("dcba_meta",{project_id:pid}),hr("boq_list",{project_id:pid})]);if(+s.value!=pid)return;
+    box.innerHTML=`<small>ቀን</small><input type="date" id="day" value="${meta.today}" max="${meta.today}">
+      <small>ሥራ (ካለ)</small><input id="wq" placeholder="🔎 ሥራ ለማጥበብ"><select id="work"></select>
+      <div class="row" id="cats">${""}</div><div id="pick"></div><button class="sec" id="new">➕ ዝርዝሩ ውስጥ የሌለ ጨምር</button>
+      <h3>በዚህ ቀን የተመዘገቡ</h3><div class="card" id="done"></div>`;
+    const works=()=>{const q=$("wq").value.trim().toLowerCase(),cur=$("work").value;
+      $("work").innerHTML='<option value="">— ከሥራ ጋር አይያያዝ —</option>'+boq.items.filter(i=>String(i.id)==cur||!q||(i.boq_no+" "+i.item_no+" "+i.description).toLowerCase().includes(q))
+        .map(i=>`<option value="${i.id}">${esc(i.boq_no)}/${esc(i.item_no)} · ${esc(i.description.slice(-60))}</option>`).join("");$("work").value=cur};
+    works();$("wq").oninput=works;
+    const sel=new Map();let cat=meta.cats[0],suggest=[],rows=[];
+    const build=()=>{
+      const all=[];for(const c of meta.cats){const names=new Set(meta.names[c]||[]);suggest.filter(x=>x.category==c).forEach(x=>names.add(x.name));
+        for(const name of names){const sg=suggest.find(x=>x.category==c&&x.name==name),price=meta.prices[c]?.[name];
+          all.push({key:c+"|"+name,category:c,name,sg,info:(sg?`⭐ ለዚህ ሥራ (ኖርም ${sg.norm} ${sg.unit})`:"")+(price?` ዋጋ ${fmt(price)}`:""),defaults:{qty:"",price:price||"",req_qty:""}})}}
+      rows=all};
+    const total=()=>{let sum=0;for(const x of sel.values())sum+=(num(x.qty)||0)*num(x.price);
+      footer(`የተመረጡ: ${sel.size}`+(meta.money?` · ጠቅላላ: ${fmt(sum)} ብር`:""),save)};
+    const tabs=()=>{$("cats").innerHTML="";$("cats").style.flexWrap="wrap";
+      meta.cats.forEach(c=>{const b=document.createElement("button");b.className="sec"+(c==cat?" on":"");b.style.flex="1 0 30%";b.textContent=c;b.onclick=()=>{cat=c;tabs();list()};$("cats").append(b)})};
+    const list=()=>picker($("pick"),rows.filter(r=>r.category==cat).sort((a,b)=>!!b.sg-!!a.sg),sel,
+      ()=>[["qty","ብዛት"],...(meta.money?[["price","ዋጋ"]]:[]),...(cat=="Pipe & Fitting"?[["req_qty","የሚያስፈልግ"]]:[])],total);
+    const save=async()=>{
+      const lines=[];
+      for(const [k,x] of sel){const i=k.indexOf("|"),category=k.slice(0,i),name=k.slice(i+1);
+        lines.push({category,name,qty:x.qty,price:x.price,req_qty:x.req_qty})}
+      if(!lines.length)return say("ከዝርዝሩ ይምረጡ");
+      if(!await ask(lines.length+" የወጪ መስመር ይመዝገብ?"))return;
+      const res=await hr("dcba_add_many",{project_id:pid,item_id:$("work").value||null,day:$("day").value,lines});
+      sel.clear();list();await done();
+      say(`✅ ${res.saved} ተመዝግቧል`+(res.no_price.length?"\n⚠️ ዋጋ የሌላቸው: "+res.no_price.join(", "):""))};
+    const done=async()=>{const d=await hr("dcba_list",{project_id:pid,day:$("day").value});
+      $("done").innerHTML=d.rows.map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>${esc(r.category)}${r.item_no?" · "+esc(r.boq_no+"/"+r.item_no):""}</small></span><span>${fmt(r.qty)}${r.price!=null?" × "+fmt(r.price):""}</span>${d.can_delete?`<button class="sec" data-d="${r.id}">🗑</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
+      $("done").querySelectorAll("[data-d]").forEach(b=>on(b,async()=>{if(!await ask("ይሰረዝ?"))return;await hr("dcba_delete",{project_id:pid,id:+b.dataset.d});await done()}))};
+    $("day").onchange=done;
+    $("work").onchange=async()=>{suggest=$("work").value?await hr("dcba_suggest",{item_id:+$("work").value}):[];build();list()};
+    $("new").onclick=()=>{const name=(prompt(`አዲስ ስም (${cat})`)||"").trim().slice(0,60);if(!name)return;
+      meta.names[cat]=[...new Set([...(meta.names[cat]||[]),name])];build();sel.set(cat+"|"+name,{qty:"",price:"",req_qty:""});list()};
+    build();tabs();list();await done()};
+  s.onchange=load;await load()}
+
+async function periodView(v){
+  const s=await projectSelect(v,["admin","manager","cashier"]);if(!s)return;
+  const now=new Date(),today=new Date(now.getTime()+3*36e5).toISOString().slice(0,10);
+  $("body").innerHTML=`<div class="row"><button class="sec on" data-k="week">ሳምንታዊ</button><button class="sec" data-k="month">ወርሃዊ</button></div>
+    <small>በዚህ ቀን ያለበት ሳምንት / ወር</small><input type="date" id="day" value="${today}" max="${today}"><div id="out"></div>`;
+  let kind="week",seq=0;
+  const load=async()=>{const me=++seq,box=$("out");box.textContent="⏳";localStorageSet("project",s.value);
+    const d=await hr("dcba_period",{project_id:+s.value,kind,day:$("day").value});if(me!=seq)return;
+    const tr=r=>`<tr><td>${esc(r.label)}</td><td>${fmt(r.income)}</td><td>${fmt(r.cost)}</td><td class="${r.profit<0?"neg":""}">${fmt(r.profit)}</td></tr>`;
+    box.innerHTML=`<p><b>${esc(d.from)} – ${esc(d.to)}</b> <small>(ዓ.ም)</small></p><div class="card scroll"><table><tr><th></th><th>ገቢ</th><th>ወጪ</th><th>ትርፍ</th></tr>${d.rows.map(tr).join("")}<tr><th>ድምር</th><th>${fmt(d.total.income)}</th><th>${fmt(d.total.cost)}</th><th>${fmt(d.total.profit)}</th></tr>${tr(d.until)}</table></div>
+      <h3>ወጪ በዓይነት</h3><div class="card">${d.categories.map(c=>`<div class="li"><span class="t">${esc(c.name)}</span><b>${fmt(c.amount)}</b></div>`).join("")||"<small>ምንም የለም</small>"}</div>
+      <h3>የተሠራ ሥራ</h3><div class="card">${d.works.map(w=>`<div class="li"><span class="t">${esc(w.boq)}/${esc(w.item)} ${esc(w.desc.slice(-70))}<br><small>${fmt(w.qty)} ${esc(w.unit)}</small></span><b>${fmt(w.amount)}</b></div>`).join("")||"<small>ምንም የለም</small>"}</div>
+      <button id="xl">📑 ኤክሴል ወደ ቴሌግራም ላክ</button>`;
+    on($("xl"),async()=>{await hr("period_xlsx",{project_id:+s.value,kind,day:$("day").value});say("✅ ወደ ቻቱ ተልኳል")})};
+  v.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{kind=b.dataset.k;v.querySelectorAll("[data-k]").forEach(x=>x.classList.toggle("on",x==b));load()});
+  s.onchange=load;$("day").onchange=load;await load()}
+
+function stdView(v){
+  v.innerHTML='<input id="q" placeholder="🔎 የሥራ ስም ወይም ኮድ"><div id="res"></div>';let timer,seq=0;
+  $("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(async()=>{const me=++seq,rows=await api("/api/std/search?q="+encodeURIComponent($("q").value));if(me!=seq)return;
+    $("res").innerHTML=rows.map((r,i)=>`<button class="sec" data-i="${i}" style="text-align:left">${esc(r.code)} · ${esc(r.name)} <small>(${esc(r.unit)})</small></button>`).join("");
+    $("res").querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>{const r=rows[b.dataset.i];
+      $("res").innerHTML=`<div class="card"><b>${esc(r.code)}</b><br>${esc(r.name)}<div class="row"><input id="qty" inputmode="decimal" placeholder="መጠን (${esc(r.unit)})"><button id="calc">አስላ</button></div><div id="need"></div></div>`;
+      on($("calc"),async()=>{const d=await api(`/api/std/calc?code=${encodeURIComponent(r.code)}&qty=${num($("qty").value)}`);
+        $("need").innerHTML=d.rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}</span><b>${fmt(x.need)} ${esc(x.unit||"")}</b></div>`).join("")})})},350)}}
+
+/* ---------- ሪፖርት ---------- */
+function daily(v){return storeSelect(v,async sid=>{const d=await api("/api/summary/"+sid);$("body").innerHTML=`<div class="card" style="white-space:pre-wrap">${esc(d.text)}</div>`})}
+function history(v){return storeSelect(v,async sid=>{
+  const rows=await api("/api/history/"+sid),boss=STORES.find(s=>s.id==sid)?.role=="manager";
+  $("body").innerHTML='<div class="card">'+(rows.map(r=>`<div class="li"><span class="t">${esc(r.product)}<br><small>${esc(r.when)} · ${esc(r.by_name||"")}${r.note?" · "+esc(r.note):""}</small></span><span>${esc(r.kind_label)} ${fmt(r.qty)}</span>${boss&&!r.transfer_id?`<button class="sec" data-u="${r.id}">↩️</button>`:""}</div>`).join("")||"<small>ምንም እንቅስቃሴ የለም</small>")+"</div>";
+  $("body").querySelectorAll("[data-u]").forEach(b=>on(b,async()=>{if(!await ask("ምዝገባው ይሰረዝ?"))return;await api("/api/undo",{id:+b.dataset.u});draw()}))})}
+function excel(v){return storeSelect(v,async sid=>{
+  const sub=await api("/api/sub/"+sid);
+  $("body").innerHTML='<button id="xl">📑 ኤክሴል ወደ ቴሌግራም ላክ</button><h3>ራስ-ሰር ሪፖርት</h3><select id="freq"><option value="off">አልፈልግም</option><option value="daily">በየቀኑ</option><option value="weekly">በየሳምንቱ</option></select>';
+  $("freq").value=sub.freq;$("freq").onchange=async()=>{await api("/api/sub",{store_id:sid,freq:$("freq").value});say("✅ ተቀምጧል")};
+  on($("xl"),async()=>{await api("/api/send_xlsx",{store_id:sid});say("✅ ወደ ቻቱ ተልኳል")})})}
+
+/* ---------- አስተዳደር ---------- */
+function adminMenu(v){
+  const list=[["👥 ቡድንና ሚና",team]];
+  if(META.is_admin)list.push(["🏗 ፕሮጀክት / ቋት",addForm([["what","ዓይነት",[["store","አዲስ ፕሮጀክት"],["hub","ቋት"]]],["name","ስም"]])],
+    ["📦 አዲስ ዕቃ",addForm([["name","የዕቃ ስም"],["unit","መለኪያ",(META.units||[]).map(u=>[u,u])],["category","ምድብ",[["","—"],...(META.categories||[]).map(c=>[c,c])]],["supplier_id","አቅራቢ",[["","—"],...(META.suppliers||[]).map(s=>[s.id,s.name])]],["cost","ኮስት"],["price","ዋጋ"]],"product")],
+    ["🏷️ አዲስ ምድብ",addForm([["name","የምድብ ስም"]],"category")],["🚚 አዲስ አቅራቢ",addForm([["name","ስም"],["phone","ስልክ"]],"supplier")],["📥 ከኤክሴል ማስገባት",importHelp]);
+  menu(v,list)}
+function addForm(fields,what){return v=>{
+  v.innerHTML=fields.map(([k,l,opts])=>`<small>${l}</small>`+(opts?`<select data-k="${k}">${opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`:`<input data-k="${k}">`)).join("")+'<button id="add">➕ ጨምር</button>';
+  on($("add"),async()=>{const body={what};v.querySelectorAll("[data-k]").forEach(e=>body[e.dataset.k]=e.value);
+    await api("/api/admin",body);await loadBase();say("✅ ተጨምሯል");back()})}}
+function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት ምናሌ → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
+function team(v){
+  return storeSelect(v,async sid=>{
+    const rows=await api("/api/members/"+sid);
+    const opts=cur=>Object.entries(ROLES).map(([k,l])=>`<option value="${k}" ${k==cur?"selected":""}>${l}</option>`).join("");
+    $("body").innerHTML='<div class="card">'+(rows.map(m=>`<div class="li"><span class="t">${esc(m.name)}<br><small>${esc(m.tg_id)}</small></span><select data-m="${m.tg_id}" style="width:auto">${opts(m.role)}<option value="none">❌ አስወግድ</option></select></div>`).join("")||"<small>አባል የለም</small>")+`</div><h3>➕ አባል ጨምር</h3><input id="uid" inputmode="numeric" placeholder="የሰውየው ቴሌግራም አይዲ"><select id="role">${opts("viewer")}</select><button id="add">ሚና ስጥ</button>`;
+    const set=async(target,role)=>{await api("/api/role",{store_id:sid,target,role});draw()};
+    $("body").querySelectorAll("[data-m]").forEach(e=>e.onchange=async()=>{if(await ask("ሚናው ይቀየር?"))await set(+e.dataset.m,e.value).catch(draw);else draw()});
+    on($("add"),async()=>{const id=+$("uid").value.trim();if(!id)return say("አይዲ ያስገቡ");await set(id,$("role").value)})},STORES.filter(s=>s.role=="manager"))}
+
+async function loadBase(){[META,STORES]=await Promise.all([api("/api/meta"),api("/api/stores")])}
+tg&&tg.BackButton&&tg.BackButton.onClick(()=>{host.style.display!="none"&&STACK.length>1&&back()});
+loadBase().then(()=>go("ዋና ገጽ",home)).catch(e=>$("view").textContent="❌ "+e.message);
+})();
 </script>
 </body>
 </html>

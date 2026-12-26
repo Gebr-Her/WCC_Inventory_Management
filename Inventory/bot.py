@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.4)
+ኢንቬንቶሪ ማኔጅመንት - ቴሌግራም ቦት + ሚኒ አፕ (ስሪት 2.5)
 ባለ ብዙ ስቶር፣ ባለ ሚና፣ ማዕከላዊ ቋት + ብራንች ዝውውር
 
 በ2.1 የተስተካከሉ:
@@ -21,6 +21,7 @@
 
 በ2.4: ከኤክሴል ማስገቢያ (ቋት፣ BOQ፣ DCBA፣ ቴክ ኦፍ፣ ፔመንት መነሻ፣ ፔቲ ካሽ) እና ፕሮጀክት መሰረዣ
       ወደዚሁ ፋይል ተዋህደዋል።
+በ2.5: አንድ ሚኒ አፕ (/home)፣ ከዝርዝር ገቢ/ወጪ እና DCBA ወጪ፣ ሳምንታዊ/ወርሃዊ፣ BOQ «ተካ»
 አብረው መቀመጥ ያለባቸው:  dcba.py፣ standard.json፣ webapp/index.html
 
 ማስኬጃ:  pip install python-telegram-bot==21.6 psycopg2-binary aiohttp openpyxl
@@ -459,7 +460,7 @@ def lock_stock(cur, store_id, product_id):
     """አንድ ዕቃ ከአንድ ስቶር በአንድ ጊዜ በሁለት ሰው እንዳይወጣ (እስከ transaction መጨረሻ)"""
     cur.execute("SELECT pg_advisory_xact_lock(%s,%s)", (int(store_id), int(product_id)))
 
-def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=None):
+def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=None, cur=None):
     """ገቢ ወይም ወጪ መመዝገብ። ወጪ ከቀሪው ሲበልጥ ይከለክላል።
     ይመልሳል: (ምዝገባ ቁጥር, አዲስ ቀሪ, የድሮ ቀሪ)"""
     if kind not in ("in", "out", "opening"):
@@ -473,8 +474,7 @@ def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=Non
         raise BizError("ብዛቱ ቁጥር መሆን አለበት")
     if qty <= 0:
         raise BizError("ብዛቱ ከዜሮ መብለጥ አለበት")
-    with db() as c:
-        cur = c.cursor()
+    with _cursor(cur) as cur:
         cur.execute("SELECT name FROM products WHERE id=%s AND active", (product_id,))
         p = cur.fetchone()
         if not p:
@@ -496,6 +496,15 @@ def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=Non
         audit(cur, uid, kind, store_id,
               f"{p['name']} × {qty:g}" + (f" — {note}" if note else ""))
     return mid, newbal, oldbal
+
+@contextmanager
+def _cursor(cur=None):
+    """የተሰጠ cursor ካለ እሱን (አንድ transaction)፣ ከሌለ አዲስ ግንኙነት"""
+    if cur is not None:
+        yield cur
+        return
+    with db() as c:
+        yield c.cursor()
 
 def undo_movement(uid, movement_id):
     """የተሳሳተ ምዝገባን መሰረዝ - ለፕሮጀክት ኃላፊ ብቻ። ሁሉም በምዝግብ ይቀራል።"""
@@ -1151,24 +1160,29 @@ def _btn(text, data):
     return InlineKeyboardButton(text, callback_data=data)
 
 def main_menu(uid):
-    """ዋና ምናሌ: ጥቂት ፎልደሮች ብቻ"""
+    """ዋና ምናሌ: ሁሉም ነገር በሚኒ አፕ፤ የቻት ምናሌው ለመጠባበቂያ"""
+    app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
+    if not app_url.startswith("https://"):
+        return chat_menu(uid)
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 ሚኒ አፕ ክፈት", web_app=WebAppInfo(url=app_url + "/home?v=1"))],
+        [_btn("🆔 አይዲ", "id:show"), _btn("☰ የቻት ምናሌ", "grp:chat")],
+    ])
+
+def chat_menu(uid):
     rows = [
         [_btn("📝 ገቢ / ወጪ", "grp:move"), _btn("📦 ዕቃዎች", "grp:items")],
         [_btn("🔄 ከቋት", "grp:hub"), _btn("📈 ሪፖርት", "grp:report")],
         [_btn("📐 ስታንዳርድ", "std:help"), _btn("🆔 አይዲ", "id:show")],
     ]
-    app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
-    if app_url.startswith("https://"):
-        rows.append([InlineKeyboardButton("📊 ሚኒ አፕ ክፈት",
-                                          web_app=WebAppInfo(url=app_url + "/app?v=8"))])
-        rows.append([InlineKeyboardButton("📐 ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ",
-                                          web_app=WebAppInfo(url=app_url + "/forms"))])
     if is_manager_anywhere(uid):
         rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
     return InlineKeyboardMarkup(rows)
 
 def group_menu(uid, group):
     """የአንድ ፎልደር ውስጥ አማራጮች"""
+    if group == "chat":
+        return "☰ የቻት ምናሌ", InlineKeyboardMarkup(list(chat_menu(uid).inline_keyboard) + [BACK])
     if group == "move":
         title = "📝 ገቢ / ወጪ"
         rows = [[_btn("📥 ገቢ መመዝገብ", "mv:in"), _btn("📤 ወጪ መመዝገብ", "mv:out")]]
@@ -1942,15 +1956,16 @@ async def _do_import(update, ctx, uid):
     buf.seek(0)
     from openpyxl import load_workbook
     wb = load_workbook(buf, data_only=True)
-    if "BOQ" in wb.sheetnames:
-        msg = boq_import(uid, wb["BOQ"])
+    replace, caption = replace_flag(update.message.caption)
+    if "BOQ" in wb.sheetnames and not _bill_header(wb["BOQ"]):
+        msg = boq_import(uid, wb["BOQ"], replace=replace)
         ctx.user_data.clear()
         await update.message.reply_text(msg[:4000], reply_markup=main_menu(uid))
         return
     if not ({"Product Master", "STOCK In- Out"} & set(wb.sheetnames)) and boq_is_bill(wb):
         doc = update.message.document
-        project = boq_project_name(doc.file_name, update.message.caption)
-        msg = boq_import(uid, None, boq_bill_parse(wb, project))
+        project = boq_project_name(doc.file_name, caption)
+        msg = boq_import(uid, None, boq_bill_parse(wb, project), replace=replace)
         ctx.user_data.clear()
         await update.message.reply_text(msg[:4000], reply_markup=main_menu(uid))
         return
@@ -2816,7 +2831,97 @@ def boq_bill_parse(wb, project):
     return rows, errors, 0, notes
 
 
-def boq_import(uid, ws, parsed=None):
+REPLACE_RE = re.compile(r"(?<!\S)(ተካ|replace)(?!\S)", re.I)
+
+
+def replace_flag(caption):
+    """(ተካ ተብሏል?, ያለ «ተካ» ያለው መግለጫ)"""
+    caption = caption or ""
+    return bool(REPLACE_RE.search(caption)), " ".join(REPLACE_RE.sub(" ", caption).split())
+
+
+def _boq_match(old, new):
+    """አሮጌ ሥራ → አዲስ ሥራ በይዘት (ዝርዝር + መለኪያ + ዋጋ)። አንድ አዲስ ሥራ አንዴ ብቻ ይያዛል።"""
+    def text(v):
+        return norm_text(" ".join(str(v or "").split()))
+
+    def tail(r):
+        return text(str(r["description"]).split(" › ")[-1])
+
+    tables = [{}, {}]
+    for r in new:
+        u = _norm_unit(r["unit"])
+        tables[0].setdefault((tail(r), u, round(float(r["rate"]), 2)), []).append(r)
+        tables[1].setdefault((text(r["description"]), u), []).append(r)
+    out, used = {}, set()
+    for level, table in enumerate(tables):
+        for o in old:
+            if o["id"] in out:
+                continue
+            u = _norm_unit(o["unit"])
+            key = ((tail(o), u, round(float(o["rate"]), 2)) if level == 0
+                   else (text(o["description"]), u))
+            found = [r for r in table.get(key, []) if r["id"] not in used]
+            if not found:
+                continue
+            best = max(found, key=lambda r: (text(r["description"]) == text(o["description"]),
+                                             r["item_no"] == o["item_no"],
+                                             float(r["qty"]) == float(o["qty"])))
+            out[o["id"]] = best["id"]
+            used.add(best["id"])
+    return out
+
+
+def _boq_replace_finish(cur, pid, old, new_ids):
+    """የአሮጌውን ምዝገባ (ቴክ ኦፍ፣ ክፍያ፣ DCBA፣ ስዕል) ወደ አዲሱ ያዛውራል፣ ከዚያ አሮጌውን ይሰርዛል"""
+    cur.execute("SELECT * FROM boq_items WHERE id = ANY(%s) ORDER BY id", (new_ids,))
+    new = cur.fetchall()
+    match = _boq_match(old, new)
+    for o in old:
+        n = match.get(o["id"])
+        if not n:
+            continue
+        for table in ("boq_entries", "dcba_costs", "fm_drawing", "fm_opening"):
+            cur.execute(f"UPDATE {table} SET item_id=%s WHERE item_id=%s", (n, o["id"]))
+        if o["std_code"]:
+            cur.execute("""UPDATE boq_items SET std_code=%s, std_auto=%s
+                           WHERE id=%s AND std_code IS NULL""", (o["std_code"], o["std_auto"], n))
+    # የተቀመጡ የክፍያ ሰርተፍኬቶች በሥራ መለያ ቁጥር ስለሚቀመጡ እነሱም ይዛወራሉ
+    cur.execute("SELECT id, lines FROM fm_cert WHERE project_id=%s", (pid,))
+    cert_ids = set()
+    for cert in cur.fetchall():
+        lines = json.loads(cert["lines"])
+        moved = {str(match.get(int(k), k)): v for k, v in lines.items()}
+        cert_ids.update(int(k) for k in moved)
+        cur.execute("UPDATE fm_cert SET lines=%s WHERE id=%s", (json.dumps(moved), cert["id"]))
+    removed, kept = 0, []
+    cur.execute("SELECT boq_no, item_no FROM boq_items WHERE project_id=%s", (pid,))
+    taken = {(r["boq_no"], r["item_no"]) for r in cur.fetchall()}
+    for o in old:
+        if o["id"] not in match:
+            cur.execute("""SELECT EXISTS(SELECT 1 FROM boq_entries WHERE item_id=%s)
+                               OR EXISTS(SELECT 1 FROM dcba_costs WHERE item_id=%s)
+                               OR EXISTS(SELECT 1 FROM fm_drawing WHERE item_id=%s)
+                               OR EXISTS(SELECT 1 FROM fm_opening WHERE item_id=%s) AS used""",
+                        (o["id"],) * 4)
+            if cur.fetchone()["used"] or o["id"] in cert_ids:
+                no, k = "አሮጌ-" + o["boq_no"].replace("አሮጌ-", ""), 2
+                while (no, o["item_no"]) in taken:
+                    no, k = f"አሮጌ{k}-" + o["boq_no"].replace("አሮጌ-", ""), k + 1
+                taken.add((no, o["item_no"]))
+                cur.execute("UPDATE boq_items SET boq_no=%s WHERE id=%s", (no, o["id"]))
+                kept.append(f"{no} / {o['item_no']}")
+                continue
+        cur.execute("DELETE FROM boq_items WHERE id=%s", (o["id"],))
+        removed += 1
+    text = f"\n♻️ አሮጌ ሥራዎች ተተክተዋል: {removed} (ምዝገባቸው የተዛወረ: {len(match)} ሥራዎች ተመሳስለዋል)"
+    if kept:
+        text += (f"\n⚠️ ምዝገባ ያላቸውና በአዲሱ ፋይል ያልተገኙ {len(kept)} ሥራዎች «አሮጌ-» ተብለው ቀርተዋል፤ "
+                 "ያረጋግጡ: " + ", ".join(kept[:10]))
+    return text
+
+
+def boq_import(uid, ws, parsed=None, replace=False):
     """ሁሉም ረድፎች ትክክል ከሆኑ ብቻ ያስገባል። የነበረውን ያድሳል፣ አይደግምም።"""
     if not is_admin(uid):
         raise BizError("BOQ ማስገባት የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
@@ -2834,6 +2939,10 @@ def boq_import(uid, ws, parsed=None):
             return {" ".join(p["name"].split()).lower(): p["id"] for p in cur.fetchall()}
 
     ids, new_projects = project_ids(), 0
+    if replace:
+        if len({r["project"].lower() for r in rows}) != 1 or rows[0]["project"].lower() not in ids:
+            raise BizError("ምንም አልተቀየረም። ለመተካት የፕሮጀክቱን ስም በትክክል ይጻፉ (ለምሳሌ: «ስም ተካ»)። "
+                           "ያሉት ፕሮጀክቶች: " + ", ".join(sorted(ids)[:30]))
     for name in {r["project"].lower(): r["project"] for r in rows}.values():
         if name.lower() not in ids:
             try:
@@ -2849,6 +2958,15 @@ def boq_import(uid, ws, parsed=None):
         cur = c.cursor()
         cur.execute("SELECT code, unit FROM std_items")
         std = {s["code"].upper(): s["unit"] for s in cur.fetchall()}
+        old, new_ids, replaced = [], [], ""
+        if replace:
+            pid = ids[rows[0]["project"].lower()]
+            cur.execute("""SELECT * FROM boq_items WHERE project_id=%s AND NOT is_extra
+                           ORDER BY id FOR UPDATE""", (pid,))
+            old = cur.fetchall()
+            # አሮጌዎቹ ለጊዜው ስማቸው ይቀየራል፤ አዲሶቹ በላያቸው እንዳይጻፉ
+            cur.execute("""UPDATE boq_items SET boq_no='~' || id || '~' || boq_no
+                           WHERE project_id=%s AND NOT is_extra""", (pid,))
         for r in rows:
             code = r["std_code"]
             if code:
@@ -2864,16 +2982,20 @@ def boq_import(uid, ws, parsed=None):
                                description=EXCLUDED.description, unit=EXCLUDED.unit,
                                qty=EXCLUDED.qty, rate=EXCLUDED.rate,
                                std_code=COALESCE(EXCLUDED.std_code, boq_items.std_code), is_extra=FALSE
-                           RETURNING (xmax = 0) AS inserted""",
+                           RETURNING (xmax = 0) AS inserted, id""",
                         (ids[r["project"].lower()], r["boq_no"], r["boq_name"] or None,
                          r["item_no"], r["description"], r["unit"], r["qty"], r["rate"], code))
-            if cur.fetchone()["inserted"]:
+            saved = cur.fetchone()
+            new_ids.append(saved["id"])
+            if saved["inserted"]:
                 added += 1
             else:
                 updated += 1
+        if old:
+            replaced = _boq_replace_finish(cur, ids[rows[0]["project"].lower()], old, new_ids)
         audit(cur, uid, "import", None, f"BOQ: {added} አዲስ፣ {updated} የታደሰ")
     msg = (f"✅ BOQ ገብቷል\n🏗 አዲስ ፕሮጀክት: {new_projects}\n➕ አዲስ ሥራ: {added}\n"
-           f"🔁 የታደሰ: {updated}")
+           f"🔁 የታደሰ: {updated}") + replaced
     if skipped:
         msg += f"\n➖ Qty እና Rate የሌላቸው የተዘለሉ ረድፎች: {skipped}"
     if unknown:
@@ -3092,7 +3214,7 @@ def dcba_meta(uid, b):
             "money": money, "today": _today().isoformat()}
 
 
-def dcba_add(uid, b):
+def dcba_add(uid, b, cur=None):
     pid = _int(b.get("project_id"), "ፕሮጀክት")
     role = _need(uid, pid, DCBA_ROLES)
     cat = str(b.get("category") or "")
@@ -3120,8 +3242,7 @@ def dcba_add(uid, b):
         if it["project_id"] != pid:
             raise HRError("ሥራው የዚህ ፕሮጀክት አይደለም")
         item_id = it["id"]
-    with db() as c:
-        cur = c.cursor()
+    with _cursor(cur) as cur:
         if price is None:                       # የመጨረሻው ዋጋ፣ ከሌለ ነባሪው
             cur.execute("""SELECT price FROM dcba_costs WHERE project_id=%s AND category=%s
                            AND name=%s ORDER BY id DESC LIMIT 1""", (pid, cat, name))
@@ -3519,9 +3640,9 @@ ACTION_PERM = {a: p for p, names in {
     "hr": "employee_save employee_delete att_mark att_all",
     "machine": "machine_save machine_delete mach_mark",
     "work": "boq_add boq_entry_delete boq_link boq_pay boq_pay_delete boq_auto boq_unauto",
-    "dcba": "dcba_add dcba_delete dcba_work dcba_work_many",
+    "dcba": "dcba_add dcba_add_many dcba_delete dcba_work dcba_work_many",
     "project": "project_save project_delete"}.items() for a in names.split()}
-POST_PERM = {"/api/move": "move", "/api/undo": "move", "/api/reorder": "move",
+POST_PERM = {"/api/move": "move", "/api/move_many": "move", "/api/undo": "move", "/api/reorder": "move",
              "/api/transfer": "request", "/api/decide": "move",
              "/api/product/update": None, "/api/role": None, "/api/sub": None,
              "/api/send_xlsx": None, "/api/project_xlsx": None}
@@ -3915,6 +4036,10 @@ async def api_hr(request):
     except Exception:
         body = {}
     action = request.match_info["action"]
+    if action == "period_xlsx":
+        fname, content = await asyncio.to_thread(period_xlsx, uid, body or {})
+        await request.app["bot"].send_document(uid, document=io.BytesIO(content), filename=fname)
+        return web.json_response({"ok": True})
     if action == "dcba_export":
         # ትልቅ BOQ ሲሆን ቦቱ እንዳይቆም በሌላ thread ይሰራል
         fname, content, no_price = await asyncio.to_thread(dcba_export, uid, body or {})
@@ -3950,6 +4075,478 @@ async def api_std_calc(request):
 async def serve_app(request):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
     return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+# ============================== ሚኒ አፕ /home (ስሪት 2.5) ==============================
+async def serve_home(request):
+    return web.Response(text=HOME_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+# ገጹ በዚሁ ፋይል ውስጥ ነው፤ የተለየ home.html አያስፈልግም
+HOME_HTML = r'''<!DOCTYPE html>
+<html lang="am"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ፕሮጀክት ማኔጀር</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#f4f6fa);--card:var(--tg-theme-secondary-bg-color,#fff);--ink:var(--tg-theme-text-color,#17202e);--mute:var(--tg-theme-hint-color,#6b7688);--blue:var(--tg-theme-button-color,#2a7de1);--line:#9aa6b844}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;padding:12px 12px 90px}
+h2{font-size:17px;margin:8px 0}h3{font-size:14px;margin:14px 0 4px}small,label{color:var(--mute);font-size:12px}
+select,input,textarea,button{width:100%;font:inherit;padding:10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink);margin:4px 0}
+button{background:var(--blue);color:#fff;border:0;font-weight:600}button.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+button.on{background:var(--blue);color:#fff}button:disabled{opacity:.5}
+.row{display:flex;gap:6px}.row>*{flex:1;min-width:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid button{padding:18px 8px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.card{background:var(--card);border-radius:12px;padding:10px 12px;margin:8px 0}
+.li{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:9px 0}.li>input[type=checkbox]{width:22px;height:22px;flex:none;margin:0}
+.li .t{flex:1;min-width:0;overflow-wrap:anywhere}.li button{width:auto;padding:5px 10px}
+.in{padding:0 0 8px 32px}label.li{color:var(--ink);font-size:15px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:6px 5px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}td:first-child,th:first-child{text-align:left;white-space:normal}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:8px 12px;display:none}
+.neg{color:#d33}
+</style></head><body>
+<div class="row" id="top" style="align-items:center"><h2 id="title">ዋና ገጽ</h2></div>
+<div id="view">⏳</div>
+<div class="bar" id="bar"><small id="total"></small><button id="save">✅ መዝግብ</button></div>
+<script>
+const HASH=location.hash;
+const tg=window.Telegram&&Telegram.WebApp;tg&&(tg.ready(),tg.expand());
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=n=>(+n).toLocaleString("en-US",{maximumFractionDigits:2});
+const num=v=>parseFloat(String(v).replace(/,/g,""))||0;
+const say=m=>tg&&tg.showAlert&&tg.isVersionAtLeast("6.2")?tg.showAlert(m):alert(m);
+const ask=m=>new Promise(r=>tg&&tg.showConfirm&&tg.isVersionAtLeast("6.2")?tg.showConfirm(m,r):r(confirm(m)));
+const ROLES={manager:"ፕሮጀክት ኃላፊ",keeper:"ስቶር ማን",office_eng:"ኦፊስ መሐንዲስ",site_eng:"ሳይት መሐንዲስ",cashier:"ካሼር",viewer:"ተመልካች"};
+let META={},STORES=[],PROJECTS=[],ME=tg?.initDataUnsafe?.user?.id;
+
+async function api(url,body){
+  const r=await fetch(url,{method:body?"POST":"GET",headers:{"Content-Type":"application/json","X-Init-Data":tg?tg.initData:""},body:body?JSON.stringify(body):undefined});
+  const txt=await r.text();let j;try{j=JSON.parse(txt)}catch{j={error:r.status==401?"ከቴሌግራም ቦቱ ውስጥ ይክፈቱ":"ስህተት "+r.status}}
+  if(!r.ok){say(j.error||"ስህተት");throw new Error(j.error)}return j}
+const hr=(a,b={})=>api("/api/hr/"+a,b);
+async function busy(btn,fn){if(btn.disabled)return;btn.disabled=true;try{await fn()}finally{btn.disabled=false}}
+function on(el,fn){el&&(el.onclick=()=>busy(el,fn))}
+
+/* ---------- ገጾችን መቀያየር ---------- */
+let STACK=[];
+function go(title,fn){STACK.push([title,fn]);draw()}
+function back(){STACK.pop();draw()}
+async function draw(){
+  const [title,fn]=STACK[STACK.length-1];$("title").textContent=title;$("bar").style.display="none";
+  if(tg&&tg.BackButton){STACK.length>1?tg.BackButton.show():tg.BackButton.hide()}
+  $("back")?.remove();
+  if(STACK.length>1){const b=document.createElement("button");b.id="back";b.className="sec";b.textContent="⬅️";b.style.cssText="flex:none;width:auto";b.onclick=back;$("top").prepend(b)}
+  const v=document.createElement("div");v.id="view";v.textContent="⏳";$("view").replaceWith(v);window.scrollTo(0,0);
+  try{await fn(v)}catch(e){v.innerHTML='<div class="card">❌ '+esc(e.message)+"</div>"}}
+function menu(v,list){v.innerHTML='<div class="grid">'+list.map((x,i)=>`<button data-i="${i}">${x[0]}</button>`).join("")+"</div>";
+  v.querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>{const [label,fn]=list[b.dataset.i];typeof fn=="string"?(tg&&tg.BackButton&&tg.BackButton.hide(),location.href=fn+HASH):go(label,fn)})}
+
+/* ---------- ምናሌዎች ---------- */
+function home(v){
+  const list=[["🏬 ስቶር",storeMenu],["🏗 ፕሮጀክት",projectMenu],["🧾 ሰነዶች<br><small>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</small>","/forms"],["📈 ሪፖርት",reportMenu]];
+  if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
+  menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
+const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
+const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView]]);
+const reportMenu=v=>menu(v,[["📈 ዕለታዊ ማጠቃለያ",daily],["🧾 ታሪክ",history],["📑 ኤክሴል · ምዝገባ",excel]]);
+
+function storeSelect(v,onChange,list=STORES){
+  v.innerHTML='<select id="st"></select><div id="body"></div>';
+  if(!list.length){v.innerHTML='<div class="card">ስቶር የለም፤ አስተዳዳሪውን ይጠይቁ።</div>';return}
+  const s=$("st");s.innerHTML=list.map(x=>`<option value="${x.id}">${x.is_hub?"🏭":"🏪"} ${esc(x.name)}</option>`).join("");
+  const saved=list.find(x=>x.id==localStorageGet("store"));if(saved)s.value=saved.id;
+  s.onchange=()=>{localStorageSet("store",s.value);onChange(+s.value)};return onChange(+s.value)}
+function localStorageGet(k){try{return localStorage.getItem(k)}catch{return null}}
+function localStorageSet(k,v){try{localStorage.setItem(k,v)}catch{}}
+
+/* ---------- ከዝርዝር መምረጫ (ለገቢ/ወጪ፣ ለዝውውር፣ ለወጪ ምዝገባ) ---------- */
+function picker(box,rows,sel,fields,onTotal){
+  const cats=[...new Set(rows.map(r=>r.cat||"ሌላ"))];
+  box.innerHTML=`<input id="q" placeholder="🔎 ፈልግ (ካስፈለገ)"><select id="cat" style="${cats.length>1?"":"display:none"}"><option value="">ሁሉም ምድብ</option>${cats.map(c=>`<option>${esc(c)}</option>`).join("")}</select><div class="card" id="rows"></div>`;
+  const show=()=>{const q=$("q").value.trim().toLowerCase(),c=$("cat").value;
+    const list=rows.filter(r=>(!c||(r.cat||"ሌላ")==c)&&(!q||r.name.toLowerCase().includes(q)));
+    $("rows").innerHTML=list.map(r=>{const s=sel.get(r.key);return `<div><label class="li"><input type="checkbox" data-k="${esc(r.key)}" ${s?"checked":""}><span class="t">${esc(r.name)}<br><small>${esc(r.info||"")}</small></span></label>${s?`<div class="in row">${fields(r).map(f=>`<div><small>${f[1]}</small><input inputmode="decimal" data-f="${f[0]}" data-k="${esc(r.key)}" value="${esc(s[f[0]]??"")}"></div>`).join("")}</div>`:""}</div>`}).join("")||"<small>ምንም የለም</small>";
+    $("rows").querySelectorAll("[type=checkbox]").forEach(e=>e.onchange=()=>{const k=e.dataset.k,r=rows.find(x=>x.key==k);e.checked?sel.set(k,{...r.defaults}):sel.delete(k);show();onTotal()});
+    $("rows").querySelectorAll("[data-f]").forEach(e=>e.oninput=()=>{sel.get(e.dataset.k)[e.dataset.f]=e.value;onTotal()})};
+  $("q").oninput=show;$("cat").onchange=show;show();onTotal();return show}
+function footer(text,save){$("bar").style.display="block";$("total").textContent=text;on($("save"),save)}
+
+/* ---------- ስቶር ---------- */
+function moveView(kind){return v=>{
+  const allowed=STORES.filter(s=>["manager","keeper"].includes(s.role));
+  return storeSelect(v,async sid=>{
+    const box=$("body");box.textContent="⏳";$("bar").style.display="none";
+    const data=await api("/api/report/"+sid);if(+$("st").value!=sid)return;
+    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,unit:r.unit,balance:r.balance,info:`ቀሪ ${fmt(r.balance)} ${r.unit||""}`,defaults:{qty:""}}));
+    box.innerHTML='<input id="note" placeholder="ማስታወሻ (ካለ)"><div id="pick"></div>';
+    const sel=new Map();
+    picker($("pick"),rows,sel,r=>[["qty",`ብዛት (${esc(r.unit||"")})`]],()=>footer(`የተመረጡ ዕቃዎች: ${sel.size}`,async()=>{
+      const lines=[];
+      for(const [k,s] of sel){const r=rows.find(x=>x.key==k),q=num(s.qty);
+        if(q<=0)return say(r.name+": ብዛት ያስገቡ");
+        if(kind=="out"&&q>r.balance)return say(`${r.name}: ቀሪው ${fmt(r.balance)} ብቻ ነው`);
+        lines.push({product_id:r.id,qty:q})}
+      if(!lines.length)return say("ዕቃ ይምረጡ");
+      if(!await ask(`${lines.length} ዕቃ ${kind=="in"?"ገቢ":"ወጪ"} ይመዝገብ?`))return;
+      const res=await api("/api/move_many",{store_id:sid,kind,lines,note:$("note").value});
+      say(`✅ ${res.saved} ዕቃ ተመዝግቧል`);draw()}))},allowed)}}
+
+function items(v){return storeSelect(v,async sid=>{
+  const box=$("body");box.textContent="⏳";const data=await api("/api/report/"+sid);if(+$("st").value!=sid)return;
+  const boss=data.role=="manager";
+  box.innerHTML='<div class="row"><button class="sec on" data-m="all">ሁሉም</button><button class="sec" data-m="re">⚠️ ሪ-ኦርደር</button><button class="sec" data-m="out">❌ ያለቀ</button></div><input id="q" placeholder="🔎 ዕቃ ፈልግ"><div class="card" id="rows"></div>';
+  let mode="all";
+  const show=()=>{const q=$("q").value.trim().toLowerCase();
+    $("rows").innerHTML=data.rows.filter(r=>(mode=="all"||(mode=="re"&&r.reorder)||(mode=="out"&&r.sold_out))&&(!q||(r.name+" "+(r.aliases||"")).toLowerCase().includes(q)))
+      .map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>ሪ-ኦርደር ደረጃ ${fmt(r.reorder_level)}</small></span><b>${fmt(r.balance)} ${esc(r.unit||"")}</b>${boss?`<button class="sec" data-r="${r.id}">🎚️</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
+    $("rows").querySelectorAll("[data-r]").forEach(b=>on(b,async()=>{const x=prompt("አዲሱ የሪ-ኦርደር ደረጃ (0 = ማስጠንቀቂያ የለም)");if(x===null||x.trim()=="")return;
+      await api("/api/reorder",{store_id:sid,product_id:+b.dataset.r,level:num(x)});draw()}))};
+  box.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{mode=b.dataset.m;box.querySelectorAll("[data-m]").forEach(x=>x.classList.toggle("on",x==b));show()});
+  $("q").oninput=show;show()})}
+
+async function hubView(v){
+  const hub=STORES.find(s=>s.is_hub),pending=await api("/api/pending");
+  v.innerHTML=(pending.length?'<h3>የሚጠባበቁ ጥያቄዎች</h3><div class="card">'+pending.map(t=>`<div class="li"><span class="t">${esc(t.pname)} × ${fmt(t.qty)}<br><small>${esc(t.sname)}</small></span><button data-ok="${t.id}">✅</button><button class="sec" data-no="${t.id}">❌</button></div>`).join("")+"</div>":"")+'<h3>ከቋት ዕቃ መጠየቅ</h3><div id="req"></div>';
+  for(const [attr,approve] of [["ok",true],["no",false]])v.querySelectorAll(`[data-${attr}]`).forEach(b=>on(b,async()=>{if(!await ask(approve?"ይጽደቅ?":"ይከልከል?"))return;await api("/api/decide",{id:+b.dataset[attr],approve});draw()}));
+  const allowed=STORES.filter(s=>!s.is_hub&&["manager","keeper","office_eng","site_eng"].includes(s.role));
+  if(!allowed.length){$("req").innerHTML="<small>ዕቃ የሚጠይቁበት ስቶር የለም</small>";return}
+  return storeSelect($("req"),async sid=>{
+    const box=$("body"),data=await api("/api/report/"+(hub&&(META.is_admin)?hub.id:sid));
+    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,unit:r.unit,info:r.unit,defaults:{qty:""}}));
+    const sel=new Map();
+    picker(box,rows,sel,()=>[["qty","ብዛት"]],()=>footer(`የተመረጡ: ${sel.size}`,async()=>{
+      const lines=[...sel].map(([k,s])=>({id:+k,qty:num(s.qty),k}));
+      if(!lines.length||lines.some(x=>x.qty<=0))return say("ዕቃ ይምረጡና ብዛት ያስገቡ");
+      let n=0;try{for(const x of lines){await api("/api/transfer",{to_store:sid,product_id:x.id,qty:x.qty});sel.delete(x.k);n++}}
+      finally{if(n)say(`✅ ${n} ጥያቄ ተልኳል`)}draw()}))},allowed)}
+
+/* ---------- ፕሮጀክት ---------- */
+async function projectSelect(v,roles){
+  PROJECTS=await hr("projects");const list=PROJECTS.filter(p=>roles.includes(p.my_role));
+  if(!list.length){v.innerHTML='<div class="card">ለዚህ ፈቃድ ያለዎት ፕሮጀክት የለም።</div>';return null}
+  v.innerHTML=`<select id="pr">${list.map(p=>`<option value="${p.id}">🏗 ${esc(p.name)}</option>`).join("")}</select><div id="body"></div>`;
+  const s=$("pr"),saved=list.find(x=>x.id==localStorageGet("project"));if(saved)s.value=saved.id;return s}
+
+async function costView(v){
+  const s=await projectSelect(v,["admin","manager","site_eng","office_eng","cashier"]);if(!s)return;
+  const load=async()=>{
+    localStorageSet("project",s.value);const pid=+s.value,box=$("body");box.textContent="⏳";$("bar").style.display="none";
+    const [meta,boq]=await Promise.all([hr("dcba_meta",{project_id:pid}),hr("boq_list",{project_id:pid})]);if(+s.value!=pid)return;
+    box.innerHTML=`<small>ቀን</small><input type="date" id="day" value="${meta.today}" max="${meta.today}">
+      <small>ሥራ (ካለ)</small><input id="wq" placeholder="🔎 ሥራ ለማጥበብ"><select id="work"></select>
+      <div class="row" id="cats">${""}</div><div id="pick"></div><button class="sec" id="new">➕ ዝርዝሩ ውስጥ የሌለ ጨምር</button>
+      <h3>በዚህ ቀን የተመዘገቡ</h3><div class="card" id="done"></div>`;
+    const works=()=>{const q=$("wq").value.trim().toLowerCase(),cur=$("work").value;
+      $("work").innerHTML='<option value="">— ከሥራ ጋር አይያያዝ —</option>'+boq.items.filter(i=>String(i.id)==cur||!q||(i.boq_no+" "+i.item_no+" "+i.description).toLowerCase().includes(q))
+        .map(i=>`<option value="${i.id}">${esc(i.boq_no)}/${esc(i.item_no)} · ${esc(i.description.slice(-60))}</option>`).join("");$("work").value=cur};
+    works();$("wq").oninput=works;
+    const sel=new Map();let cat=meta.cats[0],suggest=[],rows=[];
+    const build=()=>{
+      const all=[];for(const c of meta.cats){const names=new Set(meta.names[c]||[]);suggest.filter(x=>x.category==c).forEach(x=>names.add(x.name));
+        for(const name of names){const sg=suggest.find(x=>x.category==c&&x.name==name),price=meta.prices[c]?.[name];
+          all.push({key:c+"|"+name,category:c,name,sg,info:(sg?`⭐ ለዚህ ሥራ (ኖርም ${sg.norm} ${sg.unit})`:"")+(price?` ዋጋ ${fmt(price)}`:""),defaults:{qty:"",price:price||"",req_qty:""}})}}
+      rows=all};
+    const total=()=>{let sum=0;for(const x of sel.values())sum+=(num(x.qty)||0)*num(x.price);
+      footer(`የተመረጡ: ${sel.size}`+(meta.money?` · ጠቅላላ: ${fmt(sum)} ብር`:""),save)};
+    const tabs=()=>{$("cats").innerHTML="";$("cats").style.flexWrap="wrap";
+      meta.cats.forEach(c=>{const b=document.createElement("button");b.className="sec"+(c==cat?" on":"");b.style.flex="1 0 30%";b.textContent=c;b.onclick=()=>{cat=c;tabs();list()};$("cats").append(b)})};
+    const list=()=>picker($("pick"),rows.filter(r=>r.category==cat).sort((a,b)=>!!b.sg-!!a.sg),sel,
+      ()=>[["qty","ብዛት"],...(meta.money?[["price","ዋጋ"]]:[]),...(cat=="Pipe & Fitting"?[["req_qty","የሚያስፈልግ"]]:[])],total);
+    const save=async()=>{
+      const lines=[];
+      for(const [k,x] of sel){const i=k.indexOf("|"),category=k.slice(0,i),name=k.slice(i+1);
+        lines.push({category,name,qty:x.qty,price:x.price,req_qty:x.req_qty})}
+      if(!lines.length)return say("ከዝርዝሩ ይምረጡ");
+      if(!await ask(lines.length+" የወጪ መስመር ይመዝገብ?"))return;
+      const res=await hr("dcba_add_many",{project_id:pid,item_id:$("work").value||null,day:$("day").value,lines});
+      sel.clear();list();await done();
+      say(`✅ ${res.saved} ተመዝግቧል`+(res.no_price.length?"\n⚠️ ዋጋ የሌላቸው: "+res.no_price.join(", "):""))};
+    const done=async()=>{const d=await hr("dcba_list",{project_id:pid,day:$("day").value});
+      $("done").innerHTML=d.rows.map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>${esc(r.category)}${r.item_no?" · "+esc(r.boq_no+"/"+r.item_no):""}</small></span><span>${fmt(r.qty)}${r.price!=null?" × "+fmt(r.price):""}</span>${d.can_delete?`<button class="sec" data-d="${r.id}">🗑</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
+      $("done").querySelectorAll("[data-d]").forEach(b=>on(b,async()=>{if(!await ask("ይሰረዝ?"))return;await hr("dcba_delete",{project_id:pid,id:+b.dataset.d});await done()}))};
+    $("day").onchange=done;
+    $("work").onchange=async()=>{suggest=$("work").value?await hr("dcba_suggest",{item_id:+$("work").value}):[];build();list()};
+    $("new").onclick=()=>{const name=(prompt(`አዲስ ስም (${cat})`)||"").trim().slice(0,60);if(!name)return;
+      meta.names[cat]=[...new Set([...(meta.names[cat]||[]),name])];build();sel.set(cat+"|"+name,{qty:"",price:"",req_qty:""});list()};
+    build();tabs();list();await done()};
+  s.onchange=load;await load()}
+
+async function periodView(v){
+  const s=await projectSelect(v,["admin","manager","cashier"]);if(!s)return;
+  const now=new Date(),today=new Date(now.getTime()+3*36e5).toISOString().slice(0,10);
+  $("body").innerHTML=`<div class="row"><button class="sec on" data-k="week">ሳምንታዊ</button><button class="sec" data-k="month">ወርሃዊ</button></div>
+    <small>በዚህ ቀን ያለበት ሳምንት / ወር</small><input type="date" id="day" value="${today}" max="${today}"><div id="out"></div>`;
+  let kind="week",seq=0;
+  const load=async()=>{const me=++seq,box=$("out");box.textContent="⏳";localStorageSet("project",s.value);
+    const d=await hr("dcba_period",{project_id:+s.value,kind,day:$("day").value});if(me!=seq)return;
+    const tr=r=>`<tr><td>${esc(r.label)}</td><td>${fmt(r.income)}</td><td>${fmt(r.cost)}</td><td class="${r.profit<0?"neg":""}">${fmt(r.profit)}</td></tr>`;
+    box.innerHTML=`<p><b>${esc(d.from)} – ${esc(d.to)}</b> <small>(ዓ.ም)</small></p><div class="card scroll"><table><tr><th></th><th>ገቢ</th><th>ወጪ</th><th>ትርፍ</th></tr>${d.rows.map(tr).join("")}<tr><th>ድምር</th><th>${fmt(d.total.income)}</th><th>${fmt(d.total.cost)}</th><th>${fmt(d.total.profit)}</th></tr>${tr(d.until)}</table></div>
+      <h3>ወጪ በዓይነት</h3><div class="card">${d.categories.map(c=>`<div class="li"><span class="t">${esc(c.name)}</span><b>${fmt(c.amount)}</b></div>`).join("")||"<small>ምንም የለም</small>"}</div>
+      <h3>የተሠራ ሥራ</h3><div class="card">${d.works.map(w=>`<div class="li"><span class="t">${esc(w.boq)}/${esc(w.item)} ${esc(w.desc.slice(-70))}<br><small>${fmt(w.qty)} ${esc(w.unit)}</small></span><b>${fmt(w.amount)}</b></div>`).join("")||"<small>ምንም የለም</small>"}</div>
+      <button id="xl">📑 ኤክሴል ወደ ቴሌግራም ላክ</button>`;
+    on($("xl"),async()=>{await hr("period_xlsx",{project_id:+s.value,kind,day:$("day").value});say("✅ ወደ ቻቱ ተልኳል")})};
+  v.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{kind=b.dataset.k;v.querySelectorAll("[data-k]").forEach(x=>x.classList.toggle("on",x==b));load()});
+  s.onchange=load;$("day").onchange=load;await load()}
+
+function stdView(v){
+  v.innerHTML='<input id="q" placeholder="🔎 የሥራ ስም ወይም ኮድ"><div id="res"></div>';let timer,seq=0;
+  $("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(async()=>{const me=++seq,rows=await api("/api/std/search?q="+encodeURIComponent($("q").value));if(me!=seq)return;
+    $("res").innerHTML=rows.map((r,i)=>`<button class="sec" data-i="${i}" style="text-align:left">${esc(r.code)} · ${esc(r.name)} <small>(${esc(r.unit)})</small></button>`).join("");
+    $("res").querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>{const r=rows[b.dataset.i];
+      $("res").innerHTML=`<div class="card"><b>${esc(r.code)}</b><br>${esc(r.name)}<div class="row"><input id="qty" inputmode="decimal" placeholder="መጠን (${esc(r.unit)})"><button id="calc">አስላ</button></div><div id="need"></div></div>`;
+      on($("calc"),async()=>{const d=await api(`/api/std/calc?code=${encodeURIComponent(r.code)}&qty=${num($("qty").value)}`);
+        $("need").innerHTML=d.rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}</span><b>${fmt(x.need)} ${esc(x.unit||"")}</b></div>`).join("")})})},350)}}
+
+/* ---------- ሪፖርት ---------- */
+function daily(v){return storeSelect(v,async sid=>{const d=await api("/api/summary/"+sid);$("body").innerHTML=`<div class="card" style="white-space:pre-wrap">${esc(d.text)}</div>`})}
+function history(v){return storeSelect(v,async sid=>{
+  const rows=await api("/api/history/"+sid),boss=STORES.find(s=>s.id==sid)?.role=="manager";
+  $("body").innerHTML='<div class="card">'+(rows.map(r=>`<div class="li"><span class="t">${esc(r.product)}<br><small>${esc(r.when)} · ${esc(r.by_name||"")}${r.note?" · "+esc(r.note):""}</small></span><span>${esc(r.kind_label)} ${fmt(r.qty)}</span>${boss&&!r.transfer_id?`<button class="sec" data-u="${r.id}">↩️</button>`:""}</div>`).join("")||"<small>ምንም እንቅስቃሴ የለም</small>")+"</div>";
+  $("body").querySelectorAll("[data-u]").forEach(b=>on(b,async()=>{if(!await ask("ምዝገባው ይሰረዝ?"))return;await api("/api/undo",{id:+b.dataset.u});draw()}))})}
+function excel(v){return storeSelect(v,async sid=>{
+  const sub=await api("/api/sub/"+sid);
+  $("body").innerHTML='<button id="xl">📑 ኤክሴል ወደ ቴሌግራም ላክ</button><h3>ራስ-ሰር ሪፖርት</h3><select id="freq"><option value="off">አልፈልግም</option><option value="daily">በየቀኑ</option><option value="weekly">በየሳምንቱ</option></select>';
+  $("freq").value=sub.freq;$("freq").onchange=async()=>{await api("/api/sub",{store_id:sid,freq:$("freq").value});say("✅ ተቀምጧል")};
+  on($("xl"),async()=>{await api("/api/send_xlsx",{store_id:sid});say("✅ ወደ ቻቱ ተልኳል")})})}
+
+/* ---------- አስተዳደር ---------- */
+function adminMenu(v){
+  const list=[["👥 ቡድንና ሚና",team]];
+  if(META.is_admin)list.push(["🏗 ፕሮጀክት / ቋት",addForm([["what","ዓይነት",[["store","አዲስ ፕሮጀክት"],["hub","ቋት"]]],["name","ስም"]])],
+    ["📦 አዲስ ዕቃ",addForm([["name","የዕቃ ስም"],["unit","መለኪያ",(META.units||[]).map(u=>[u,u])],["category","ምድብ",[["","—"],...(META.categories||[]).map(c=>[c,c])]],["supplier_id","አቅራቢ",[["","—"],...(META.suppliers||[]).map(s=>[s.id,s.name])]],["cost","ኮስት"],["price","ዋጋ"]],"product")],
+    ["🏷️ አዲስ ምድብ",addForm([["name","የምድብ ስም"]],"category")],["🚚 አዲስ አቅራቢ",addForm([["name","ስም"],["phone","ስልክ"]],"supplier")],["📥 ከኤክሴል ማስገባት",importHelp]);
+  menu(v,list)}
+function addForm(fields,what){return v=>{
+  v.innerHTML=fields.map(([k,l,opts])=>`<small>${l}</small>`+(opts?`<select data-k="${k}">${opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`:`<input data-k="${k}">`)).join("")+'<button id="add">➕ ጨምር</button>';
+  on($("add"),async()=>{const body={what};v.querySelectorAll("[data-k]").forEach(e=>body[e.dataset.k]=e.value);
+    await api("/api/admin",body);await loadBase();say("✅ ተጨምሯል");back()})}}
+function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት ምናሌ → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
+function team(v){
+  return storeSelect(v,async sid=>{
+    const rows=await api("/api/members/"+sid);
+    const opts=cur=>Object.entries(ROLES).map(([k,l])=>`<option value="${k}" ${k==cur?"selected":""}>${l}</option>`).join("");
+    $("body").innerHTML='<div class="card">'+(rows.map(m=>`<div class="li"><span class="t">${esc(m.name)}<br><small>${esc(m.tg_id)}</small></span><select data-m="${m.tg_id}" style="width:auto">${opts(m.role)}<option value="none">❌ አስወግድ</option></select></div>`).join("")||"<small>አባል የለም</small>")+`</div><h3>➕ አባል ጨምር</h3><input id="uid" inputmode="numeric" placeholder="የሰውየው ቴሌግራም አይዲ"><select id="role">${opts("viewer")}</select><button id="add">ሚና ስጥ</button>`;
+    const set=async(target,role)=>{await api("/api/role",{store_id:sid,target,role});draw()};
+    $("body").querySelectorAll("[data-m]").forEach(e=>e.onchange=async()=>{if(await ask("ሚናው ይቀየር?"))await set(+e.dataset.m,e.value).catch(draw);else draw()});
+    on($("add"),async()=>{const id=+$("uid").value.trim();if(!id)return say("አይዲ ያስገቡ");await set(id,$("role").value)})},STORES.filter(s=>s.role=="manager"))}
+
+async function loadBase(){[META,STORES]=await Promise.all([api("/api/meta"),api("/api/stores")])}
+tg&&tg.BackButton&&tg.BackButton.onClick(back);
+loadBase().then(()=>go("ዋና ገጽ",home)).catch(e=>$("view").textContent="❌ "+e.message);
+</script></body></html>
+'''
+
+def record_many(uid, store_id, kind, lines, note=None):
+    """ብዙ ዕቃ ገቢ/ወጪ — ሁሉም ወይም ምንም"""
+    if kind not in ("in", "out"):
+        raise BizError("ገቢ ወይም ወጪ ይምረጡ")
+    if not isinstance(lines, list) or not 1 <= len(lines) <= 100:
+        raise BizError("ከ1 እስከ 100 ዕቃ ይምረጡ")
+    lines = sorted(((_int(x.get("product_id"), "ዕቃ"), x.get("qty")) for x in lines))
+    if len({p for p, _ in lines}) != len(lines):
+        raise BizError("አንድ ዕቃ ሁለት ጊዜ ተመርጧል")
+    done = []
+    with db() as c:
+        cur = c.cursor()
+        for pid, qty in lines:
+            try:
+                _, bal, old = record_movement(uid, store_id, pid, kind, qty, note, cur=cur)
+            except BizError as e:
+                cur.execute("SELECT name FROM products WHERE id=%s", (pid,))
+                p = cur.fetchone()
+                raise BizError(f"{p['name'] if p else pid}: {e}")
+            done.append((pid, old, bal))
+    return done
+
+@api
+async def api_move_many(request):
+    uid = auth(request)
+    b = await request.json()
+    sid = _int(b.get("store_id"), "ስቶር")
+    note = str(b.get("note") or "").strip()[:200] or None
+    done = record_many(uid, sid, b.get("kind"), b.get("lines"), note)
+    for pid, old, bal in done:
+        asyncio.create_task(notify_if_low(request.app["bot"], sid, pid, old, bal))
+    return web.json_response({"ok": True, "saved": len(done)})
+
+@api
+async def api_summary(request):
+    uid = auth(request)
+    sid = int(request.match_info["sid"])
+    need_viewer(uid, sid)
+    return web.json_response({"text": summary_text(sid, store_name(sid), 1)})
+
+@api
+async def api_admin(request):
+    """አዲስ ፕሮጀክት/ቋት፣ ዕቃ፣ ምድብ፣ አቅራቢ (ፈቃዱን ተግባሮቹ ራሳቸው ያረጋግጣሉ)"""
+    uid = auth(request)
+    b = await request.json()
+    what, name = b.get("what"), str(b.get("name") or "").strip()[:100]
+    if not is_admin(uid):
+        raise BizError("ለድርጅት አስተዳዳሪ ብቻ")
+    if not name:
+        raise BizError("ስሙን ይጻፉ")
+    if what in ("store", "hub"):
+        sid = create_store(uid, name, what == "hub")
+        hr_project_save(uid, {"name": name, "store_id": sid})
+    elif what == "category":
+        add_category(uid, name)
+    elif what == "supplier":
+        add_supplier(uid, name, str(b.get("phone") or "").strip() or None)
+    elif what == "product":
+        try:
+            cost, price = _boq_number(b.get("cost") or 0), _boq_number(b.get("price") or 0)
+        except ValueError:
+            raise BizError("ልክ ያልሆነ ዋጋ")
+        unit = b.get("unit") if b.get("unit") in UNITS else UNITS[0]
+        add_product(uid, name, unit, cost, price, b.get("category") or None,
+                    _int(b["supplier_id"]) if b.get("supplier_id") else None)
+    else:
+        raise BizError("ያልታወቀ ድርጊት")
+    return web.json_response({"ok": True})
+
+# ---------- DCBA: ከዝርዝር ብዙ ወጪ ----------
+def dcba_add_many(uid, b):
+    lines = b.get("lines")
+    if not isinstance(lines, list) or not 1 <= len(lines) <= 100:
+        raise HRError("ከ1 እስከ 100 መስመር ይምረጡ")
+    base = {k: b.get(k) for k in ("project_id", "item_id", "day")}
+    no_price = []
+    with db() as c:
+        cur = c.cursor()
+        for x in lines:
+            line = {**base, **{k: x.get(k) for k in ("category", "name", "qty", "price", "req_qty")}}
+            try:
+                if dcba_add(uid, line, cur=cur)["no_price"]:
+                    no_price.append(x.get("name"))
+            except BizError as e:
+                raise HRError(f"{x.get('name')}: {e}")
+    return {"ok": True, "saved": len(lines), "no_price": no_price}
+
+def dcba_suggest(uid, b):
+    """ለተመረጠው ሥራ በስታንዳርዱ የሚያስፈልጉ ግብአቶች (ዝርዝሩ ላይ ከላይ ይቀርባሉ)"""
+    it, _ = _boq_item(uid, b.get("item_id"), DCBA_ROLES)
+    return [{"category": cat, "name": name, "unit": unit, "norm": round(n, 5)}
+            for (cat, name), (n, unit) in _std_resources(it).items()]
+
+# ---------- ሳምንታዊ / ወርሃዊ ----------
+def _period_range(kind, day):
+    if kind == "week":                               # ከሰኞ እስከ እሑድ
+        start = day - timedelta(days=day.weekday())
+        return start, start + timedelta(days=6)
+    if kind != "month":
+        raise HRError("ሳምንታዊ ወይም ወርሃዊ ይምረጡ")
+    d, m, _ = ethiopian_date(day)                    # የኢትዮጵያ ወር
+    start = end = day - timedelta(days=d - 1)
+    while ethiopian_date(end + timedelta(days=1))[1] == m:
+        end += timedelta(days=1)
+    return start, end
+
+def _et(d):
+    return "{}/{}/{}".format(*ethiopian_date(d))
+
+def dcba_period(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, PAY_ROLES)
+    kind = b.get("kind")
+    start, end = _period_range(kind, _day(b.get("day")))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM hr_projects WHERE id=%s", (pid,))
+        project = cur.fetchone()["name"]
+        cur.execute("""SELECT e.day, i.boq_no, i.item_no, i.description, i.unit, i.rate, SUM(e.qty) AS qty
+                       FROM boq_entries e JOIN boq_items i ON i.id=e.item_id
+                       WHERE i.project_id=%s AND e.kind='done' AND e.day<=%s
+                       GROUP BY e.day, i.id ORDER BY i.id, e.day""", (pid, end))
+        work = cur.fetchall()
+        cur.execute("""SELECT day, category, name, SUM(qty) AS qty, SUM(qty*price) AS amount
+                       FROM dcba_costs WHERE project_id=%s AND day<=%s
+                       GROUP BY day, category, name ORDER BY category, name""", (pid, end))
+        costs = cur.fetchall()
+    days, items, names = {}, {}, {}
+    until = [0.0, 0.0]
+    for w in work:
+        amount = float(w["qty"]) * float(w["rate"])
+        until[0] += amount
+        if w["day"] >= start:
+            days.setdefault(w["day"], [0.0, 0.0])[0] += amount
+            r = items.setdefault((w["boq_no"], w["item_no"]),
+                                 {"boq": w["boq_no"], "item": w["item_no"], "desc": w["description"],
+                                  "unit": w["unit"], "qty": 0.0, "amount": 0.0})
+            r["qty"] += float(w["qty"])
+            r["amount"] += amount
+    for x in costs:
+        until[1] += float(x["amount"])
+        if x["day"] >= start:
+            days.setdefault(x["day"], [0.0, 0.0])[1] += float(x["amount"])
+            r = names.setdefault((x["category"], x["name"]),
+                                 {"category": x["category"], "name": x["name"], "qty": 0.0, "amount": 0.0})
+            r["qty"] += float(x["qty"])
+            r["amount"] += float(x["amount"])
+
+    def row(label, inc, cost):
+        return {"label": label, "income": round(inc, 2), "cost": round(cost, 2),
+                "profit": round(inc - cost, 2)}
+    if kind == "week":
+        week = ("ሰኞ", "ማክሰኞ", "ረቡዕ", "ሐሙስ", "ዓርብ", "ቅዳሜ", "እሑድ")
+        rows = [row(f"{week[i]} {_et(d)}", *days.get(d, (0, 0)))
+                for i, d in enumerate(start + timedelta(days=n) for n in range(7))]
+    else:
+        rows, d, no = [], start, 1
+        while d <= end:
+            last = min(end, d + timedelta(days=6 - d.weekday()))
+            inc = sum(v[0] for k, v in days.items() if d <= k <= last)
+            cost = sum(v[1] for k, v in days.items() if d <= k <= last)
+            rows.append(row(f"ሳምንት {no} ({_et(d)} – {_et(last)})", inc, cost))
+            d, no = last + timedelta(days=1), no + 1
+    cats = {}
+    for r in names.values():
+        cats[r["category"]] = cats.get(r["category"], 0) + r["amount"]
+    return {"project": project, "kind": kind, "from": _et(start), "to": _et(end), "rows": rows,
+            "total": row("ድምር", sum(v[0] for v in days.values()), sum(v[1] for v in days.values())),
+            "until": row("እስከዚህ ጊዜ", *until),
+            "categories": [{"name": k, "amount": round(v, 2)} for k, v in cats.items()],
+            "costs": list(names.values()), "works": list(items.values())}
+
+def period_xlsx(uid, b):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    d = dcba_period(uid, b)
+    title = "ሳምንታዊ" if d["kind"] == "week" else "ወርሃዊ"
+
+    def sheet(wb, name, header, data, widths):
+        ws = wb.create_sheet(name)
+        _xl_fill(ws, header, data, widths)
+        for r in ws.iter_rows(min_row=2):
+            for c in r:
+                if isinstance(c.value, str) and c.value.startswith("="):
+                    c.data_type = "s"
+                elif isinstance(c.value, float):
+                    c.number_format = "#,##0.00"
+        return ws
+    wb = Workbook()
+    wb.remove(wb.active)
+    data = [[r["label"], float(r["income"]), float(r["cost"]), float(r["profit"])] for r in d["rows"]]
+    ws = sheet(wb, "ማጠቃለያ", ["ጊዜ", "ገቢ", "ወጪ", "ትርፍ / ኪሳራ"], data, [44, 18, 18, 18])
+    n = len(data) + 1
+    ws.append(["ድምር", f"=SUM(B2:B{n})", f"=SUM(C2:C{n})", f"=SUM(D2:D{n})"])
+    u = d["until"]
+    ws.append(["እስከዚህ ጊዜ", u["income"], u["cost"], u["profit"]])
+    for r in (n + 1, n + 2):
+        for c in ws[r]:
+            c.font = Font(bold=True)
+            c.number_format = "#,##0.00"
+    sheet(wb, "ወጪ", ["ዓይነት", "ስም", "ብዛት", "ብር"],
+          [[x["category"], x["name"], x["qty"], x["amount"]] for x in d["costs"]], [22, 36, 14, 18])
+    sheet(wb, "የተሠራ ሥራ", ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት", "ብር"],
+          [[x["boq"], x["item"], x["desc"], x["unit"], x["qty"], x["amount"]] for x in d["works"]],
+          [10, 10, 70, 10, 14, 18])
+    buf = io.BytesIO()
+    wb.save(buf)
+    safe = re.sub(r'[\\/:*?"<>|]+', " ", d["project"]).strip() or "project"
+    return f"{title} {safe} {d['from'].replace('/', '-')}.xlsx", buf.getvalue()
+
+HR_ACTIONS.update({"dcba_add_many": dcba_add_many, "dcba_suggest": dcba_suggest,
+                   "dcba_period": dcba_period})
 
 async def serve_health(request):
     return web.Response(text="ok")
@@ -4187,6 +4784,10 @@ async def main():
     web_app.add_routes([
         web.get("/", serve_health),
         web.get("/app", serve_app),
+        web.get("/home", serve_home),
+        web.post("/api/move_many", api_move_many),
+        web.get("/api/summary/{sid}", api_summary),
+        web.post("/api/admin", api_admin),
         web.get("/api/meta", api_meta),
         web.get("/api/stores", api_stores),
         web.get("/api/report/{sid}", api_report),
@@ -6368,11 +6969,13 @@ def _build_xls():
 
 
     def imp_boq(uid, wb, file_name, caption):
+        replace, caption = B["replace_flag"](caption)
         rows = read(wb, "boq")
         if rows is None:
             if not B["boq_is_bill"](wb):
                 return None
-            return B["boq_import"](uid, None, B["boq_bill_parse"](wb, B["boq_project_name"](file_name, caption)))
+            return B["boq_import"](uid, None, B["boq_bill_parse"](wb, B["boq_project_name"](file_name, caption)),
+                                   replace=replace)
         seen = set()
 
         def row(r):
@@ -6389,7 +6992,7 @@ def _build_xls():
                      std_code=txt(r, "std_code").upper().replace("AWWCE", "WWC") or None)
             return d
         data = [d for d in each(rows, row) if d]
-        return B["boq_import"](uid, None, (data, [], 0, []))
+        return B["boq_import"](uid, None, (data, [], 0, []), replace=replace)
 
 
     def run_import(uid, kind, content, file_name="", caption="", project_id=None, missing=None, extra=False):

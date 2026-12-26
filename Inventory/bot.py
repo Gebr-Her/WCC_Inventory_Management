@@ -52,7 +52,7 @@ SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
 PUBLIC_URL   = (os.environ.get("PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL")
                 or "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
-BRAND        = "ፕሮጀክት ማኔጀር"
+BRAND        = "የፕሮጀክት አስተዳደር"
 
 ADDIS_OFFSET = timedelta(hours=3)     # የኢትዮጵያ ሰዓት = UTC+3
 REPORT_HOUR  = 8                      # ሪፖርት የሚላክበት ሰዓት (ጠዋት 8:00)
@@ -506,6 +506,8 @@ def record_movement(uid, store_id, product_id, kind, qty, note=None, mv_date=Non
         qty = float(qty)
     except Exception:
         raise BizError("ብዛቱ ቁጥር መሆን አለበት")
+    if not math.isfinite(qty):
+        raise BizError("ብዛቱ ቁጥር መሆን አለበት")
     if qty <= 0:
         raise BizError("ብዛቱ ከዜሮ መብለጥ አለበት")
     with _cursor(cur) as cur:
@@ -569,6 +571,8 @@ def set_reorder_level(uid, store_id, product_id, level):
         raise BizError("ደረጃ መቀየር የሚችለው ፕሮጀክት ኃላፊ ብቻ ነው")
     gate(uid, "move", role_in(uid, store_id))
     level = float(level)
+    if not math.isfinite(level):
+        raise BizError("ልክ ያልሆነ ደረጃ")
     if level < 0:
         raise BizError("ደረጃው አሉታዊ ሊሆን አይችልም")
     with db() as c:
@@ -635,6 +639,8 @@ def add_product(uid, name, unit, cost, price, category=None, supplier_id=None):
     name = name.strip()
     if not name:
         raise BizError("የዕቃ ስም ባዶ ነው")
+    if not all(math.isfinite(x) and x >= 0 for x in (float(cost), float(price))):
+        raise BizError("ልክ ያልሆነ ዋጋ")
     with db() as c:
         cur = c.cursor()
         cur.execute("""INSERT INTO products (name, unit, cost, price, category, supplier_id, item_no)
@@ -657,6 +663,8 @@ def update_product(uid, product_id, unit, category, supplier_id, cost, price):
     if not is_admin(uid):
         raise BizError("ዕቃ ማስተካከል የሚችለው የድርጅት አስተዳዳሪ ብቻ ነው")
     cost, price = float(cost), float(price)
+    if not (math.isfinite(cost) and math.isfinite(price)):
+        raise BizError("ልክ ያልሆነ ዋጋ")
     if cost < 0 or price < 0:
         raise BizError("ዋጋ አሉታዊ ሊሆን አይችልም")
     category = (category or "").strip() or None
@@ -734,8 +742,8 @@ def request_transfer(uid, to_store, product_id, qty, note=None):
         raise BizError("ለዚህ ስቶር መጠየቅ አይፈቀድልዎትም")
     gate(uid, "request", role_in(uid, to_store))
     qty = float(qty)
-    if qty <= 0:
-        raise BizError("ብዛቱ ከዜሮ መብለጥ አለበት")
+    if not math.isfinite(qty) or qty <= 0:
+        raise BizError("ብዛቱ ከዜሮ የሚበልጥ ቁጥር መሆን አለበት")
     with db() as c:
         cur = c.cursor()
         cur.execute("""INSERT INTO transfers
@@ -906,6 +914,9 @@ def _xl_fill(ws, header, data, widths):
         cell.fill = PatternFill("solid", fgColor="2A7DE1")
     for d in data:
         ws.append(d)
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                cell.data_type = "s"
     ws.freeze_panes = "A2"
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[chr(64 + i)].width = w
@@ -1136,6 +1147,9 @@ async def notify_transfer_decision(bot, t, ok):
     msg = (f"✅ ጥያቄዎ #{tid} ጸድቋል፣ ዕቃው ወደ ስቶርዎ ገብቷል።" if ok
            else f"❌ ጥያቄዎ #{tid} ተከልክሏል።")
     await safe_send(bot, t["requested_by"], msg)
+    if ok:          # ከቋቱ ስለወጣ የቋቱ ሪ-ኦርደር ደረጃ ይፈተሻል
+        new = float(stock_balance(t["from_store"], t["product_id"]))
+        await notify_if_low(bot, t["from_store"], t["product_id"], new + float(t["qty"]), new)
 
 async def send_report(bot, chat_id, store_id, days):
     sname = store_name(store_id)
@@ -1219,6 +1233,10 @@ async def check_web_domain(bot):
     except Exception as e:
         log.warning("የሙከራ መልእክት አልጠፋም: %s", e)
 
+def is_outsider(uid):
+    """ምንም ሚና ያልተሰጠው ሰው"""
+    return not is_admin(uid) and not my_stores(uid)
+
 def main_menu(uid):
     """ዋና አስተዳደር: ሁሉም ነገር በሚኒ አፕ፤ የቻት አስተዳደርው ለመጠባበቂያ"""
     app_url = re.sub(r"/(home|app)?(\?.*)?$", "", PUBLIC_URL.strip().strip('"'))
@@ -1229,7 +1247,7 @@ def main_menu(uid):
         [_btn("🆔 አይዲ", "id:show")]
         + ([_btn("☰ የቻት አስተዳደር", "grp:chat")] if is_admin(uid) else []),
         [web_button(app_url)],
-    ])
+    ] + ([[_btn("🙋 ፈቃድ ጠይቅ", "rq:ask")]] if is_outsider(uid) else []))
 
 def chat_menu(uid):
     """በሚኒ አፕ ውስጥ የሌሉ ተግባራት ብቻ"""
@@ -2076,7 +2094,7 @@ async def _do_import(update, ctx, uid):
                     if not r or not r[0] or not r[1] or not r[3]:
                         continue
                     kind = {"in": "in", "out": "out", "opening stock": "opening"}.get(str(r[1]).strip().lower())
-                    if not kind:
+                    if not kind or str(r[3]).strip().lower().lstrip("+-") in ("nan", "inf", "infinity"):
                         continue
                     cur.execute("SELECT id FROM products WHERE name=%s", (str(r[0]).strip(),))
                     p = cur.fetchone()
@@ -2199,6 +2217,8 @@ def _money(v, what):
         x = float(str(v).replace(",", ""))
     except ValueError:
         raise HRError(f"ልክ ያልሆነ {what}")
+    if not math.isfinite(x):
+        raise HRError(f"ልክ ያልሆነ {what}")
     if x < 0:
         raise HRError(f"{what} አሉታዊ ሊሆን አይችልም")
     return x
@@ -2253,6 +2273,14 @@ def hr_projects(uid, b):
             r["my_role"] = role
             out.append(r)
     return out
+
+
+def hr_project_names(uid, b):
+    """የፕሮጀክቶች ስም ብቻ፦ ፈቃድ ለሌለውም ይታያል። ሌላ ምንም መረጃ አይመለስም።"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM hr_projects WHERE active ORDER BY name")
+        return [{"name": r["name"]} for r in cur.fetchall()]
 
 
 def hr_project_save(uid, b):
@@ -2513,6 +2541,7 @@ def hr_machine_delete(uid, b):
 
 # ---------------- አንድ መግቢያ ----------------
 HR_ACTIONS = {
+    "project_names": hr_project_names,
     "projects": hr_projects, "project_save": hr_project_save, "project_delete": hr_project_delete,
     "employees": hr_employees, "employee_save": hr_employee_save, "employee_delete": hr_employee_delete,
     "att_day": hr_att_day, "att_mark": hr_att_mark, "att_all": hr_att_all,
@@ -3975,6 +4004,8 @@ async def cmd_start(update, ctx):
     await update.message.reply_text(
         "🔒 ይህ ለድርጅቱ ስታፍ ብቻ ነው። ስታፍ መሆንዎን ለማረጋገጥ ከታች ያለውን ቁልፍ ይጫኑ።\n"
         f"የእርስዎ አይዲ: {u.id}", reply_markup=kb)
+    await update.message.reply_text(
+        "👀 ፈቃድ እስኪሰጥዎ የፕሮጀክቶችን ስም ብቻ ማየት ይችላሉ።", reply_markup=main_menu(u.id))
 
 async def on_contact(update, ctx):
     u, ct = update.effective_user, update.message.contact
@@ -3988,6 +4019,82 @@ async def on_contact(update, ctx):
             "❌ ማየት አይችሉም። አድሚኑን ያማክሩ።", reply_markup=ReplyKeyboardRemove())
     await update.message.reply_text("✅ ተረጋግጧል", reply_markup=ReplyKeyboardRemove())
     await update.message.reply_text("ምን ማድረግ ይፈልጋሉ?", reply_markup=main_menu(u.id))
+
+# ============================== ፈቃድ መጠየቅ ==============================
+ACCESS_WAIT = 3600          # አንድ ሰው በሰዓት አንድ ጊዜ ብቻ ይጠይቃል
+_ACCESS_ASKED = {}
+
+def admin_ids():
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT tg_id FROM users WHERE is_admin")
+        ids = {r["tg_id"] for r in cur.fetchall()}
+    return ids | ({SUPER_ADMIN} if SUPER_ADMIN else set())
+
+async def send_access_request(bot, uid):
+    """ጥያቄውን ለአስተዳዳሪዎች ይልካል፤ ለጠያቂው የሚታየውን መልእክት ይመልሳል"""
+    if not is_outsider(uid):
+        return "✅ ፈቃድ አለዎት። /start ይበሉ።"
+    if time.time() - _ACCESS_ASKED.get(uid, 0) < ACCESS_WAIT:
+        return "⏳ ጥያቄዎ ተልኳል፤ አድሚኑን ይጠብቁ።"
+    markup = InlineKeyboardMarkup([[_btn("✅ ፈቃድ ስጥ", f"rq:ok:{uid}"),
+                                    _btn("❌ ከልክል", f"rq:no:{uid}")]])
+    text = f"🙋 የፈቃድ ጥያቄ\n👤 {user_name(uid)}\n🆔 {uid}"
+    sent = 0
+    for admin in admin_ids():
+        try:
+            await bot.send_message(admin, text, reply_markup=markup)
+            sent += 1
+        except Exception as e:
+            log.warning("የፈቃድ ጥያቄ ወደ %s አልተላከም: %s", admin, e)
+    if not sent:
+        return "❌ አልተላከም። አድሚኑን በቀጥታ ያናግሩ።"
+    _ACCESS_ASKED[uid] = time.time()
+    return "✅ ጥያቄዎ ለአድሚኑ ተልኳል።"
+
+async def cb_access(update, ctx):
+    """rq:ask | rq:ok:<ሰው> | rq:no:<ሰው> | rq:st:<ሰው>:<ስቶር> | rq:rl:<ሰው>:<ስቶር>:<ሚና>"""
+    q = update.callback_query
+    parts, uid = q.data.split(":"), q.from_user.id
+    act = parts[1]
+    if act == "ask":
+        upsert_user(q.from_user)
+        await q.answer(await send_access_request(ctx.bot, uid), show_alert=True)
+        return
+    await q.answer()
+    if not is_admin(uid):
+        return
+    target = int(parts[2])
+    who = f"👤 {user_name(target)}"
+    try:
+        if act == "no":
+            await q.edit_message_text(f"{who}\n❌ ጥያቄው ተከልክሏል")
+            await safe_send(ctx.bot, target, "❌ የፈቃድ ጥያቄዎ አልተቀበለም።")
+        elif act == "ok":
+            rows = [[_btn(("🏭 " if x["is_hub"] else "🏗 ") + x["name"], f"rq:st:{target}:{x['id']}")]
+                    for x in my_stores(uid)[:90]]
+            rows.append([_btn("❌ ከልክል", f"rq:no:{target}")])
+            await q.edit_message_text(f"{who}\nፕሮጀክት ይምረጡ:", reply_markup=InlineKeyboardMarkup(rows))
+        elif act == "st":
+            sid = int(parts[3])
+            rows = [[_btn(v, f"rq:rl:{target}:{sid}:{k}")] for k, v in ROLE_LABEL.items()]
+            rows.append([_btn("⬅️ ፕሮጀክቶች", f"rq:ok:{target}")])
+            await q.edit_message_text(f"{who}\n🏗 {store_name(sid)}\nሚና ይምረጡ:",
+                                      reply_markup=InlineKeyboardMarkup(rows))
+        elif act == "rl":
+            sid, role = int(parts[3]), parts[4]
+            grant_role(uid, target, sid, role)
+            _ACCESS_ASKED.pop(target, None)
+            await q.edit_message_text(f"{who}\n✅ {store_name(sid)}፦ {ROLE_LABEL[role]} ተሰጥቷል")
+            await safe_send(ctx.bot, target,
+                            f"🎉 ፈቃድ ተሰጥቶዎታል፦ {store_name(sid)} ({ROLE_LABEL[role]})\n/start ይበሉ።")
+    except BizError as e:
+        await q.edit_message_text(f"{who}\n❌ {e}")
+
+@api
+async def api_access(request):
+    uid = auth(request)
+    return web.json_response({"ok": True, "message": await send_access_request(request.app["bot"], uid)})
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
@@ -4219,7 +4326,7 @@ async def api_hr(request):
     resp.enable_compression()
     return resp
 
-READ_ACTIONS = {"projects", "employees", "att_day", "summary", "machines", "mach_day",
+READ_ACTIONS = {"project_names", "projects", "employees", "att_day", "summary", "machines", "mach_day",
                 "boq_projects", "boq_list", "boq_entries", "dcba_meta", "dcba_list",
                 "dcba_summary", "dcba_period"}
 
@@ -4262,7 +4369,7 @@ async def serve_home(request):
 HOME_HTML = r'''<!DOCTYPE html>
 <html lang="am"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ፕሮጀክት ማኔጀር</title>
+<title>የፕሮጀክት አስተዳደር</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{--bg:var(--tg-theme-bg-color,#f4f6fa);--card:var(--tg-theme-secondary-bg-color,#fff);--ink:var(--tg-theme-text-color,#17202e);--mute:var(--tg-theme-hint-color,#6b7688);--blue:var(--tg-theme-button-color,#2a7de1);--line:#9aa6b844}
@@ -4319,7 +4426,20 @@ function menu(v,list){v.innerHTML='<div class="grid">'+list.map((x,i)=>`<button 
   v.querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>{const [label,fn]=list[b.dataset.i];typeof fn=="string"?(tg&&tg.BackButton&&tg.BackButton.hide(),location.href=fn+HASH):go(label,fn)})}
 
 /* ---------- ምናሌዎች ---------- */
+/* ---------- ፈቃድ ያልተሰጠው ሰው፦ ስም ብቻ ያያል ---------- */
+const LOCKED="🔒 ይህ ለእርስዎ አልተፈቀደም። አድሚኑን ያማክሩ።";
+function outsiderHome(v){
+  menu(v,[["🏬 ስቶር",null],["🏗 ፕሮጀክት",projectNames],["🧾 ሰነዶች",null],["📈 ሪፖርት",null]]);
+  v.querySelectorAll("[data-i]").forEach(b=>{if(b.dataset.i!="1")b.onclick=()=>say(LOCKED)});
+  v.insertAdjacentHTML("beforeend",`<button id="ask">🙋 ፈቃድ ጠይቅ</button><p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`);
+  on($("ask"),async()=>say((await api("/api/access",{})).message))}
+async function projectNames(v){
+  const rows=await hr("project_names");
+  v.innerHTML='<div class="card">'+(rows.map(p=>`<div class="li"><span class="t">🏗 ${esc(p.name)}</span><button class="sec" data-p>🔒</button></div>`).join("")||"<small>ፕሮጀክት የለም</small>")+"</div>";
+  v.querySelectorAll("[data-p]").forEach(b=>b.parentElement.onclick=()=>say(LOCKED))}
+
 function home(v){
+  if(!META.is_admin&&!STORES.length)return outsiderHome(v);
   const list=[["🏬 ስቶር",storeMenu],["🏗 ፕሮጀክት",projectMenu],["🧾 ሰነዶች<br><small>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</small>","/forms"],["📈 ሪፖርት",reportMenu]];
   if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
   menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
@@ -4947,6 +5067,7 @@ def build_bot():
     app.add_handler(CallbackQueryHandler(cb_group, pattern=r"^grp:"))
     app.add_handler(CallbackQueryHandler(cb_myid, pattern=r"^id:show$"))
     app.add_handler(CallbackQueryHandler(cb_sendid, pattern=r"^id:send$"))
+    app.add_handler(CallbackQueryHandler(cb_access, pattern=r"^rq:"))
     app.add_handler(CallbackQueryHandler(adm_menu, pattern=r"^adm:menu$"))
     app.add_handler(CallbackQueryHandler(rep_start, pattern=r"^rep:(stock|reorder|out|xlsx|daily)$"))
     app.add_handler(CallbackQueryHandler(rep_show, pattern=r"^reps_"))
@@ -4984,7 +5105,7 @@ PAGE = """<!doctype html><html lang="am"><head><meta charset="utf-8">
 <style>body{{font:17px system-ui,sans-serif;max-width:360px;margin:60px auto;padding:0 16px;text-align:center}}
 input{{box-sizing:border-box;width:100%;padding:12px;margin:5px 0;font:inherit;border:1px solid #bbb;border-radius:9px}}
 button{{width:100%;padding:14px;font:inherit;border:0;border-radius:9px;background:#2a7de1;color:#fff}}</style>
-</head><body><h2>ፕሮጀክት ማኔጀር</h2>{body}</body></html>"""
+</head><body><h2>የፕሮጀክት አስተዳደር</h2>{body}</body></html>"""
 
 HELP = "<p>ለመግባት በቴሌግራም ቦቱ ላይ <b>/web</b> ብለው ይላኩ፤ ከዚያ የሚመጣውን ቁልፍ ይጫኑ።</p>"
 
@@ -5216,6 +5337,7 @@ async def main():
         web.post("/api/move_many", api_move_many),
         web.get("/api/summary/{sid}", api_summary),
         web.post("/api/admin", api_admin),
+        web.post("/api/access", api_access),
         web.get("/api/meta", api_meta),
         web.get("/api/stores", api_stores),
         web.get("/api/report/{sid}", api_report),

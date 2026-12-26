@@ -1168,17 +1168,17 @@ def main_menu(uid):
         return chat_menu(uid)
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📊 ሚኒ አፕ ክፈት", web_app=WebAppInfo(url=app_url + "/home?v=1"))],
-        [_btn("🆔 አይዲ", "id:show"), _btn("☰ የቻት አስተዳደር", "grp:chat")],
+        [_btn("🆔 አይዲ", "id:show")]
+        + ([_btn("☰ የቻት አስተዳደር", "grp:chat")] if is_admin(uid) else []),
     ])
 
 def chat_menu(uid):
-    rows = [
-        [_btn("📝 ገቢ / ወጪ", "grp:move"), _btn("📦 ዕቃዎች", "grp:items")],
-        [_btn("🔄 ከቋት", "grp:hub"), _btn("📈 ሪፖርት", "grp:report")],
-        [_btn("📐 ስታንዳርድ", "std:help"), _btn("🆔 አይዲ", "id:show")],
-    ]
-    if is_manager_anywhere(uid):
-        rows.append([_btn("⚙️ አስተዳደር", "grp:admin")])
+    """በሚኒ አፕ ውስጥ የሌሉ ተግባራት ብቻ"""
+    rows = []
+    if is_admin(uid):
+        rows.append([_btn("📥 ከኤክሴል አስገባ", "adm:import")])
+        rows.append([_btn("🗑 ፕሮጀክት ደብቅ / ሰርዝ", "xp:list")])
+    rows.append([_btn("🆔 አይዲ", "id:show")])
     return InlineKeyboardMarkup(rows)
 
 def group_menu(uid, group):
@@ -1262,7 +1262,7 @@ async def cb_sendid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             SUPER_ADMIN,
             f"📨 ኃላፊነት ለመቀበል የተላከ አይዲ\n\n👤 {html.escape(u.full_name)}{uname}\n"
             f"🆔 <code>{u.id}</code>\n\n"
-            "ሚና ለመስጠት: /menu → ⚙️ አስተዳደር → ⚙️ የፕሮጀክት አስተዳደር → 👤 ሚና ስጥ",
+            "ሚና ለመስጠት: ሚኒ አፕ → ⚙️ አስተዳደር → 👥 ቡድንና ሚና",
             parse_mode="HTML")
     except Exception as e:
         log.warning("አይዲ ለአስተዳዳሪ መላክ አልተቻለም: %s", e)
@@ -1973,7 +1973,7 @@ async def _do_import(update, ctx, uid):
         return
     hub = get_hub()
     if not hub:
-        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (⚙️ አስተዳደር → 🏭 ቋት ሰይም)።")
+        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (ሚኒ አፕ → ⚙️ አስተዳደር → 🏗 ፕሮጀክት / ቋት)።")
         return
     n_prod = n_mv = 0
     skipped_mv = False
@@ -4331,7 +4331,7 @@ function addForm(fields,what){return v=>{
   v.innerHTML=fields.map(([k,l,opts])=>`<small>${l}</small>`+(opts?`<select data-k="${k}">${opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`:`<input data-k="${k}">`)).join("")+'<button id="add">➕ ጨምር</button>';
   on($("add"),async()=>{const body={what};v.querySelectorAll("[data-k]").forEach(e=>body[e.dataset.k]=e.value);
     await api("/api/admin",body);await loadBase();say("✅ ተጨምሯል");back()})}}
-function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት አስተዳደር → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
+function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
 function team(v){
   return storeSelect(v,async sid=>{
     const rows=await api("/api/members/"+sid);

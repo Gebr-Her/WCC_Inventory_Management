@@ -4955,13 +4955,30 @@ PAGE = """<!doctype html><html lang="am"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="same-origin"><title>መግቢያ</title>
 <style>body{{font:17px system-ui,sans-serif;max-width:360px;margin:60px auto;padding:0 16px;text-align:center}}
+input{{box-sizing:border-box;width:100%;padding:12px;margin:5px 0;font:inherit;border:1px solid #bbb;border-radius:9px}}
 button{{width:100%;padding:14px;font:inherit;border:0;border-radius:9px;background:#2a7de1;color:#fff}}</style>
 </head><body><h2>ፕሮጀክት ማኔጀር</h2>{body}</body></html>"""
 
 HELP = "<p>ለመግባት በቴሌግራም ቦቱ ላይ <b>/web</b> ብለው ይላኩ፤ ከዚያ የሚመጣውን ቁልፍ ይጫኑ።</p>"
 
 
+EMAIL_FORM = ('<form method="post" action="/login/email">'
+              '<input type="email" name="email" placeholder="ኢሜል" autocomplete="username" required>'
+              '<input type="password" name="password" placeholder="የይለፍ ቃል" autocomplete="current-password" required>'
+              '<button>በኢሜል ግባ</button></form>')
+
+
+def hash_password(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1)
+
+
 def register_web(app_globals, web_app, bot_app):
+    db = app_globals["db"]
+    with db() as c:
+        c.cursor().execute("""CREATE TABLE IF NOT EXISTS web_accounts (
+            user_id BIGINT PRIMARY KEY, email TEXT UNIQUE NOT NULL,
+            salt TEXT NOT NULL, pw TEXT NOT NULL)""")
+    fails = {}                                  # email -> የተሳሳቱ ሙከራዎች ሰዓት
     key = hmac.new(app_globals["BOT_TOKEN"].encode(), b"web-session", hashlib.sha256).digest()
     base = app_globals["PUBLIC_URL"].strip().strip('"').rstrip("/")
     for tail in ("/home", "/app"):
@@ -5004,7 +5021,9 @@ def register_web(app_globals, web_app, bot_app):
     async def login_get(request):
         code = request.query.get("c", "")
         if not valid(code):
-            return page(HELP)
+            if session_uid(request) is not None:
+                raise web.HTTPSeeOther("/home")
+            return page(EMAIL_FORM + HELP)
         # በ POST ብቻ ይገባል፤ አገናኙን ቀድሞ የሚከፍት ፕሮግራም እንዳይጨርሰው
         return page(f'<form method="post" action="/login"><input type="hidden" name="c" value="{code}">'
                     "<button>ግባ</button></form>")
@@ -5015,12 +5034,74 @@ def register_web(app_globals, web_app, bot_app):
         links.pop(code, None)
         if not item:
             return page("<p>አገናኙ ጊዜው አልፏል ወይም ተጠቅመውበታል።</p>" + HELP, 401)
+        return start_session(item[0])
+
+    def start_session(uid):
         exp = int(time.time()) + SESSION_AGE
-        data = f"{item[0]}.{exp}"
+        data = f"{uid}.{exp}"
         resp = web.HTTPSeeOther("/home")
         resp.set_cookie(COOKIE, f"{data}.{sign(data)}", max_age=SESSION_AGE, path="/",
                         httponly=True, secure=True, samesite="Lax")
         return resp
+
+    def find_account(email):
+        with db() as c:
+            cur = c.cursor()
+            cur.execute("SELECT user_id, salt, pw FROM web_accounts WHERE email=%s", (email,))
+            return cur.fetchone()
+
+    async def email_login(request):
+        form = await request.post()
+        email = str(form.get("email", "")).strip().lower()[:200]
+        password = str(form.get("password", ""))[:200]
+        now = time.time()
+        recent = [x for x in fails.get(email, []) if now - x < 15 * 60]
+        if len(recent) >= 5:
+            return page("<p>ብዙ ጊዜ ተሳስተዋል። ከ15 ደቂቃ በኋላ ይሞክሩ።</p>", 429)
+        fails[email] = recent + [now]           # ከማረጋገጡ በፊት ይቆጠራል
+        row = find_account(email)
+        salt = bytes.fromhex(row["salt"]) if row else b"0" * 16
+        digest = (await asyncio.to_thread(hash_password, password, salt)).hex()
+        if not row or not hmac.compare_digest(digest, row["pw"]):
+            return page("<p>ኢሜል ወይም የይለፍ ቃል ትክክል አይደለም።</p>" + EMAIL_FORM + HELP, 401)
+        fails.pop(email, None)
+        return start_session(row["user_id"])
+
+    def account_form(message=""):
+        return page(f'<p>{message}</p><p>በኢሜል ለመግባት ኢሜልና የይለፍ ቃል (ቢያንስ 8 ፊደል) ያስቀምጡ።</p>'
+                    '<form method="post" action="/account">'
+                    '<input type="email" name="email" placeholder="ኢሜል" required>'
+                    '<input type="password" name="password" placeholder="አዲስ የይለፍ ቃል" '
+                    'autocomplete="new-password" minlength="8" required>'
+                    '<button>አስቀምጥ</button></form>'
+                    '<p><a href="/home">ወደ ዋና ገጽ</a> · <a href="/logout">ውጣ</a></p>')
+
+    async def account_get(request):
+        if session_uid(request) is None:
+            raise web.HTTPSeeOther("/login")
+        return account_form()
+
+    async def account_post(request):
+        uid = session_uid(request)
+        if uid is None:
+            raise web.HTTPSeeOther("/login")
+        form = await request.post()
+        email = str(form.get("email", "")).strip().lower()
+        password = str(form.get("password", ""))
+        if "@" not in email or len(email) > 200 or not 8 <= len(password) <= 200:
+            return account_form("❌ ትክክለኛ ኢሜል እና ቢያንስ 8 ፊደል የይለፍ ቃል ያስገቡ።")
+        row = find_account(email)
+        if row and row["user_id"] != uid:
+            return account_form("❌ ይህ ኢሜል በሌላ ሰው ተይዟል።")
+        salt = secrets.token_bytes(16)
+        digest = await asyncio.to_thread(hash_password, password, salt)
+        with db() as c:
+            c.cursor().execute(
+                """INSERT INTO web_accounts (user_id, email, salt, pw) VALUES (%s,%s,%s,%s)
+                   ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email,
+                   salt=EXCLUDED.salt, pw=EXCLUDED.pw""",
+                (uid, email, salt.hex(), digest.hex()))
+        return account_form("✅ ተቀምጧል። ከአሁን በኋላ በኢሜል መግባት ይችላሉ።")
 
     async def logout(request):
         resp = web.HTTPSeeOther("/login")
@@ -5042,7 +5123,14 @@ def register_web(app_globals, web_app, bot_app):
 
     bot_app.add_handler(CommandHandler("web", cmd_web, filters=filters.ChatType.PRIVATE))
     web_app.add_routes([web.get("/login", login_get), web.post("/login", login_post),
+                        web.post("/login/email", email_login),
+                        web.get("/account", account_get), web.post("/account", account_post),
                         web.get("/logout", logout)])
+    # ዌብሳይት ላይ ብቻ (ቴሌግራም ውስጥ አይደለም) የመለያ አገናኝ ይታያል
+    app_globals["HOME_HTML"] = app_globals["HOME_HTML"].replace("</body>", """<script>
+if(!(window.Telegram&&Telegram.WebApp&&Telegram.WebApp.initData))
+document.body.insertAdjacentHTML("beforeend",'<p style="text-align:center"><a href="/account">⚙️ ኢሜል እና የይለፍ ቃል</a> · <a href="/logout">ውጣ</a></p>');
+</script></body>""")
 
 async def main():
     init_db()

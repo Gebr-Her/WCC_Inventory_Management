@@ -1162,13 +1162,13 @@ def _btn(text, data):
     return InlineKeyboardButton(text, callback_data=data)
 
 def main_menu(uid):
-    """ዋና ምናሌ: ሁሉም ነገር በሚኒ አፕ፤ የቻት ምናሌው ለመጠባበቂያ"""
+    """ዋና አስተዳደር: ሁሉም ነገር በሚኒ አፕ፤ የቻት አስተዳደርው ለመጠባበቂያ"""
     app_url = re.sub(r"/(home|app)?(\?.*)?$", "", PUBLIC_URL.strip().strip('"'))
     if not app_url.startswith("https://"):
         return chat_menu(uid)
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📊 ሚኒ አፕ ክፈት", web_app=WebAppInfo(url=app_url + "/home?v=1"))],
-        [_btn("🆔 አይዲ", "id:show"), _btn("☰ የቻት ምናሌ", "grp:chat")],
+        [_btn("🆔 አይዲ", "id:show"), _btn("☰ የቻት አስተዳደር", "grp:chat")],
     ])
 
 def chat_menu(uid):
@@ -1184,7 +1184,7 @@ def chat_menu(uid):
 def group_menu(uid, group):
     """የአንድ ፎልደር ውስጥ አማራጮች"""
     if group == "chat":
-        return "☰ የቻት ምናሌ", InlineKeyboardMarkup(list(chat_menu(uid).inline_keyboard) + [BACK])
+        return "☰ የቻት አስተዳደር", InlineKeyboardMarkup(list(chat_menu(uid).inline_keyboard) + [BACK])
     if group == "move":
         title = "📝 ገቢ / ወጪ"
         rows = [[_btn("📥 ገቢ መመዝገብ", "mv:in"), _btn("📤 ወጪ መመዝገብ", "mv:out")]]
@@ -1285,7 +1285,7 @@ async def cb_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ctx.user_data.clear()
-    await q.edit_message_text("ዋና ምናሌ:", reply_markup=main_menu(q.from_user.id))
+    await q.edit_message_text("ዋና አስተዳደር:", reply_markup=main_menu(q.from_user.id))
     return ConversationHandler.END
 
 # ---------- ገቢ / ወጪ / ፍለጋ / ሪ-ኦርደር ደረጃ: የጋራ ፍሰት ----------
@@ -4060,7 +4060,8 @@ def need_std(request):
 @api
 async def api_std_search(request):
     need_std(request)
-    rows = std_search(request.query.get("q", "")[:100], 40)
+    q = request.query.get("q", "")[:100].strip()
+    rows = std_search(q, 40 if q else 2000)     # ፍለጋ ካልተጻፈ ሁሉም ኮዶች
     return web.json_response([dict(r) for r in rows])
 
 @api
@@ -4290,13 +4291,22 @@ async function periodView(v){
   s.onchange=load;$("day").onchange=load;await load()}
 
 function stdView(v){
-  v.innerHTML='<input id="q" placeholder="🔎 የሥራ ስም ወይም ኮድ"><div id="res"></div>';let timer,seq=0;
-  $("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(async()=>{const me=++seq,rows=await api("/api/std/search?q="+encodeURIComponent($("q").value));if(me!=seq)return;
-    $("res").innerHTML=rows.map((r,i)=>`<button class="sec" data-i="${i}" style="text-align:left">${esc(r.code)} · ${esc(r.name)} <small>(${esc(r.unit)})</small></button>`).join("");
-    $("res").querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>{const r=rows[b.dataset.i];
-      $("res").innerHTML=`<div class="card"><b>${esc(r.code)}</b><br>${esc(r.name)}<div class="row"><input id="qty" inputmode="decimal" placeholder="መጠን (${esc(r.unit)})"><button id="calc">አስላ</button></div><div id="need"></div></div>`;
-      on($("calc"),async()=>{const d=await api(`/api/std/calc?code=${encodeURIComponent(r.code)}&qty=${num($("qty").value)}`);
-        $("need").innerHTML=d.rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}</span><b>${fmt(x.need)} ${esc(x.unit||"")}</b></div>`).join("")})})},350)}}
+  v.innerHTML='<input id="q" placeholder="🔎 ኮድ ወይም የሥራ ስም (አማራጭ)"><div id="res">⏳</div><div id="one"></div>';let all=[],seq=0;
+  const list=()=>{const words=$("q").value.trim().toLowerCase().split(/\s+/).filter(Boolean),groups=new Map();
+    $("one").innerHTML="";$("res").style.display="";
+    all.filter(r=>{const t=(r.code+" "+r.name+" "+(r.section||"")).toLowerCase();return words.every(w=>t.includes(w))})
+      .forEach(r=>{const k=r.section||"ሌላ";groups.has(k)||groups.set(k,[]);groups.get(k).push(r)});
+    $("res").innerHTML=[...groups].map(([s,L])=>`<details class="card" ${words.length?"open":""}><summary>${esc(s)} <small>(${L.length})</small></summary>${L.map(r=>`<button class="sec" data-c="${esc(r.code)}" style="text-align:left">${esc(r.code)} · ${esc(r.name)} <small>(${esc(r.unit)})</small></button>`).join("")}</details>`).join("")||"<small>አልተገኘም</small>";
+    $("res").querySelectorAll("[data-c]").forEach(e=>e.onclick=()=>pick(all.find(r=>r.code==e.dataset.c)))};
+  const pick=r=>{$("res").style.display="none";
+    $("one").innerHTML=`<button class="sec" id="toList">⬅️ የኮዶች ዝርዝር</button><div class="card"><b>${esc(r.code)}</b><br>${esc(r.name)}<br><small>መጠን (${esc(r.unit)})</small><input id="qty" inputmode="decimal" value="1"><div id="need">⏳</div></div>`;
+    $("toList").onclick=()=>{seq++;$("one").innerHTML="";$("res").style.display=""};
+    const calc=async()=>{const me=++seq,q=num($("qty").value);if(!(q>0)){$("need").innerHTML="<small>መጠኑን ይጻፉ</small>";return}
+      const d=await api(`/api/std/calc?code=${encodeURIComponent(r.code)}&qty=${q}`);if(me!=seq||!$("need"))return;
+      $("need").innerHTML=d.rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}</span><b>${(+x.need).toLocaleString("en-US",{maximumFractionDigits:5})} ${esc(x.unit||"")}</b></div>`).join("")||"<small>ኖርም አልተቀመጠም</small>"};
+    $("qty").oninput=calc;calc();window.scrollTo(0,0)};
+  $("q").oninput=list;
+  return api("/api/std/search?q=").then(rows=>{all=rows;list()})}
 
 /* ---------- ሪፖርት ---------- */
 function daily(v){return storeSelect(v,async sid=>{const d=await api("/api/summary/"+sid);$("body").innerHTML=`<div class="card" style="white-space:pre-wrap">${esc(d.text)}</div>`})}
@@ -4321,7 +4331,7 @@ function addForm(fields,what){return v=>{
   v.innerHTML=fields.map(([k,l,opts])=>`<small>${l}</small>`+(opts?`<select data-k="${k}">${opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`:`<input data-k="${k}">`)).join("")+'<button id="add">➕ ጨምር</button>';
   on($("add"),async()=>{const body={what};v.querySelectorAll("[data-k]").forEach(e=>body[e.dataset.k]=e.value);
     await api("/api/admin",body);await loadBase();say("✅ ተጨምሯል");back()})}}
-function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት ምናሌ → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
+function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት አስተዳደር → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
 function team(v){
   return storeSelect(v,async sid=>{
     const rows=await api("/api/members/"+sid);
@@ -4617,7 +4627,7 @@ def std_search(text, limit=15):
     cond = " AND ".join(["(code || ' ' || name || ' ' || COALESCE(section,'')) ILIKE %s"] * len(words))
     with db() as c:
         cur = c.cursor()
-        cur.execute(f"SELECT code,name,unit FROM std_items WHERE {cond or 'TRUE'} ORDER BY code LIMIT %s",
+        cur.execute(f"SELECT code,name,unit,section FROM std_items WHERE {cond or 'TRUE'} ORDER BY code LIMIT %s",
                     [f"%{w}%" for w in words] + [limit])
         return cur.fetchall()
 
@@ -4695,7 +4705,7 @@ async def cb_std_help(update, ctx):
     q = update.callback_query
     await q.answer()
     await q.edit_message_text(STD_HELP, reply_markup=InlineKeyboardMarkup(
-        [[InlineKeyboardButton("⬅️ ዋና ምናሌ", callback_data="home")]]))
+        [[InlineKeyboardButton("⬅️ ዋና አስተዳደር", callback_data="home")]]))
 
 def build_bot():
     app = Application.builder().token(BOT_TOKEN).build()

@@ -258,8 +258,25 @@ let projects = [], section = "store";   // section: "store" | "hr" | "mach"
 let machView = "mlist", machCache = [];
 let hrErr = "";                          // የሰው ኃይል ባክኤንድ ስህተት ካለ እዚህ ይቀመጣል
 
+// ጥያቄ ከ 0.25 ሰከንድ በላይ ከቆየ «⏳ እየጫነ ነው» ይታያል
+let waiting = 0, waitTimer = null;
+function waitShow(n) {
+  waiting += n;
+  let el = document.getElementById("waitbar");
+  if (waiting <= 0) { clearTimeout(waitTimer); waitTimer = null; if (el) el.remove(); return; }
+  if (el || waitTimer) return;
+  waitTimer = setTimeout(() => {
+    waitTimer = null;
+    el = document.createElement("div"); el.id = "waitbar"; el.textContent = "⏳ እየጫነ ነው…";
+    el.style.cssText = "position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:9999;padding:7px 14px;border-radius:20px;background:#222c;color:#fff;font-size:13px;pointer-events:none";
+    document.body.appendChild(el);
+  }, 250);
+}
 async function api(path, opt = {}) {
-  const r = await fetch(path, { headers: H, ...opt });
+  waitShow(1);
+  let r;
+  try { r = await fetch(path, { headers: H, ...opt }); }
+  finally { waitShow(-1); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || (r.status + " " + path));
   return j;
@@ -989,6 +1006,59 @@ empForm = id => {
   $("f_type").value = cur_; $("f_type").onchange = show; show();
   const save = hSave;
   hSave = () => { hrType = $("f_type").value; return save(); };
+};
+
+// UPDATE-PICK: የሥራ ፖዚሽንና የማሽን ዓይነት ከዝርዝር ይመረጣሉ
+const POSITIONS = {
+  staff: ["ፕሮጀክት ኃላፊ", "ምክትል ፕሮጀክት ኃላፊ", "ሳይት መሐንዲስ", "ኦፊስ መሐንዲስ", "ሰርቬየር", "ኮንስትራክሽን ፎርማን",
+    "ጄነራል ፎርማን", "ስቶር ማን", "ካሼር", "አካውንታንት", "ግዥ ሠራተኛ", "የሰው ኃይል ባለሙያ", "ታይም ኪፐር",
+    "የደህንነት (Safety) ባለሙያ", "መካኒክ", "ኤሌክትሪሽያን", "ሾፌር", "ኦፕሬተር", "ጸሐፊ", "ጽዳት", "ምግብ አብሳይ"],
+  daily: ["የቀን ሠራተኛ", "አናጢ", "ግንበኛ", "ብረት ሠሪ (ባር ቤንደር)", "ለሳኝ", "ቀለም ቀቢ", "ንጣፍ (ታይል) ሠሪ", "ቧንቧ ሠራተኛ",
+    "ኤሌክትሪክ ሠራተኛ", "ብየዳ ሠራተኛ", "ኮንክሪት ሠራተኛ", "ቁፋሮ ሠራተኛ", "ድንጋይ ጠራቢ", "ሚክሰር ኦፕሬተር",
+    "ቫይብሬተር ኦፕሬተር", "ውሃ አጠጪ (Curing)", "ጋንግ ሊደር", "ጥበቃ", "ረዳት"],
+};
+const MACH_KINDS = ["Excavator", "Dozer", "Loader", "Grader", "Roller", "Backhoe Loader", "Dump Truck", "Water Truck",
+  "Fuel Truck", "Crane Truck", "Truck Mixer", "Concrete Mixer", "Batching Plant", "Vibrator", "Compactor",
+  "Jack Hammer", "Compressor Pump", "Dewatering Pump", "Generator", "Welding Generator", "HDPE Welding Machine",
+  "AC Welding Machine", "Light Vehicle"];
+// input → select፤ ቀድሞ የተጻፈ ወይም በፕሮጀክቱ የተጨመረ ስም አይጠፋም
+function pickSelect(id, list, used, value, hint) {
+  const all = [...new Set([...list, ...used, value].filter(Boolean))];
+  $(id).outerHTML = `<select id="${id}"><option value="">— ይምረጡ —</option>${all.map(v =>
+    `<option ${v === value ? "selected" : ""}>${esc(v)}</option>`).join("")}<option value="__other">✍️ ሌላ (ይጻፉ)</option></select>`;
+  $(id).onchange = e => {
+    if (e.target.value !== "__other") { e.target.dispatchEvent(new Event("picked")); return; }
+    e.target.outerHTML = `<input id="${id}" placeholder="${hint}">`;
+    $(id).focus();
+  };
+}
+const _posForm = empForm;
+empForm = id => {
+  _posForm(id);
+  const x = id ? hrCache.emps.find(e => e.id === id) : {};
+  $("f_pos").closest(".f").querySelector("label").textContent = "የሥራ መደብ (ፖዚሽን)";
+  const fill = () => {
+    const type = $("f_type").value;
+    const used = hrCache.emps.filter(e => e.emp_type === type).map(e => e.position);
+    const now = $("f_pos").value === "__other" ? "" : $("f_pos").value;
+    pickSelect("f_pos", POSITIONS[type], used, now, "የሥራ መደቡን ይጻፉ");
+  };
+  $("f_pos").value = x.position || "";
+  fill();
+  const change = $("f_type").onchange;
+  $("f_type").onchange = e => { change(e); fill(); };
+};
+const _kindForm = machForm;
+machForm = id => {
+  _kindForm(id);
+  const x = id ? machCache.find(e => e.id === id) : {};
+  $("m_kind").closest(".f").querySelector("label").textContent = "የማሽኑ ዓይነት";
+  pickSelect("m_kind", MACH_KINDS, machCache.map(e => e.kind), x.kind || "", "የማሽኑን ዓይነት ይጻፉ");
+  // ስም ካልተጻፈ ዓይነቱ ስም ይሆናል
+  let auto = "";
+  $("m_kind").addEventListener("picked", e => {
+    if (!$("m_name").value || $("m_name").value === auto) $("m_name").value = auto = e.target.value;
+  });
 };
 
 // UPDATE-ATT

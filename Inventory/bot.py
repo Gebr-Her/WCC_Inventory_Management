@@ -73,11 +73,18 @@ ROLE_MANAGER = "manager"    # ፕሮጀክት ኃላፊ
 ROLE_OFFICE  = "office_eng" # ኦፊስ መሐንዲስ: ማሽነሪ + ዕቃ ጥያቄ
 ROLE_SITE    = "site_eng"   # ሳይት መሐንዲስ: ክትትል + ማሽነሪ + ዕቃ ጥያቄ
 ROLE_CASHIER = "cashier"    # ካሼር: ክፍያ ማየት ብቻ
-REQUEST_ROLES = ("manager", "keeper", "office_eng", "site_eng")
+REQUEST_ROLES = ("manager", "keeper", "office_eng", "site_eng", "foreman", "purchaser", "mechanic")
+# አዳዲስ የስታፍ ኃላፊነቶች (ደረጃቸው ከተመልካች ጋር እኩል ነው፤ የሚፈቀድላቸው በስም በተዘረዘረበት ቦታ ብቻ ነው)
+STAFF_ROLES = {"foreman": "ፎርማን", "qs": "ኳንቲቲ ሰርቬየር", "surveyor": "ሰርቬየር",
+               "timekeeper": "ሰዓት ተቆጣጣሪ", "hr_officer": "የሰው ኃይል ባለሙያ",
+               "purchaser": "ግዥ ሠራተኛ", "mechanic": "ማሽነሪ ኃላፊ", "accountant": "ሒሳብ ሠራተኛ",
+               "safety": "ሴፍቲ ኦፊሰር", "driver": "ሾፌር / ኦፕሬተር", "guard": "ጥበቃ"}
 ROLE_RANK = {ROLE_OFFICE: 1, ROLE_SITE: 1, ROLE_CASHIER: 1, ROLE_VIEWER: 1, ROLE_KEEPER: 2, ROLE_MANAGER: 3}
 ROLE_LABEL = {ROLE_MANAGER: "ፕሮጀክት ኃላፊ", ROLE_KEEPER: "ስቶር ማን",
               ROLE_OFFICE: "ኦፊስ መሐንዲስ", ROLE_SITE: "ሳይት መሐንዲስ",
               ROLE_CASHIER: "ካሼር", ROLE_VIEWER: "ተመልካች"}
+ROLE_LABEL.update(STAFF_ROLES)
+ROLE_RANK.update({k: 1 for k in STAFF_ROLES})
 
 KIND_LABEL = {"in": "ገቢ", "out": "ወጪ", "opening": "መነሻ ቀሪ",
               "transfer_in": "ዝውውር ገቢ", "transfer_out": "ዝውውር ወጪ"}
@@ -2239,15 +2246,17 @@ def _project_role(uid, project_id):
 
 def _need(uid, project_id, allowed):
     role = _project_role(uid, _int(project_id, "ፕሮጀክት"))
-    if role not in allowed and not (role == "viewer" and allowed is not PAY_ROLES):
+    if role not in allowed:
         raise HRError("ይህን ለማድረግ ፈቃድ የለዎትም")
     return role
 
 
-ALL_ROLES = ("admin", "manager", "keeper", "office_eng", "site_eng", "cashier", "viewer")
+ALL_ROLES = ("admin", "manager", "keeper", "office_eng", "site_eng", "cashier", "viewer") + tuple(STAFF_ROLES)
 ATT_ROLES = ("admin", "manager", "site_eng")                  # ክትትል መመዝገብ
-MACH_ROLES = ("admin", "manager", "site_eng", "office_eng")   # ማሽነሪ መመዝገብ
-PAY_ROLES = ("admin", "manager", "cashier")                   # ክፍያ ማየት
+PLAN_ROLES = ("admin", "manager", "site_eng", "office_eng")   # BOQ ዕቅድ
+MACH_ROLES = PLAN_ROLES + ("mechanic",)                        # ማሽነሪ መመዝገብ
+MARK_ROLES = ATT_ROLES + ("foreman", "timekeeper", "hr_officer")   # የሰራተኛ ክትትል
+PAY_ROLES = ("admin", "manager", "cashier", "accountant")                   # ክፍያ ማየት
 EDIT_ROLES = ("admin", "manager")
 
 
@@ -2419,7 +2428,7 @@ def hr_att_mark(uid, b):
         e = cur.fetchone()
     if not e:
         raise HRError("ሰራተኛው አልተገኘም")
-    _need(uid, e["project_id"], ATT_ROLES)
+    _need(uid, e["project_id"], MARK_ROLES)
     day, status = _day(b.get("day")), b.get("status")
     if status != "clear" and status not in ATT_STATUS:
         raise HRError("ልክ ያልሆነ ሁኔታ")
@@ -2439,7 +2448,7 @@ def hr_att_mark(uid, b):
 def hr_att_all(uid, b):
     """ገና ያልተመዘገቡትን ሁሉ «ተገኝቷል» ያደርጋል"""
     pid = _int(b.get("project_id"), "ፕሮጀክት")
-    _need(uid, pid, ATT_ROLES)
+    _need(uid, pid, MARK_ROLES)
     with db() as c:
         c.cursor().execute("""INSERT INTO hr_attendance (employee_id, day, status, marked_by)
                    SELECT e.id, %s, 'present', %s FROM hr_employees e
@@ -3155,8 +3164,8 @@ def boq_list(uid, b):
         if not money:
             it.pop("rate")
     return {"items": items, "payments": pays if money else [], "money": money,
-            "can_plan": role in MACH_ROLES + ("viewer",), "can_done": role in ATT_ROLES + ("viewer",),
-            "can_edit": role in EDIT_ROLES + ("viewer",)}
+            "can_plan": role in PLAN_ROLES, "can_done": role in ATT_ROLES,
+            "can_edit": role in EDIT_ROLES}
 
 
 def boq_add(uid, b):
@@ -3164,7 +3173,7 @@ def boq_add(uid, b):
     kind = b.get("kind")
     if kind not in ("plan", "done"):
         raise HRError("ልክ ያልሆነ ዓይነት")
-    it, _ = _boq_item(uid, b.get("item_id"), MACH_ROLES if kind == "plan" else ATT_ROLES)
+    it, _ = _boq_item(uid, b.get("item_id"), PLAN_ROLES if kind == "plan" else ATT_ROLES)
     try:
         qty = round(_boq_number(b.get("qty")), 3)
         days = round(_boq_number(b["days"]), 1) if b.get("days") not in (None, "") else None
@@ -3821,7 +3830,8 @@ ASK_ADMIN = "አድሚኑን ያማክሩ"
 PERMS = {"move": "ገቢ / ወጪ", "request": "ዕቃ መጠየቅ", "hr": "ሰራተኛ እና ክትትል",
          "machine": "ማሽነሪ", "work": "BOQ ዕቅድ / ክፍያ", "dcba": "DCBA ምዝገባ",
          "project": "ፕሮጀክት መጨመር"}
-PERM_ROLES = ("manager", "office_eng", "site_eng", "keeper")
+PERM_ROLES = ("manager", "office_eng", "site_eng", "keeper", "foreman", "qs", "surveyor",
+              "timekeeper", "hr_officer", "purchaser", "mechanic", "accountant")
 HR_SCHEMA += """
 CREATE TABLE IF NOT EXISTS perm_settings (
     role TEXT NOT NULL, perm TEXT NOT NULL, enabled BOOLEAN NOT NULL,
@@ -4352,10 +4362,32 @@ async def api_std_calc(request):
         raise BizError("ኮዱ አልተገኘም")
     return web.json_response({"item": dict(item), "rows": [dict(r) for r in rows]})
 
+def _fix_page(page):
+    """webapp/index.html ውስጥ ያሉትን የኃላፊነት ፍተሻዎች ያስተካክላል (ተመልካች ማየት ብቻ)"""
+    t = page.decode("utf-8-sig").replace("\r\n", "\n")
+    extra = "".join(f', {k}: "{v}"' for k, v in STAFF_ROLES.items())
+    t = re.sub(r'(cashier: ?"ካሼር", ?viewer: ?"ተመልካች")', lambda m: m.group(1) + extra, t)
+    rules = {
+        "isManager": ('data.role', ["manager"]),
+        "canWrite": ('data.role', ["keeper", "manager"]),
+        "canRequest": ('data.role', list(REQUEST_ROLES)),
+        "hrCanEdit": ('hrRole()', ["admin", "manager"]),
+        "hrCanMark": ('hrRole()', list(MARK_ROLES)),
+        "hrCanMach": ('hrRole()', list(MACH_ROLES)),
+    }
+    for name, (who, roles) in rules.items():
+        guard = "data && " if who == "data.role" else ""
+        line = f"const {name} = () => {guard}{json.dumps(roles)}.includes({who});"
+        t, n = re.subn(rf"const {name} = \(\) =>[^\n]*?;", lambda m: line, t)
+        if n != 1:
+            log.warning("index.html ውስጥ %s አልተገኘም (%s)", name, n)
+    return t.encode()
+
+
 async def serve_app(request):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
     with open(path, "rb") as f:
-        page = f.read()
+        page = _fix_page(f.read())
     resp = web.Response(body=page, content_type="text/html", charset="utf-8",
                         headers={"Cache-Control": "no-store"})
     resp.enable_compression()
@@ -4400,7 +4432,7 @@ const fmt=n=>(+n).toLocaleString("en-US",{maximumFractionDigits:2});
 const num=v=>parseFloat(String(v).replace(/,/g,""))||0;
 const say=m=>tg&&tg.showAlert&&tg.isVersionAtLeast("6.2")?tg.showAlert(m):alert(m);
 const ask=m=>new Promise(r=>tg&&tg.showConfirm&&tg.isVersionAtLeast("6.2")?tg.showConfirm(m,r):r(confirm(m)));
-const ROLES={manager:"ፕሮጀክት ኃላፊ",keeper:"ስቶር ማን",office_eng:"ኦፊስ መሐንዲስ",site_eng:"ሳይት መሐንዲስ",cashier:"ካሼር",viewer:"ተመልካች"};
+const ROLES={manager:"ፕሮጀክት ኃላፊ",keeper:"ስቶር ማን",office_eng:"ኦፊስ መሐንዲስ",site_eng:"ሳይት መሐንዲስ",cashier:"ካሼር",viewer:"ተመልካች",foreman:"ፎርማን",qs:"ኳንቲቲ ሰርቬየር",surveyor:"ሰርቬየር",timekeeper:"ሰዓት ተቆጣጣሪ",hr_officer:"የሰው ኃይል ባለሙያ",purchaser:"ግዥ ሠራተኛ",mechanic:"ማሽነሪ ኃላፊ",accountant:"ሒሳብ ሠራተኛ",safety:"ሴፍቲ ኦፊሰር",driver:"ሾፌር / ኦፕሬተር",guard:"ጥበቃ"};
 let META={},STORES=[],PROJECTS=[],ME=tg?.initDataUnsafe?.user?.id;
 
 async function api(url,body){
@@ -4505,7 +4537,7 @@ async function hubView(v){
   const hub=STORES.find(s=>s.is_hub),pending=await api("/api/pending");
   v.innerHTML=(pending.length?'<h3>የሚጠባበቁ ጥያቄዎች</h3><div class="card">'+pending.map(t=>`<div class="li"><span class="t">${esc(t.pname)} × ${fmt(t.qty)}<br><small>${esc(t.sname)}</small></span><button data-ok="${t.id}">✅</button><button class="sec" data-no="${t.id}">❌</button></div>`).join("")+"</div>":"")+'<h3>ከቋት ዕቃ መጠየቅ</h3><div id="req"></div>';
   for(const [attr,approve] of [["ok",true],["no",false]])v.querySelectorAll(`[data-${attr}]`).forEach(b=>on(b,async()=>{if(!await ask(approve?"ይጽደቅ?":"ይከልከል?"))return;await api("/api/decide",{id:+b.dataset[attr],approve});draw()}));
-  const allowed=STORES.filter(s=>!s.is_hub&&["manager","keeper","office_eng","site_eng"].includes(s.role));
+  const allowed=STORES.filter(s=>!s.is_hub&&["manager","keeper","office_eng","site_eng","foreman","purchaser","mechanic"].includes(s.role));
   if(!allowed.length){$("req").innerHTML="<small>ዕቃ የሚጠይቁበት ስቶር የለም</small>";return}
   return storeSelect($("req"),async sid=>{
     const box=$("body"),data=await api("/api/report/"+(hub&&(META.is_admin)?hub.id:sid));
@@ -4569,7 +4601,7 @@ async function costView(v){
   s.onchange=load;await load()}
 
 async function periodView(v){
-  const s=await projectSelect(v,["admin","manager","cashier"]);if(!s)return;
+  const s=await projectSelect(v,["admin","manager","cashier","accountant"]);if(!s)return;
   const now=new Date(),today=new Date(now.getTime()+3*36e5).toISOString().slice(0,10);
   $("body").innerHTML=`<div class="row"><button class="sec on" data-k="week">ሳምንታዊ</button><button class="sec" data-k="month">ወርሃዊ</button></div>
     <small>በዚህ ቀን ያለበት ሳምንት / ወር</small><input type="date" id="day" value="${today}" max="${today}"><div id="out"></div>`;
@@ -5654,10 +5686,11 @@ def _build_forms():
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
     A = {}                                   # የ bot.py ስሞች (register() ይሞላዋል)
-    TAKE_ROLES = ("admin", "manager", "site_eng", "office_eng")
-    PAY_VIEW = ("admin", "manager", "cashier")
+    TAKE_ROLES = ("admin", "manager", "site_eng", "office_eng", "qs", "surveyor")
+    PAY_VIEW = ("admin", "manager", "cashier", "accountant")
     PAY_CLOSE = ("admin", "manager")
-    CASH_ROLES = ("admin", "manager", "cashier")
+    CASH_ROLES = ("admin", "manager", "cashier", "accountant")   # ማየት
+    CASH_WRITE = ("admin", "manager", "accountant")           # መመዝገብ / መሰረዝ
     VAT = 0.15
     CONTRACTOR = "WATER WORKS CORPORATION"
     MONTHS = ["መስከረም", "ጥቅምት", "ኅዳር", "ታኅሣሥ", "ጥር", "የካቲት", "መጋቢት", "ሚያዝያ", "ግንቦት", "ሰኔ", "ሐምሌ", "ነሐሴ", "ጳጉሜ"]
@@ -5804,7 +5837,7 @@ def _build_forms():
 
 
     def labor_add(uid, b):
-        if not any(A["_project_role"](uid, p["id"]) in CASH_ROLES
+        if not any(A["_project_role"](uid, p["id"]) in CASH_WRITE
                    for p in query("SELECT id FROM hr_projects WHERE active")):
             err("ይህን ለማድረግ ፈቃድ የለዎትም")
         # በነጠላ ሰረዝ ተለይተው ብዙ ስሞች በአንዴ ሊጨመሩ ይችላሉ
@@ -6114,7 +6147,7 @@ def _build_forms():
 
     def cash_add(uid, b):
         """ብዙ መስመሮችን በአንድ ጊዜ (ሁሉም ወይም ምንም)"""
-        pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
+        pid, _ = need(uid, b.get("project_id"), CASH_WRITE)
         y, m = cash_period(b)
         kind, lines = b.get("kind"), b.get("lines")
         if kind not in ("req", "set"):
@@ -6157,7 +6190,7 @@ def _build_forms():
 
 
     def cash_delete(uid, b):
-        pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
+        pid, _ = need(uid, b.get("project_id"), CASH_WRITE)
         run("DELETE FROM fm_cash WHERE project_id=%s AND id=%s", (pid, A["_int"](b.get("id"))))
         return {"ok": True}
 

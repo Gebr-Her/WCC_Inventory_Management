@@ -4091,11 +4091,6 @@ async def cb_access(update, ctx):
     except BizError as e:
         await q.edit_message_text(f"{who}\n❌ {e}")
 
-@api
-async def api_access(request):
-    uid = auth(request)
-    return web.json_response({"ok": True, "message": await send_access_request(request.app["bot"], uid)})
-
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
     """የቴሌግራም WebApp initData ፊርማ ማረጋገጥ። ትክክል ከሆነ user dict ይመልሳል።"""
@@ -4148,6 +4143,11 @@ def api(handler):
 def need_viewer(uid, sid):
     if not can(uid, sid, ROLE_VIEWER):
         raise web.HTTPForbidden(text="forbidden")
+
+@api
+async def api_access(request):
+    uid = auth(request)
+    return web.json_response({"ok": True, "message": await send_access_request(request.app["bot"], uid)})
 
 @api
 async def api_meta(request):

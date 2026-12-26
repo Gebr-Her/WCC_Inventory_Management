@@ -1,54 +1,107 @@
-async def main():
-    init_db()
-    bot_app = build_bot()
-    web_app = web.Application(middlewares=[perm_mw], client_max_size=12 * 1024 * 1024)   # ድሮይንግ ለመጫን
-    import web_login
-    web_login.register(globals(), web_app, bot_app)
-    forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ (ሰንጠረዦቹንም ይፈጥራል)
-    xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
-    await bot_app.initialize()
-    await bot_app.start()
-    await bot_app.updater.start_polling(drop_pending_updates=True)
+# -*- coding: utf-8 -*-
+"""ዌብሳይት login፦ ቦቱ ላይ /web ሲባል ለአንድ ጊዜ የሚያገለግል አገናኝ ይሰጣል።"""
+import hashlib
+import hmac
+import secrets
+import time
 
-    web_app["bot"] = bot_app.bot
-    web_app.add_routes([
-        web.get("/", serve_health),
-        web.get("/app", serve_app),
-        web.get("/app/", serve_app),
-        web.get("/index.html", serve_app),
-        web.get("/webapp/index.html", serve_app),
-        web.get("/home", serve_home),
-        web.post("/api/move_many", api_move_many),
-        web.get("/api/summary/{sid}", api_summary),
-        web.post("/api/admin", api_admin),
-        web.get("/api/meta", api_meta),
-        web.get("/api/stores", api_stores),
-        web.get("/api/report/{sid}", api_report),
-        web.get("/api/history/{sid}", api_history),
-        web.get("/api/audit/{sid}", api_audit),
-        web.get("/api/members/{sid}", api_members),
-        web.get("/api/sub/{sid}", api_sub_get),
-        web.post("/api/sub", api_sub_set),
-        web.post("/api/move", api_move),
-        web.post("/api/undo", api_undo),
-        web.post("/api/role", api_role),
-        web.post("/api/reorder", api_reorder),
-        web.post("/api/product/update", api_product_update),
-        web.post("/api/send_xlsx", api_send_xlsx),
-        web.post("/api/project_xlsx", api_project_xlsx),
-        web.post("/api/transfer", api_request_transfer),
-        web.get("/api/pending", api_pending),
-        web.post("/api/decide", api_decide),
-        web.post("/api/hr/{action}", api_hr),
-        web.get("/api/std/search", api_std_search),
-        web.get("/api/std/calc", api_std_calc),
-    ])
-    runner = web.AppRunner(web_app)
-    await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", PORT).start()
-    sched = asyncio.create_task(scheduler(bot_app.bot))
-    log.info("ቦቱ እና ሚኒ አፑ እየሰሩ ናቸው — port %s", PORT)
-    try:
-        await asyncio.Event().wait()
-    finally:
-        sched.cancel()
+from aiohttp import web
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import CommandHandler, filters
+
+COOKIE = "pm_session"
+LINK_AGE = 10 * 60             # አገናኙ 10 ደቂቃ ይሠራል
+SESSION_AGE = 7 * 24 * 3600    # አንዴ ከገቡ ለ7 ቀን
+
+PAGE = """<!doctype html><html lang="am"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="same-origin"><title>መግቢያ</title>
+<style>body{{font:17px system-ui,sans-serif;max-width:360px;margin:60px auto;padding:0 16px;text-align:center}}
+button{{width:100%;padding:14px;font:inherit;border:0;border-radius:9px;background:#2a7de1;color:#fff}}</style>
+</head><body><h2>ፕሮጀክት ማኔጀር</h2>{body}</body></html>"""
+
+HELP = "<p>ለመግባት በቴሌግራም ቦቱ ላይ <b>/web</b> ብለው ይላኩ፤ ከዚያ የሚመጣውን ቁልፍ ይጫኑ።</p>"
+
+
+def register(app_globals, web_app, bot_app):
+    key = hmac.new(app_globals["BOT_TOKEN"].encode(), b"web-session", hashlib.sha256).digest()
+    base = app_globals["PUBLIC_URL"].strip().strip('"').rstrip("/")
+    for tail in ("/home", "/app"):
+        if base.endswith(tail):
+            base = base[:-len(tail)]
+    links = {}                                  # code -> (uid, የሚያበቃበት ሰዓት)
+    telegram_auth = app_globals["auth"]
+
+    def sign(text):
+        return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+
+    def session_uid(request):
+        try:
+            uid, exp, sig = request.cookies.get(COOKIE, "").split(".")
+            if hmac.compare_digest(sig.encode(), sign(f"{uid}.{exp}").encode()) and int(exp) > time.time():
+                return int(uid)
+        except ValueError:
+            pass
+        return None
+
+    def auth(request):
+        """ሚኒ አፕ ከሆነ በ initData፣ ዌብሳይት ከሆነ በ cookie"""
+        if request.headers.get("X-Init-Data"):
+            return telegram_auth(request)
+        uid = session_uid(request)
+        if uid is None:
+            raise web.HTTPUnauthorized(text="unauthorized")
+        return uid
+
+    app_globals["auth"] = auth
+
+    def page(body, status=200):
+        return web.Response(text=PAGE.format(body=body), status=status, content_type="text/html",
+                            headers={"Cache-Control": "no-store"})
+
+    def valid(code):
+        item = links.get(code)
+        return item if item and item[1] > time.time() else None
+
+    async def login_get(request):
+        code = request.query.get("c", "")
+        if not valid(code):
+            return page(HELP)
+        # በ POST ብቻ ይገባል፤ አገናኙን ቀድሞ የሚከፍት ፕሮግራም እንዳይጨርሰው
+        return page(f'<form method="post" action="/login"><input type="hidden" name="c" value="{code}">'
+                    "<button>ግባ</button></form>")
+
+    async def login_post(request):
+        code = str((await request.post()).get("c", ""))
+        item = valid(code)
+        links.pop(code, None)
+        if not item:
+            return page("<p>አገናኙ ጊዜው አልፏል ወይም ተጠቅመውበታል።</p>" + HELP, 401)
+        exp = int(time.time()) + SESSION_AGE
+        data = f"{item[0]}.{exp}"
+        resp = web.HTTPSeeOther("/home")
+        resp.set_cookie(COOKIE, f"{data}.{sign(data)}", max_age=SESSION_AGE, path="/",
+                        httponly=True, secure=True, samesite="Lax")
+        return resp
+
+    async def logout(request):
+        resp = web.HTTPSeeOther("/login")
+        resp.del_cookie(COOKIE, path="/")
+        return resp
+
+    async def cmd_web(update, ctx):
+        user = update.effective_user
+        app_globals["upsert_user"](user)
+        now = time.time()
+        for old in [c for c, (_, exp) in links.items() if exp <= now]:
+            del links[old]
+        code = secrets.token_urlsafe(24)
+        links[code] = (user.id, now + LINK_AGE)
+        await update.message.reply_text(
+            "🌐 ዌብሳይቱን ለመክፈት ከታች ያለውን ይጫኑ (10 ደቂቃ ይሠራል)። ለሌላ ሰው አያጋሩ።",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🔐 ወደ ዌብሳይት ግባ", url=f"{base}/login?c={code}")]]))
+
+    bot_app.add_handler(CommandHandler("web", cmd_web, filters=filters.ChatType.PRIVATE))
+    web_app.add_routes([web.get("/login", login_get), web.post("/login", login_post),
+                        web.get("/logout", logout)])

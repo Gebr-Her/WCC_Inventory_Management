@@ -1202,6 +1202,7 @@ def main_menu(uid):
         [InlineKeyboardButton("📊 ሚኒ አፕ ክፈት", web_app=WebAppInfo(url=app_url + "/home?v=1"))],
         [_btn("🆔 አይዲ", "id:show")]
         + ([_btn("☰ የቻት አስተዳደር", "grp:chat")] if is_admin(uid) else []),
+        [_btn("🌐 ዌብ", "web:link")],
     ])
 
 def chat_menu(uid):
@@ -5109,6 +5110,10 @@ def register_web(app_globals, web_app, bot_app):
         return resp
 
     async def cmd_web(update, ctx):
+        if update.callback_query:           # «🌐 ዌብ» አዝራር
+            await update.callback_query.answer()
+        if update.effective_chat.type != "private":
+            return
         user = update.effective_user
         app_globals["upsert_user"](user)
         now = time.time()
@@ -5116,12 +5121,13 @@ def register_web(app_globals, web_app, bot_app):
             del links[old]
         code = secrets.token_urlsafe(24)
         links[code] = (user.id, now + LINK_AGE)
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "🌐 ዌብሳይቱን ለመክፈት ከታች ያለውን ይጫኑ (10 ደቂቃ ይሠራል)። ለሌላ ሰው አያጋሩ።",
             reply_markup=InlineKeyboardMarkup(
                 [[InlineKeyboardButton("🔐 ወደ ዌብሳይት ግባ", url=f"{base}/login?c={code}")]]))
 
     bot_app.add_handler(CommandHandler("web", cmd_web, filters=filters.ChatType.PRIVATE))
+    bot_app.add_handler(CallbackQueryHandler(cmd_web, pattern=r"^web:link$"))
     web_app.add_routes([web.get("/login", login_get), web.post("/login", login_post),
                         web.post("/login/email", email_login),
                         web.get("/account", account_get), web.post("/account", account_post),

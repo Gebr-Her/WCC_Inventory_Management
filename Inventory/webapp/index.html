@@ -1955,7 +1955,7 @@ function addForm(fields,what){return v=>{
   v.innerHTML=fields.map(([k,l,opts])=>`<small>${l}</small>`+(opts?`<select data-k="${k}">${opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`:`<input data-k="${k}">`)).join("")+'<button id="add">➕ ጨምር</button>';
   on($("add"),async()=>{const body={what};v.querySelectorAll("[data-k]").forEach(e=>body[e.dataset.k]=e.value);
     await api("/api/admin",body);await loadBase();say("✅ ተጨምሯል");back()})}}
-function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት አስተዳደር → ⚙️ አስተዳደር → የፕሮጀክት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
+function importHelp(v){v.innerHTML=`<div class="card">የኤክሴል ፋይል የሚላከው በቦቱ ቻት ነው፤ ፋይሉን በቀጥታ ይላኩ።<br><br>የተለየ ዓይነት ለመምረጥ፦ <b>☰ የቻት አስተዳደር → 📥 ከኤክሴል አስገባ</b><br><br>ቀድሞ የገባ BOQ ለመተካት ፋይሉን ሲልኩ መግለጫ (caption) ላይ <b>የፕሮጀክቱን ስም ተካ</b> ብለው ይጻፉ።</div>`}
 function team(v){
   return storeSelect(v,async sid=>{
     const rows=await api("/api/members/"+sid);

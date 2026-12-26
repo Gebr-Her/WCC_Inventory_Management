@@ -48,7 +48,9 @@ from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
 BOT_TOKEN    = os.environ.get("BOT_TOKEN", "")
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 SUPER_ADMIN  = int(os.environ.get("SUPER_ADMIN", "583744917") or 0)
-PUBLIC_URL   = os.environ.get("PUBLIC_URL", "https://your-app.onrender.com")
+# PUBLIC_URL ካልተሞላ Render ራሱ የሚሰጠውን አድራሻ ይጠቀማል
+PUBLIC_URL   = (os.environ.get("PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL")
+                or "https://your-app.onrender.com")
 PORT         = int(os.environ.get("PORT", "8080"))
 BRAND        = "ፕሮጀክት ማኔጀር"
 
@@ -1161,7 +1163,7 @@ def _btn(text, data):
 
 def main_menu(uid):
     """ዋና ምናሌ: ሁሉም ነገር በሚኒ አፕ፤ የቻት ምናሌው ለመጠባበቂያ"""
-    app_url = PUBLIC_URL.strip().strip('"').rstrip("/")
+    app_url = re.sub(r"/(home|app)?(\?.*)?$", "", PUBLIC_URL.strip().strip('"'))
     if not app_url.startswith("https://"):
         return chat_menu(uid)
     return InlineKeyboardMarkup([
@@ -4784,6 +4786,9 @@ async def main():
     web_app.add_routes([
         web.get("/", serve_health),
         web.get("/app", serve_app),
+        web.get("/app/", serve_app),
+        web.get("/index.html", serve_app),
+        web.get("/webapp/index.html", serve_app),
         web.get("/home", serve_home),
         web.post("/api/move_many", api_move_many),
         web.get("/api/summary/{sid}", api_summary),

@@ -57,7 +57,7 @@ BRAND        = "የፕሮጀክት አስተዳደር"
 ADDIS_OFFSET = timedelta(hours=3)     # የኢትዮጵያ ሰዓት = UTC+3
 REPORT_HOUR  = 8                      # ሪፖርት የሚላክበት ሰዓት (ጠዋት 8:00)
 INIT_DATA_MAX_AGE = 86400             # የሚኒ አፕ ፊርማ ዕድሜ (ሰከንድ)
-UNITS = ["ቁጥር", "ኪ.ግ", "ሊትር", "ሜትር", "ሣጥን", "ፓኮ", "ጥቅል", "ከረጢት"]
+UNITS = ["ቁጥር", "ኪ.ግ", "ሊትር", "ሜትር", "ሣጥን", "ፓኮ", "ጥቅል", "ከረጢት", "ኩንታል", "ሜ2", "ሜ3"]
 IMPORT_NOTE = "ከኤክሴል የገባ"
 
 logging.basicConfig(level=logging.INFO,
@@ -261,6 +261,126 @@ CREATE TABLE IF NOT EXISTS product_aliases (
 );
 """
 
+# ============================== የዕቃ ካታሎግ ==============================
+def build_catalog():
+    """(ስም, መለኪያ, ክፍል, ንዑስ ክፍል, ዓይነት)"""
+    out = []
+    def add(cat, sub, typ, unit, sizes=("",), label=None):
+        for z in str_list(sizes):
+            out.append((f"{label or typ} {z}".strip(), unit, cat, sub, typ))
+    def str_list(v):
+        return v.split("|") if isinstance(v, str) else list(v)
+    C = "ኮንስትራክሽን ማቴሪያል"
+    add(C, "ሲሚንቶና ማያያዣ", "ሲሚንቶ", "ኩንታል", "OPC|PPC")
+    add(C, "ሲሚንቶና ማያያዣ", "ኖራና ጂፕሰም", "ኩንታል", "ኖራ|ጂፕሰም", "ማያያዣ")
+    add(C, "አሸዋ፣ ጠጠርና ድንጋይ", "አሸዋ", "ሜ3", "የወንዝ|የተፈጨ")
+    add(C, "አሸዋ፣ ጠጠርና ድንጋይ", "ጠጠር", "ሜ3", "00|01 (5-15)|02 (15-25)|03 (25-40)")
+    add(C, "አሸዋ፣ ጠጠርና ድንጋይ", "ድንጋይ", "ሜ3", "የግንብ|የሃርድኮር|የንጣፍ")
+    add(C, "አሸዋ፣ ጠጠርና ድንጋይ", "ሰለክት ማቴሪያል", "ሜ3")
+    add(C, "ብሎኬትና ጡብ", "ብሎኬት HCB", "ቁጥር", [f"{w}ሳ.ሜ ደረጃ {g}" for w in (10, 15, 20) for g in "ABC"])
+    add(C, "ብሎኬትና ጡብ", "ጡብ", "ቁጥር", "ሙሉ|ባለ ቀዳዳ")
+    add(C, "ብረታ ብረት", "ፌሮ ብረት (12ሜ)", "ቁጥር", [f"Ø{d}" for d in (6, 8, 10, 12, 14, 16, 20, 24, 32)], "ፌሮ")
+    add(C, "ብረታ ብረት", "ሽቦ", "ኪ.ግ", "የማሰሪያ|የጋቢዮን|የእሾህ")
+    add(C, "ብረታ ብረት", "ላሜራና ፕሮፋይል", "ቁጥር", "ላሜራ|አንግል|ጠፍጣፋ ብረት|ቱቦላሬ ካሬ|ቱቦላሬ ሬክታንግል|ቱቦላሬ ክብ|ዋየር ሜሽ", "ብረት")
+    add(C, "እንጨት", "ባህር ዛፍ", "ቁጥር", [f"Ø{d}ሳ.ሜ" for d in (6, 7, 8, 10, 12)])
+    add(C, "እንጨት", "ጣውላና ቦርድ", "ቁጥር", "ጣውላ|ሞራሌ|ቺፕውድ|ኮምፔንሳቶ|MDF", "እንጨት")
+    add(C, "ሚስማር", "ተራ ሚስማር", "ኪ.ግ", [f"ቁ.{n}" for n in (3, 4, 5, 6, 7, 8, 9, 10, 12, 15)], "ሚስማር")
+    add(C, "ሚስማር", "ልዩ ሚስማር", "ኪ.ግ", "የቆርቆሮ|የኮንክሪት|ዩ (U)", "ሚስማር")
+    add(C, "ጣራ", "ቆርቆሮ", "ቁጥር", "G-28|G-30|G-32")
+    add(C, "ጣራ", "የጣራ መለዋወጫ", "ቁጥር", "ኤጋ|ክዳን|አሸንዳ", "ጣራ")
+    add(C, "ማጠናቀቂያ", "ቀለም", "ሊትር", "ፕላስቲክ|ዘይት|ፀረ-ዝገት")
+    add(C, "ማጠናቀቂያ", "ንጣፍ", "ሜ2", "ሴራሚክ|ግራናይት|ቴራዞ", "ንጣፍ")
+    add(C, "ማጠናቀቂያ", "በር፣ መስኮትና ቁልፍ", "ቁጥር", "መስታወት|በር|መስኮት|ቁልፍ", "ማጠናቀቂያ")
+    add(C, "ኬሚካልና ውሃ መከላከያ", "ኬሚካል", "ሊትር", "አድሚክስቸር|ዋተር ፕሩፍ|ፎርም ኦይል", "ኬሚካል")
+    add(C, "ኬሚካልና ውሃ መከላከያ", "ጆይንት", "ሜትር", "ዋተር ስቶፕ|ኤክስፓንሽን ጆይንት", "ውሃ መከላከያ")
+
+    P = "ፓይፕ እና ፊቲንግ"
+    upvc = [20, 25, 32, 40, 50, 63, 75, 90, 110, 125, 140, 160, 200, 225, 250, 280, 315]
+    inch = "½|¾|1|1¼|1½|2|2½|3|4|5|6".split("|")
+    dn = [80, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600]
+    mats = {"uPVC": [f"Ø{d}" for d in upvc],
+            "HDPE": [f"Ø{d}" for d in upvc + [355, 400, 450, 500, 630]],
+            "GI": [f'{d}"' for d in inch],
+            "DCI": [f"DN{d}" for d in dn]}
+    fittings = ["ኤልቦ 11.25°", "ኤልቦ 22.5°", "ኤልቦ 45°", "ኤልቦ 90°", "ቲ እኩል", "ክሮስ", "ዋይ", "ሶኬት",
+                "ካፕለር", "አዳፕተር", "ኢንድ ካፕ", "ፍላንጅ", "ፍላንጅ አዳፕተር"]
+    extra = {"uPVC": ["ዩኒየን", "ፕላግ"], "HDPE": ["ስተብ ኤንድ"], "GI": ["ዩኒየን", "ኒፕል", "ፕላግ"], "DCI": []}
+    for m, sizes in mats.items():
+        add(P, m, "ፓይፕ", "ሜትር", sizes, f"{m} ፓይፕ")
+        for f in fittings + extra[m]:
+            add(P, m, f, "ቁጥር", sizes, f"{m} {f}")
+        pairs = [f"{big}×{small}" for small, big in zip(sizes, sizes[1:])]
+        for f in ["ሪዲዩሰር", "ሪዲዩሲንግ ቲ"] + (["ቡሽ"] if m == "GI" else []):
+            add(P, m, f, "ቁጥር", pairs, f"{m} {f}")
+    add(P, "ሌሎች ፓይፖች", "GRP፣ PPR፣ ኮንክሪት፣ ብረት", "ሜትር", "GRP|PPR|ኮንክሪት|ብረት", "ፓይፕ")
+    for v in ["ጌት ቫልቭ", "ቼክ ቫልቭ", "ቦል ቫልቭ", "በተርፍላይ ቫልቭ", "ኤር ሪሊዝ ቫልቭ", "ፕሬዠር ሪዲዩሲንግ ቫልቭ",
+              "ፍሎት ቫልቭ", "ፉት ቫልቭ"]:
+        add(P, "ቫልቭ", v, "ቁጥር", mats["GI"] + mats["DCI"])
+    for a in ["የውሃ ቆጣሪ", "ፕሬዠር ጌጅ", "ስትሬነር", "ፋየር ሃይድራንት", "ፎሴት", "ጋስኬት", "ቦልትና ነት", "ቴፍሎን",
+              "PVC ሙጫ", "ማንሆል ክዳን"]:
+        add(P, "መለዋወጫ", a, "ቁጥር")
+
+    def simple(cat, sub, unit, names):
+        for n in names.split("|"):
+            add(cat, sub, n, unit)
+    simple("ኤሌክትሮ መካኒካል", "ማሽኖች", "ቁጥር", "ፓምፕ|ሞተር|ጄኔሬተር")
+    simple("ኤሌክትሮ መካኒካል", "ኤሌክትሪክ", "ቁጥር", "ብሬከር|ኮንታክተር|ሶኬት ኤሌክትሪክ|ማብሪያ ማጥፊያ|አምፖል")
+    simple("ኤሌክትሮ መካኒካል", "ኤሌክትሪክ", "ሜትር", "ኬብል|ኮንዲዩት")
+    F = "ነዳጅ፣ ቅባትና መለዋወጫ"
+    simple(F, "ነዳጅና ቅባት", "ሊትር", "ናፍጣ|ቤንዚን|የሞተር ዘይት|ሃይድሮሊክ ዘይት|ጊር ዘይት")
+    simple(F, "ነዳጅና ቅባት", "ኪ.ግ", "ግሪስ")
+    simple(F, "መለዋወጫ", "ቁጥር", "ፊልተር|ቀበቶ|ባትሪ|ጎማ|ካላማዳሪያ")
+    T = "መሳሪያና ደህንነት"
+    simple(T, "መሳሪያ", "ቁጥር", "አካፋ|ዶማ|ጋሪ|መዶሻ|ቫይብሬተር|ባሬላ|የመለኪያ ቴፕ|መጋዝ")
+    simple(T, "ደህንነት", "ቁጥር", "ሄልሜት|ቦት ጫማ|ጓንት|አንጸባራቂ ሰደሪያ|የዝናብ ልብስ")
+    simple("ጽሕፈት መሳሪያና ሌሎች", "ጽሕፈት መሳሪያ", "ቁጥር", "ወረቀት|እስክሪብቶ|ማህደር|ቶነር")
+    return out
+
+
+def seed_catalog():
+    """ካታሎጉ አንድ ጊዜ ብቻ ይገባል፤ ነባር ዕቃዎች አይቀየሩም"""
+    rows = build_catalog()
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("CREATE TABLE IF NOT EXISTS app_flags (key TEXT PRIMARY KEY)")
+        cur.execute("INSERT INTO app_flags VALUES ('catalog_v1') ON CONFLICT DO NOTHING RETURNING key")
+        if not cur.fetchone():
+            return
+        psycopg2.extras.execute_values(cur, """INSERT INTO products (name, unit, category, subcategory, item_type)
+                                              VALUES %s ON CONFLICT (name) DO NOTHING""", rows, page_size=500)
+        for name in dict.fromkeys(x[2] for x in rows):
+            cur.execute("INSERT INTO categories (name) VALUES (%s) ON CONFLICT DO NOTHING", (name,))
+        cur.execute("""INSERT INTO store_products (store_id, product_id)
+                       SELECT s.id, p.id FROM stores s CROSS JOIN products p
+                       WHERE s.active AND p.active ON CONFLICT DO NOTHING""")
+    log.info("ካታሎግ ገብቷል: %s ዕቃዎች", len(rows))
+
+
+# የአንድ ሜትር ክብደት (ኪ.ግ) በዲያሜትር፤ አንድ ቤርጋ = 12 ሜትር
+FERRO_KG_M = {6: 0.222, 8: 0.395, 10: 0.617, 12: 0.888, 14: 1.208, 16: 1.578, 20: 2.466, 24: 3.551, 32: 6.313}
+
+
+def ferro_to_kg():
+    """ፌሮ ዳታቤዝ ውስጥ በኪ.ግ ይያዛል። ቀድሞ በቁጥር (ቤርጋ) የገባ ካለ አንድ ጊዜ ወደ ኪ.ግ ይቀየራል"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("INSERT INTO app_flags VALUES ('ferro_kg') ON CONFLICT DO NOTHING RETURNING key")
+        if not cur.fetchone():
+            return
+        for d, per_m in FERRO_KG_M.items():
+            cur.execute("""SELECT id FROM products WHERE name=%s AND unit='ቁጥር'
+                           AND item_type='ፌሮ ብረት (12ሜ)'""", (f"ፌሮ Ø{d}",))
+            p = cur.fetchone()
+            if not p:
+                continue
+            w, pid = round(per_m * 12, 3), p["id"]
+            cur.execute("UPDATE movements SET qty=ROUND(qty*%s,2) WHERE product_id=%s", (w, pid))
+            cur.execute("UPDATE transfers SET qty=ROUND(qty*%s,2) WHERE product_id=%s", (w, pid))
+            cur.execute("UPDATE store_products SET reorder_level=ROUND(reorder_level*%s,2) WHERE product_id=%s", (w, pid))
+            cur.execute("""UPDATE products SET unit='ኪ.ግ', cost=ROUND(cost/%s,2), price=ROUND(price/%s,2)
+                           WHERE id=%s""", (w, w, pid))
+
+
 def init_db():
     with db() as c:
         cur = c.cursor()
@@ -273,6 +393,11 @@ def init_db():
                        SELECT s.id, p.id FROM stores s CROSS JOIN products p
                        WHERE s.active AND p.active
                        ON CONFLICT DO NOTHING""")
+    with db() as c:
+        c.cursor().execute("""ALTER TABLE products ADD COLUMN IF NOT EXISTS subcategory TEXT;
+                              ALTER TABLE products ADD COLUMN IF NOT EXISTS item_type TEXT""")
+    seed_catalog()
+    ferro_to_kg()
     std_load()
     log.info("ዳታቤዝ ተዘጋጅቷል")
 
@@ -394,7 +519,7 @@ def store_report(store_id):
     with db() as c:
         cur = c.cursor()
         cur.execute("""
-            SELECT p.id, p.name, p.unit, p.cost, p.price, p.item_no, p.category,
+            SELECT p.id, p.name, p.unit, p.cost, p.price, p.item_no, p.category, p.subcategory, p.item_type,
                    su.name AS supplier, su.phone AS supplier_phone,
                    COALESCE((SELECT string_agg(a.alias, ' ')
                              FROM product_aliases a WHERE a.product_id=p.id),'') AS aliases,
@@ -4399,7 +4524,7 @@ async def serve_app(request):
 
 # ============================== ሚኒ አፕ /home (ስሪት 2.5) ==============================
 async def serve_home(request):
-    return web.Response(text=HOME_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+    return web.Response(text=HOME_HTML.replace("__FERRO__", json.dumps(FERRO_KG_M)), content_type="text/html", headers={"Cache-Control": "no-store"})
 
 # ገጹ በዚሁ ፋይል ውስጥ ነው፤ የተለየ home.html አያስፈልግም
 HOME_HTML = r'''<!DOCTYPE html>
@@ -4493,15 +4618,29 @@ function localStorageGet(k){try{return localStorage.getItem(k)}catch{return null
 function localStorageSet(k,v){try{localStorage.setItem(k,v)}catch{}}
 
 /* ---------- ከዝርዝር መምረጫ (ለገቢ/ወጪ፣ ለዝውውር፣ ለወጪ ምዝገባ) ---------- */
+const FERRO=__FERRO__;
+function ferroBar(name,type){const m=String(type||"").startsWith("ፌሮ")&&name.match(/Ø(\d+)/);return m&&FERRO[m[1]]?FERRO[m[1]]*12:0}
+const inKg=(r,s)=>Math.round(num(s.qty)*(r.bar&&s.mode!="kg"?r.bar:1)*100)/100;
+const calcText=(r,s)=>!num(s.qty)?`1 ቤርጋ = ${fmt(r.bar)} ኪ.ግ`:s.mode=="kg"?`= ${fmt(num(s.qty)/r.bar)} ቤርጋ`:`= ${fmt(inKg(r,s))} ኪ.ግ`;
+const stockText=r=>{const b=ferroBar(r.name,r.item_type);return `${fmt(r.balance)} ${r.unit||""}`+(b?` (≈ ${fmt(r.balance/b)} ቤርጋ)`:"")};
 function picker(box,rows,sel,fields,onTotal){
-  const cats=[...new Set(rows.map(r=>r.cat||"ሌላ"))];
-  box.innerHTML=`<input id="q" placeholder="🔎 ፈልግ (ካስፈለገ)"><select id="cat" style="${cats.length>1?"":"display:none"}"><option value="">ሁሉም ምድብ</option>${cats.map(c=>`<option>${esc(c)}</option>`).join("")}</select><div class="card" id="rows"></div>`;
-  const show=()=>{const q=$("q").value.trim().toLowerCase(),c=$("cat").value;
-    const list=rows.filter(r=>(!c||(r.cat||"ሌላ")==c)&&(!q||r.name.toLowerCase().includes(q)));
-    $("rows").innerHTML=list.map(r=>{const s=sel.get(r.key);return `<div><label class="li"><input type="checkbox" data-k="${esc(r.key)}" ${s?"checked":""}><span class="t">${esc(r.name)}<br><small>${esc(r.info||"")}</small></span></label>${s?`<div class="in row">${fields(r).map(f=>`<div><small>${f[1]}</small><input inputmode="decimal" data-f="${f[0]}" data-k="${esc(r.key)}" value="${esc(s[f[0]]??"")}"></div>`).join("")}</div>`:""}</div>`}).join("")||"<small>ምንም የለም</small>";
+  const KEYS=["cat","sub","type"],ALL=["ሁሉም ክፍል","ሁሉም ንዑስ ክፍል","ሁሉም ዓይነት"],val=(r,k)=>r[k]||"ሌላ";
+  rows=[...rows].sort((a,b)=>a.name.localeCompare(b.name,"en",{numeric:true}));
+  box.innerHTML='<input id="q" placeholder="🔎 ፈልግ (ካስፈለገ)">'+KEYS.map(k=>`<select id="f_${k}"></select>`).join("")+'<div class="card" id="rows"></div>';
+  const narrow=()=>{let L=rows;KEYS.forEach((k,n)=>{const e=$("f_"+k),cur=e.value,opts=[...new Set(L.map(r=>val(r,k)))];
+    e.innerHTML=`<option value="">${ALL[n]}</option>`+opts.map(o=>`<option>${esc(o)}</option>`).join("");
+    e.value=opts.includes(cur)?cur:"";e.style.display=opts.length>1&&(!n||$("f_"+KEYS[n-1]).value)?"":"none";
+    if(e.value)L=L.filter(r=>val(r,k)==e.value)});return L};
+  const show=()=>{const q=$("q").value.trim().toLowerCase();
+    const found=narrow().filter(r=>!q||q.split(/\s+/).every(w=>r.name.toLowerCase().includes(w)));
+    const list=[...found.filter(r=>sel.has(r.key)),...found.filter(r=>!sel.has(r.key)).slice(0,100)];
+    const more=found.length>list.length?`<small>ተጨማሪ ${found.length-list.length} አሉ፤ ክፍል ይምረጡ ወይም ይፈልጉ</small>`:"";
+    $("rows").innerHTML=(list.map(r=>{const s=sel.get(r.key);return `<div><label class="li"><input type="checkbox" data-k="${esc(r.key)}" ${s?"checked":""}><span class="t">${esc(r.name)}<br><small>${esc(r.info||"")}</small></span></label>${s?`<div class="in row">${fields(r).map(f=>`<div><small>${f[1]}</small><input inputmode="decimal" data-f="${f[0]}" data-k="${esc(r.key)}" value="${esc(s[f[0]]??"")}"></div>`).join("")}${r.bar?`<div><small>መለኪያ</small><select data-mode="${esc(r.key)}"><option value="berga">ቤርጋ</option><option value="kg" ${s.mode=="kg"?"selected":""}>ኪ.ግ</option></select></div>`:""}</div>${r.bar?`<div class="in"><small data-h="${esc(r.key)}">${calcText(r,s)}</small></div>`:""}`:""}</div>`}).join("")||"<small>ምንም የለም</small>")+more;
     $("rows").querySelectorAll("[type=checkbox]").forEach(e=>e.onchange=()=>{const k=e.dataset.k,r=rows.find(x=>x.key==k);e.checked?sel.set(k,{...r.defaults}):sel.delete(k);show();onTotal()});
-    $("rows").querySelectorAll("[data-f]").forEach(e=>e.oninput=()=>{sel.get(e.dataset.k)[e.dataset.f]=e.value;onTotal()})};
-  $("q").oninput=show;$("cat").onchange=show;show();onTotal();return show}
+    const hint=k=>{const h=[...$("rows").querySelectorAll("[data-h]")].find(x=>x.dataset.h==k);if(h)h.textContent=calcText(rows.find(x=>x.key==k),sel.get(k))};
+    $("rows").querySelectorAll("[data-f]").forEach(e=>e.oninput=()=>{sel.get(e.dataset.k)[e.dataset.f]=e.value;hint(e.dataset.k);onTotal()});
+    $("rows").querySelectorAll("[data-mode]").forEach(e=>e.onchange=()=>{sel.get(e.dataset.mode).mode=e.value;hint(e.dataset.mode);onTotal()})};
+  $("q").oninput=show;KEYS.forEach(k=>$("f_"+k).onchange=show);show();onTotal();return show}
 function footer(text,save){$("bar").style.display="block";$("total").textContent=text;on($("save"),save)}
 
 /* ---------- ስቶር ---------- */
@@ -4510,14 +4649,14 @@ function moveView(kind){return v=>{
   return storeSelect(v,async sid=>{
     const box=$("body");box.textContent="⏳";$("bar").style.display="none";
     const data=await api("/api/report/"+sid);if(+$("st").value!=sid)return;
-    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,unit:r.unit,balance:r.balance,info:`ቀሪ ${fmt(r.balance)} ${r.unit||""}`,defaults:{qty:""}}));
+    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,sub:r.subcategory,type:r.item_type,unit:r.unit,balance:r.balance,bar:ferroBar(r.name,r.item_type),info:`ቀሪ ${stockText(r)}`,defaults:{qty:""}}));
     box.innerHTML='<input id="note" placeholder="ማስታወሻ (ካለ)"><div id="pick"></div>';
     const sel=new Map();
-    picker($("pick"),rows,sel,r=>[["qty",`ብዛት (${esc(r.unit||"")})`]],()=>footer(`የተመረጡ ዕቃዎች: ${sel.size}`,async()=>{
+    picker($("pick"),rows,sel,r=>[["qty",r.bar?"ብዛት":`ብዛት (${esc(r.unit||"")})`]],()=>footer(`የተመረጡ ዕቃዎች: ${sel.size}`,async()=>{
       const lines=[];
-      for(const [k,s] of sel){const r=rows.find(x=>x.key==k),q=num(s.qty);
+      for(const [k,s] of sel){const r=rows.find(x=>x.key==k),q=inKg(r,s);
         if(q<=0)return say(r.name+": ብዛት ያስገቡ");
-        if(kind=="out"&&q>r.balance)return say(`${r.name}: ቀሪው ${fmt(r.balance)} ብቻ ነው`);
+        if(kind=="out"&&q>r.balance)return say(`${r.name}: ቀሪው ${fmt(r.balance)} ${r.unit||""}${r.bar?` (≈ ${fmt(r.balance/r.bar)} ቤርጋ)`:""} ብቻ ነው`);
         lines.push({product_id:r.id,qty:q})}
       if(!lines.length)return say("ዕቃ ይምረጡ");
       if(!await ask(`${lines.length} ዕቃ ${kind=="in"?"ገቢ":"ወጪ"} ይመዝገብ?`))return;
@@ -4531,7 +4670,7 @@ function items(v){return storeSelect(v,async sid=>{
   let mode="all";
   const show=()=>{const q=$("q").value.trim().toLowerCase();
     $("rows").innerHTML=data.rows.filter(r=>(mode=="all"||(mode=="re"&&r.reorder)||(mode=="out"&&r.sold_out))&&(!q||(r.name+" "+(r.aliases||"")).toLowerCase().includes(q)))
-      .map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>ሪ-ኦርደር ደረጃ ${fmt(r.reorder_level)}</small></span><b>${fmt(r.balance)} ${esc(r.unit||"")}</b>${boss?`<button class="sec" data-r="${r.id}">🎚️</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
+      .map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>ሪ-ኦርደር ደረጃ ${fmt(r.reorder_level)}</small></span><b>${esc(stockText(r))}</b>${boss?`<button class="sec" data-r="${r.id}">🎚️</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
     $("rows").querySelectorAll("[data-r]").forEach(b=>on(b,async()=>{const x=prompt("አዲሱ የሪ-ኦርደር ደረጃ (0 = ማስጠንቀቂያ የለም)");if(x===null||x.trim()=="")return;
       await api("/api/reorder",{store_id:sid,product_id:+b.dataset.r,level:num(x)});draw()}))};
   box.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{mode=b.dataset.m;box.querySelectorAll("[data-m]").forEach(x=>x.classList.toggle("on",x==b));show()});
@@ -4545,10 +4684,10 @@ async function hubView(v){
   if(!allowed.length){$("req").innerHTML="<small>ዕቃ የሚጠይቁበት ስቶር የለም</small>";return}
   return storeSelect($("req"),async sid=>{
     const box=$("body"),data=await api("/api/report/"+(hub&&(META.is_admin)?hub.id:sid));
-    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,unit:r.unit,info:r.unit,defaults:{qty:""}}));
+    const rows=data.rows.map(r=>({key:String(r.id),id:r.id,name:r.name,cat:r.category,sub:r.subcategory,type:r.item_type,unit:r.unit,bar:ferroBar(r.name,r.item_type),info:r.unit,defaults:{qty:""}}));
     const sel=new Map();
     picker(box,rows,sel,()=>[["qty","ብዛት"]],()=>footer(`የተመረጡ: ${sel.size}`,async()=>{
-      const lines=[...sel].map(([k,s])=>({id:+k,qty:num(s.qty),k}));
+      const lines=[...sel].map(([k,s])=>({id:+k,qty:inKg(rows.find(x=>x.key==k),s),k}));
       if(!lines.length||lines.some(x=>x.qty<=0))return say("ዕቃ ይምረጡና ብዛት ያስገቡ");
       let n=0;try{for(const x of lines){await api("/api/transfer",{to_store:sid,product_id:x.id,qty:x.qty});sel.delete(x.k);n++}}
       finally{if(n)say(`✅ ${n} ጥያቄ ተልኳል`)}draw()}))},allowed)}

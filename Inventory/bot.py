@@ -9483,6 +9483,154 @@ def build_bot():
     app.add_handler(CommandHandler("backup", cmd_backup))
     return app
 
+# ===== UPDATE-RESTORE: ከባክአፕ መመለስ (/restore፣ ለዋናው አድሚን ብቻ) =====
+from telegram.ext import ApplicationHandlerStop
+RESTORE_WAIT = 600          # ከ /restore በኋላ ፋይሉን ለመላክ / ለማረጋገጥ የሚሰጥ ጊዜ (ሰከንድ)
+
+def restore_read(raw):
+    """የባክአፕ ዚፕን አንብቦ {ሠንጠረዥ: CSV} ይመልሳል"""
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            if sum(i.file_size for i in z.infolist()) > 300 * 1024 * 1024:
+                raise BizError("ፋይሉ በጣም ትልቅ ነው")
+            files = {n[:-4]: z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".csv")}
+    except (zipfile.BadZipFile, UnicodeDecodeError):
+        raise BizError("ይህ የባክአፕ ዚፕ ፋይል አይደለም")
+    if not {"users", "stores", "hr_projects"} <= set(files):
+        raise BizError("ይህ የዚህ ቦት የባክአፕ ፋይል አይደለም")
+    return files
+
+def _csv_count(text):
+    import csv
+    csv.field_size_limit(10 ** 8)
+    return max(sum(1 for _ in csv.reader(io.StringIO(text))) - 1, 0)
+
+def restore_backup(files):
+    """ሁሉንም በአንድ ትራንዛክሽን ይመልሳል፤ ስህተት ካለ ምንም አይቀየርም።
+    በባክአፕ ውስጥ የሌሉ (ስዕሎች፣ የሳይት ፎቶዎች፣ የዌብ አካውንቶች) አሁን ያሉት ይቆያሉ።"""
+    import csv
+    q = lambda n: '"' + n.replace('"', '""') + '"'
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1")
+        tables = [r["tablename"] for r in cur.fetchall() if not r["tablename"].startswith("std_")]
+        files = {t: v for t, v in files.items() if not t.startswith("std_")}
+        unknown = sorted(set(files) - set(tables))
+        if unknown:
+            raise BizError("ባክአፑ ውስጥ አሁን ቦቱ የማያውቃቸው ሠንጠረዦች አሉ: " + ", ".join(unknown))
+        cur.execute("""SELECT c.relname AS child, p.relname AS parent, k.conname, a.attname AS col,
+                b.attname AS pcol, a.attnotnull AS required
+            FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_class p ON p.oid=k.confrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace AND n.nspname='public'
+            JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.conkey[1]
+            JOIN pg_attribute b ON b.attrelid=p.oid AND b.attnum=k.confkey[1]
+            WHERE k.contype='f'""")
+        fks = [r for r in cur.fetchall() if r["child"] != r["parent"]]
+        order, left = [], list(tables)
+        while left:                     # ወላጅ ሠንጠረዥ ቀድሞ ይሞላል
+            ready = [t for t in left if not any(f["child"] == t and f["parent"] in left for f in fks)]
+            if not ready:
+                raise BizError("የሠንጠረዦቹ ቅደም ተከተል ሊወሰን አልቻለም")
+            order += ready
+            left = [t for t in left if t not in ready]
+        for t in tables:
+            if t not in files:
+                cur.execute(f"CREATE TEMP TABLE {q('_rs_' + t)} ON COMMIT DROP AS SELECT * FROM {q(t)}")
+        cur.execute("TRUNCATE " + ", ".join(map(q, tables)))
+        for t in order:
+            src = q("_rs_" + t)
+            cur.execute("""SELECT column_name AS n, column_default AS d FROM information_schema.columns
+                           WHERE table_schema='public' AND table_name=%s ORDER BY ordinal_position""", (t,))
+            info = cur.fetchall()
+            cols = [r["n"] for r in info]
+            if t in files:
+                head = next(csv.reader(io.StringIO(files[t])), [])
+                if not head or not set(head) <= set(cols):
+                    raise BizError(f"የ {t} ዓምዶች ከአሁኑ ዳታቤዝ ጋር አይጣጣሙም")
+                cols = head
+                cur.execute(f"CREATE TEMP TABLE {src} (LIKE {q(t)} INCLUDING DEFAULTS) ON COMMIT DROP")
+                cur.copy_expert(f"COPY {src} ({', '.join(map(q, cols))}) FROM STDIN WITH CSV HEADER",
+                                io.StringIO(files[t]))
+            for f in fks:               # ወላጁ የጠፋበት ማጣቀሻ (ለምሳሌ በአዲስ ዳታቤዝ ላይ ስዕል)
+                if f["child"] != t or (t in files and f["parent"] in files):
+                    continue
+                gone = (f"{q(f['col'])} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM {q(f['parent'])} p "
+                        f"WHERE p.{q(f['pcol'])}={src}.{q(f['col'])})")
+                cur.execute(f"DELETE FROM {src} WHERE {gone}" if f["required"]
+                            else f"UPDATE {src} SET {q(f['col'])}=NULL WHERE {gone}")
+            names = ", ".join(map(q, cols))
+            cur.execute(f"INSERT INTO {q(t)} ({names}) SELECT {names} FROM {src}")
+            for r in info:              # ቀጣይ መታወቂያ ቁጥር ከተመለሰው በኋላ እንዲቀጥል
+                if str(r["d"] or "").startswith("nextval("):
+                    cur.execute(f"""SELECT setval(pg_get_serial_sequence(%s, %s),
+                        COALESCE(MAX({q(r['n'])}), 1), MAX({q(r['n'])}) IS NOT NULL) FROM {q(t)}""",
+                        (q(t), r["n"]))
+
+async def cmd_restore(update, ctx):
+    if update.effective_user.id != SUPER_ADMIN or update.effective_chat.type != "private":
+        return
+    ctx.user_data.pop("restore_files", None)
+    ctx.user_data["restore_at"] = time.time()
+    await update.message.reply_text(
+        "♻️ ከባክአፕ መመለስ\n\nመመለስ የሚፈልጉትን backup_….zip ፋይል አሁን ይላኩ (በ10 ደቂቃ ውስጥ)።\n"
+        "⚠️ ከባክአፑ ቀን በኋላ የተመዘገበው ሁሉ ይጠፋል።")
+
+async def restore_file(update, ctx):
+    doc = update.message.document
+    if (update.effective_user.id != SUPER_ADMIN or update.effective_chat.type != "private"
+            or time.time() - ctx.user_data.get("restore_at", 0) > RESTORE_WAIT):
+        return
+    if not (doc.file_name or "").lower().endswith(".zip"):
+        ctx.user_data.pop("restore_at", None)
+        return
+    try:
+        if (doc.file_size or 0) > 20 * 1024 * 1024:
+            raise BizError("ፋይሉ ከ20MB ስለሚበልጥ ቦቱ ማውረድ አይችልም")
+        f = await doc.get_file()
+        files = restore_read(bytes(await f.download_as_bytearray()))
+        n = lambda t: _csv_count(files.get(t, ""))
+        ctx.user_data.update(restore_files=files, restore_at=time.time())
+        await update.message.reply_text(
+            f"📦 {doc.file_name}\nፕሮጀክቶች: {n('hr_projects')}\nስቶሮች: {n('stores')}\n"
+            f"BOQ አይተሞች: {n('boq_items')}\nሰራተኞች: {n('hr_employees')}\nየስቶር እንቅስቃሴዎች: {n('movements')}\n\n"
+            "⚠️ አሁን ያለው ዳታ በዚህ ይተካል። ይቀጥል?",
+            reply_markup=InlineKeyboardMarkup([[_btn("✅ አዎ መልስ", "rs:yes"), _btn("✕ ተው", "rs:no")]]))
+    except BizError as e:
+        await update.message.reply_text(f"❌ {e}")
+    raise ApplicationHandlerStop
+
+async def restore_confirm(update, ctx):
+    query = update.callback_query
+    await query.answer()
+    if query.from_user.id != SUPER_ADMIN:
+        return
+    files = ctx.user_data.pop("restore_files", None)
+    at = ctx.user_data.pop("restore_at", 0)
+    if query.data != "rs:yes":
+        await query.edit_message_text("ተሰርዟል፤ ምንም አልተቀየረም።")
+        return
+    if not files or time.time() - at > RESTORE_WAIT:
+        await query.edit_message_text("ጊዜው አልፏል። /restore ብለው እንደገና ይጀምሩ።")
+        return
+    await query.edit_message_text("⏳ መጀመሪያ የአሁኑን ባክአፕ እየላክሁ፣ ከዚያ እመልሳለሁ…")
+    try:
+        await send_backup(ctx.bot)      # ተመልሶ መቀልበስ እንዲቻል፤ ካልተሳካ አይቀጥልም
+        await asyncio.to_thread(restore_backup, files)
+    except Exception as e:
+        log.exception("restore")
+        await query.message.reply_text(f"❌ አልተመለሰም፤ ዳታው እንዳለ ነው።\n{e}"[:1000])
+        return
+    await query.message.reply_text("✅ ዳታው ተመልሷል። ሚኒ አፑን ዘግተው እንደገና ይክፈቱ።")
+
+_build_bot_rs = build_bot
+def build_bot():
+    app = _build_bot_rs()
+    app.add_handler(CommandHandler("restore", cmd_restore))
+    app.add_handler(MessageHandler(filters.Document.ALL, restore_file), group=-3)
+    app.add_handler(CallbackQueryHandler(restore_confirm, pattern=r"^rs:"), group=-3)
+    return app
+
 # ===== UPDATE-ROUND3: ማቴሪያል ቁጥጥር፣ ዕለታዊ የሳይት ሪፖርት፣ የመዘግየት ማስጠንቀቂያ =====
 HR_SCHEMA += """
 CREATE TABLE IF NOT EXISTS ap_plan (project_id INT REFERENCES hr_projects(id) ON DELETE CASCADE,

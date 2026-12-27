@@ -7497,7 +7497,11 @@ def _build_xls():
 
     def once(cur, kind, data):
         """ተመሳሳይ መረጃ ሁለት ጊዜ እንዳይገባ"""
-        key = hashlib.sha256(f"{kind}|{data!r}".encode()).hexdigest()
+        pid = data[0] if isinstance(data, tuple) and data and isinstance(data[0], int) else "%"
+        cur.execute("SELECT COUNT(*) AS n FROM app_flags WHERE key LIKE %s", (f"wipe|{kind}|{pid}|%",))
+        wiped = cur.fetchone()["n"]          # ከተሰረዘ በኋላ እንደገና ማስገባት ይፈቀዳል
+        salt = f"|{wiped}" if wiped else ""
+        key = hashlib.sha256(f"{kind}|{data!r}{salt}".encode()).hexdigest()
         cur.execute("INSERT INTO xls_imports (key) VALUES (%s) ON CONFLICT DO NOTHING RETURNING key", (key,))
         if not cur.fetchone():
             raise B["BizError"]("ይህ መረጃ ከዚህ በፊት ገብቷል፤ አልተደገመም")
@@ -8602,6 +8606,128 @@ def _build_xls():
             B["audit"](cur, uid, "project_change", None, f"ፕሮጀክት {action}: {p['name']}")
 
 
+    # ============================== ከፕሮጀክት ውስጥ በከፊል መሰረዝ ==============================
+    PARTS = {   # ኮድ: (ስም, መቁጠሪያ)
+        "take": ("📐 ቴክ ኦፍ (ልኬቶች)", "SELECT COUNT(*) AS n FROM fm_takeoff f JOIN boq_entries e ON e.id=f.entry_id "
+                 "JOIN boq_items i ON i.id=e.item_id WHERE i.project_id=%s"),
+        "pay": ("💰 ፔመንት", "SELECT (SELECT COUNT(*) FROM fm_cert WHERE project_id=%s)+"
+                "(SELECT COUNT(*) FROM boq_payments WHERE project_id=%s)+(SELECT COUNT(*) FROM fm_opening o "
+                "JOIN boq_items i ON i.id=o.item_id WHERE i.project_id=%s) AS n"),
+        "dcba": ("📊 DCBA ምዝገባ", "SELECT COUNT(*) AS n FROM dcba_costs WHERE project_id=%s"),
+        "cash": ("💵 ፔቲ ካሽ", "SELECT COUNT(*) AS n FROM fm_cash WHERE project_id=%s"),
+        "site": ("📝 የሳይት ሪፖርት", "SELECT (SELECT COUNT(*) FROM site_report WHERE project_id=%s)+"
+                 "(SELECT COUNT(*) FROM site_photo WHERE project_id=%s) AS n"),
+        "plan": ("🗓 አክሽን ፕላን (የመዘግየት ማስጠንቀቂያ)", "SELECT COUNT(*) AS n FROM ap_plan WHERE project_id=%s"),
+        "draw": ("🖼 ስዕሎች / ስኬቾች", "SELECT COUNT(*) AS n FROM fm_drawing WHERE project_id=%s"),
+        "emp": ("👷 ሰራተኞችና ክትትል", "SELECT COUNT(*) AS n FROM hr_employees WHERE project_id=%s"),
+        "mach": ("🚜 ማሽነሪ", "SELECT COUNT(*) AS n FROM hr_machinery WHERE project_id=%s"),
+        "boq": ("📋 BOQ (ቴክ ኦፍና ፔመንትንም ያጠፋል)", "SELECT COUNT(*) AS n FROM boq_items WHERE project_id=%s"),
+    }
+
+
+    def part_count(cur, kind, pid):
+        sql = PARTS[kind][1]
+        cur.execute(sql, (pid,) * sql.count("%s"))
+        return cur.fetchone()["n"]
+
+
+    def take_boqs(pid):
+        with B["db"]() as c:
+            cur = c.cursor()
+            cur.execute("""SELECT i.boq_no, COUNT(*) AS n FROM fm_takeoff f JOIN boq_entries e ON e.id=f.entry_id
+                           JOIN boq_items i ON i.id=e.item_id WHERE i.project_id=%s
+                           GROUP BY i.boq_no ORDER BY i.boq_no""", (pid,))
+            return cur.fetchall()
+
+
+    def wipe(uid, pid, kind, boq=None):
+        """አንድ ዓይነት መረጃ ብቻ ከፕሮጀክቱ ይሰርዛል (ሁሉም ወይም ምንም)"""
+        mine = "item_id IN (SELECT id FROM boq_items WHERE project_id=%s)"
+        try:
+            with B["db"]() as c:
+                cur = c.cursor()
+                run = lambda sql, *a: cur.execute(sql, a)
+                if kind == "take":
+                    scope = "i.project_id=%s" + (" AND i.boq_no=%s" if boq is not None else "")
+                    args = (pid,) if boq is None else (pid, boq)
+                    cur.execute(f"""SELECT e.id, i.id AS item FROM boq_entries e JOIN boq_items i ON i.id=e.item_id
+                        WHERE {scope} AND EXISTS (SELECT 1 FROM fm_takeoff f WHERE f.entry_id=e.id)""", args)
+                    rows = cur.fetchall()
+                    if not rows:
+                        raise B["BizError"]("የሚሰረዝ ቴክ ኦፍ የለም")
+                    entries, items = [r["id"] for r in rows], sorted({r["item"] for r in rows})
+                    run("DELETE FROM boq_entries WHERE id = ANY(%s)", entries)
+                    if boq is None:
+                        run("DELETE FROM fm_drawing WHERE project_id=%s AND name LIKE 'Sketch %%'", pid)
+                    else:
+                        run("DELETE FROM fm_drawing WHERE item_id = ANY(%s) AND name LIKE 'Sketch %%'", items)
+                    # በቴክ ኦፍ ምክንያት የተፈጠሩ ባዶ «ተጨማሪ ሥራ» አይተሞችም ይጠፋሉ
+                    run("""DELETE FROM boq_items i WHERE i.id = ANY(%s) AND i.is_extra AND i.qty=0 AND i.rate=0
+                           AND NOT EXISTS (SELECT 1 FROM boq_entries e WHERE e.item_id=i.id)
+                           AND NOT EXISTS (SELECT 1 FROM fm_opening o WHERE o.item_id=i.id)
+                           AND NOT EXISTS (SELECT 1 FROM dcba_costs d WHERE d.item_id=i.id)""", items)
+                elif kind == "pay":
+                    for t in ("fm_cert", "boq_payments"):
+                        run(f"DELETE FROM {t} WHERE project_id=%s", pid)
+                    run(f"DELETE FROM fm_opening WHERE {mine}", pid)
+                elif kind == "dcba":
+                    run("""DELETE FROM boq_entries WHERE id IN (SELECT entry_id FROM dcba_costs
+                           WHERE project_id=%s AND entry_id IS NOT NULL)""", pid)
+                    run("DELETE FROM dcba_costs WHERE project_id=%s", pid)
+                elif kind == "boq":
+                    run("DELETE FROM fm_cert WHERE project_id=%s", pid)
+                    run("DELETE FROM boq_items WHERE project_id=%s", pid)
+                else:
+                    for t in {"cash": ("fm_cash",), "site": ("site_photo", "site_report"), "plan": ("ap_plan",),
+                              "draw": ("fm_drawing",), "emp": ("hr_employees",), "mach": ("hr_machinery",)}[kind]:
+                        run(f"DELETE FROM {t} WHERE project_id=%s", pid)
+                for k in {"take": ("take",), "boq": ("take", "dcba"), "dcba": ("dcba",), "cash": ("cash",)}.get(kind, ()):
+                    run("INSERT INTO app_flags VALUES (%s) ON CONFLICT DO NOTHING", f"wipe|{k}|{pid}|{time.time()}")
+                B["audit"](cur, uid, "project_change", None,
+                           f"ተሰርዟል፦ {PARTS[kind][0]}{'' if boq is None else ' BOQ ' + boq} (ፕሮጀክት {pid})")
+        except B["BizError"]:
+            raise
+        except Exception as e:
+            if "በተዘጋ ፔመንት" in str(e):
+                raise B["BizError"]("በተዘጋ ፔመንት ውስጥ ያለ ልኬት አለ። መጀመሪያ ፔመንቱን ይክፈቱ ወይም «💰 ፔመንት»ን ይሰርዙ።")
+            raise
+
+
+    async def part_screen(q, ctx, p, parts):
+        """xp:parts:<pid>  |  xp:part:<pid>:<kind>  |  xp:tk:<pid>:<all|index>"""
+        act, pid = parts[1], p["id"]
+        def ask(kind, boq, label):
+            ctx.user_data["xpart"] = (pid, kind, boq)
+            return q.edit_message_text(
+                f"⚠️ ከ «{html.escape(p['name'])}» ውስጥ {html.escape(label)} ይሰረዛል።\n"
+                + ("ስዕሎችና ፎቶዎች ባክአፕ ውስጥ ስለሌሉ መመለስ አይቻልም።\n" if kind in ("take", "draw", "site", "boq") else "")
+                + f"ለማረጋገጥ የፕሮጀክቱን ስም ይጻፉ፦\n<code>{html.escape(p['name'])}</code>",
+                parse_mode="HTML", reply_markup=Kb([[Btn("✕ ተው", callback_data=f"xp:parts:{pid}")]]))
+        back = [Btn("⬅️ ተመለስ", callback_data=f"xp:view:{pid}")]
+        if act == "parts":
+            with B["db"]() as c:
+                cur = c.cursor()
+                found = [(k, v[0], part_count(cur, k, pid)) for k, v in PARTS.items()]
+            rows = [[Btn(f"{label} — {n}", callback_data=f"xp:part:{pid}:{k}")] for k, label, n in found if n]
+            await q.edit_message_text(f"🧹 {p['name']}\n" + ("ምኑን ይሰርዙ?" if rows else "የሚሰረዝ መረጃ የለም።"),
+                                      reply_markup=Kb(rows + [back]))
+        elif act == "part" and parts[3] == "take":
+            rows = [[Btn("ሁሉንም ቴክ ኦፍ", callback_data=f"xp:tk:{pid}:all")]]
+            rows += [[Btn(f"BOQ {r['boq_no']} — {r['n']} ልኬት", callback_data=f"xp:tk:{pid}:{i}")]
+                     for i, r in enumerate(take_boqs(pid)[:90])]
+            await q.edit_message_text("📐 የትኛው ቴክ ኦፍ ይሰረዝ?",
+                                      reply_markup=Kb(rows + [[Btn("⬅️ ተመለስ", callback_data=f"xp:parts:{pid}")]]))
+        elif act == "part":
+            await ask(parts[3], None, PARTS[parts[3]][0])
+        elif parts[3] == "all":
+            await ask("take", None, "ሁሉም ቴክ ኦፍ")
+        else:
+            boqs, i = take_boqs(pid), int(parts[3])
+            if i >= len(boqs):
+                raise B["BizError"]("ዝርዝሩ ተቀይሯል፤ እንደገና ይክፈቱ")
+            await ask("take", boqs[i]["boq_no"], f"የ BOQ {boqs[i]['boq_no']} ቴክ ኦፍ")
+
+
     async def project_buttons(update, ctx):
         q = update.callback_query
         await q.answer()
@@ -8620,13 +8746,16 @@ def _build_xls():
                 p = next((x for x in projects() if x["id"] == pid), None)
                 if not p:
                     raise B["BizError"]("ፕሮጀክቱ አልተገኘም")
-                if act == "view":
+                if act in ("parts", "part", "tk"):
+                    await part_screen(q, ctx, p, parts)
+                elif act == "view":
                     with B["db"]() as c:
                         info = "\n".join(f"• {k}: {v}" for k, v in counts(c.cursor(), p).items())
                     first = (Btn("📦 ከዝርዝር አስወግድ", callback_data=f"xp:hide:{pid}") if p["active"]
                              else Btn("♻️ መልስ", callback_data=f"xp:restore:{pid}"))
                     await q.edit_message_text(f"🏗 {p['name']}\n{info}", reply_markup=Kb(
-                        [[first], [Btn("❌ ሙሉ በሙሉ ሰርዝ", callback_data=f"xp:ask:{pid}")], back]))
+                        [[Btn("🧹 ቴክ ኦፍና ሌሎችን ሰርዝ", callback_data=f"xp:parts:{pid}")], [first],
+                         [Btn("❌ ፕሮጀክቱን ሙሉ በሙሉ ሰርዝ", callback_data=f"xp:ask:{pid}")], back]))
                 elif act == "ask":
                     ctx.user_data["xdel"] = pid
                     await q.edit_message_text(
@@ -8642,6 +8771,9 @@ def _build_xls():
 
     async def confirm_name(update, ctx):
         pid, uid = ctx.user_data.get("xdel"), update.effective_user.id
+        part = ctx.user_data.get("xpart")
+        if part:
+            pid = part[0]
         if not pid or not B["is_admin"](uid):
             return
         ctx.user_data.clear()
@@ -8649,8 +8781,17 @@ def _build_xls():
         try:
             if not p or norm(update.message.text) != norm(p["name"]):
                 raise B["BizError"]("ስሙ አልተመሳሰለም፤ አልተሰረዘም")
-            change(uid, "delete", pid)
-            msg = "✅ ሙሉ በሙሉ ተሰርዟል"
+            if part:
+                try:
+                    await B["send_backup"](ctx.bot)     # ከመሰረዙ በፊት ባክአፕ
+                except Exception:
+                    B["log"].exception("ባክአፕ")
+                    raise B["BizError"]("ባክአፕ መላክ ስላልተቻለ አልተሰረዘም")
+                await asyncio.to_thread(wipe, uid, pid, part[1], part[2])
+                msg = "✅ ተሰርዟል"
+            else:
+                change(uid, "delete", pid)
+                msg = "✅ ሙሉ በሙሉ ተሰርዟል"
         except B["BizError"] as e:
             msg = f"❌ {e}"
         await update.message.reply_text(msg, reply_markup=B["main_menu"](uid))
@@ -8663,6 +8804,7 @@ def _build_xls():
         ctx.user_data.pop("xpid", None)
         ctx.user_data.pop("xtake", None)
         ctx.user_data.pop("xdel", None)
+        ctx.user_data.pop("xpart", None)
 
 
     def register(app_globals, app):

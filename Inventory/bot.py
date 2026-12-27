@@ -4444,6 +4444,10 @@ async def api_hr(request):
     except Exception:
         body = {}
     action = request.match_info["action"]
+    if action == "ap_export":
+        fname, content = await asyncio.to_thread(ap_export, uid, body or {})
+        await request.app["bot"].send_document(uid, document=io.BytesIO(content), filename=fname)
+        return web.json_response({"ok": True})
     if action == "period_xlsx":
         fname, content = await asyncio.to_thread(period_xlsx, uid, body or {})
         await request.app["bot"].send_document(uid, document=io.BytesIO(content), filename=fname)
@@ -4601,7 +4605,7 @@ async function projectNames(v){
 
 function home(v){
   if(!META.is_admin&&!STORES.length)return outsiderHome(v);
-  const list=[["🏬 ስቶር",storeMenu],["🏗 ፕሮጀክት",projectMenu],["🧾 ሰነዶች<br><small>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</small>","/forms"],["📈 ሪፖርት",reportMenu]];
+  const list=[["🏬 ስቶር",storeMenu],["🗓 አክሽን ፕላን",apView],["🏗 ፕሮጀክት",projectMenu],["🧾 ሰነዶች<br><small>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</small>","/forms"],["📈 ሪፖርት",reportMenu]];
   if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
   menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
 const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
@@ -4759,6 +4763,21 @@ async function periodView(v){
     on($("xl"),async()=>{await hr("period_xlsx",{project_id:+s.value,kind,day:$("day").value});say("✅ ወደ ቻቱ ተልኳል")})};
   v.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{kind=b.dataset.k;v.querySelectorAll("[data-k]").forEach(x=>x.classList.toggle("on",x==b));load()});
   s.onchange=load;$("day").onchange=load;await load()}
+
+async function apView(v){
+  const s=await projectSelect(v,["admin","manager"]);if(!s)return;
+  $("body").innerHTML=`<small>ፕሮጀክቱ የሚጀምርበት ቀን</small><input type="date" id="a0"><small>የውል ማጠናቀቂያ ቀን</small><input type="date" id="a1">
+  <small>በአንድ ሥራ ላይ የሚመደብ ሰው</small><input id="crew" inputmode="numeric" value="10"><button id="xl">📑 አክሽን ፕላን ወደ ቴሌግራም ላክ</button>
+  <h3>የአካባቢ በዓላትና ልዩ ቀናት</h3><input id="hn" placeholder="ስም (ለምሳሌ ገብርኤል)"><input type="date" id="hd">
+  <select id="hk"><option value="once">አንዴ</option><option value="monthly">በየወሩ</option><option value="yearly">በየዓመቱ</option><option value="work">በዓል ቢሆንም የሥራ ቀን ይሁን</option></select>
+  <button class="sec" id="ha">➕ ጨምር</button><div class="card" id="hl"></div>`;
+  const pid=()=>+s.value;
+  const list=async()=>{const rows=await hr("ap_list",{project_id:pid()});
+    $("hl").innerHTML=rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}<br><small>${esc(x.day)} · ${{once:"አንዴ",monthly:"በየወሩ",yearly:"በየዓመቱ",work:"የሥራ ቀን"}[x.kind]}</small></span><button class="sec" data-d="${x.id}">🗑</button></div>`).join("")||"<small>የተጨመረ የለም (እሑድና የሕዝብ በዓላት በራስ-ሰር ዝግ ናቸው)</small>";
+    $("hl").querySelectorAll("[data-d]").forEach(b=>on(b,async()=>{await hr("ap_del",{project_id:pid(),id:+b.dataset.d});await list()}))};
+  on($("ha"),async()=>{await hr("ap_add",{project_id:pid(),name:$("hn").value,day:$("hd").value,kind:$("hk").value});$("hn").value="";await list()});
+  on($("xl"),async()=>{await hr("ap_export",{project_id:pid(),start:$("a0").value,end:$("a1").value,crew:$("crew").value});say("✅ ወደ ቻቱ ተልኳል")});
+  s.onchange=list;await list()}
 
 function stdView(v){
   v.innerHTML='<input id="q" placeholder="🔎 ኮድ ወይም የሥራ ስም (አማራጭ)"><div id="res">⏳</div><div id="one"></div>';let all=[],seq=0;
@@ -5043,6 +5062,219 @@ def period_xlsx(uid, b):
 
 HR_ACTIONS.update({"dcba_add_many": dcba_add_many, "dcba_suggest": dcba_suggest,
                    "dcba_period": dcba_period})
+
+# ============================== አክሽን ፕላን ==============================
+HR_SCHEMA += """
+CREATE TABLE IF NOT EXISTS ap_days (
+    id SERIAL PRIMARY KEY, project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, day DATE NOT NULL, kind TEXT NOT NULL);
+"""
+AP_KINDS = {"once": "አንዴ", "monthly": "በየወሩ", "yearly": "በየዓመቱ", "work": "የሥራ ቀን ይሁን"}
+# የሙስሊም በዓላት ግምታዊ ቀኖች (በጨረቃ ይወሰናሉ)
+AP_ISLAMIC = {"ዒድ አል-ፈጥር": "2026-03-20 2027-03-10 2028-02-27 2029-02-15 2030-02-05",
+              "ዒድ አል-አድሓ": "2026-05-27 2027-05-17 2028-05-05 2029-04-24 2030-04-13",
+              "መውሊድ": "2026-08-26 2027-08-15 2028-08-04 2029-07-24 2030-07-14"}
+AP_ORDER = ("clear", "excav", "cart", "hardcore", "lean", "form", "rebar", "concrete", "waterstop", "masonry",
+            "dress", "hcb", "brick", "pipe", "joint", "gabion", "truss", "purlin", "roof", "gutter", "facia",
+            "ceiling", "door", "window", "glaz", "plaster", "render", "screed", "point", "tile", "paint",
+            "fill", "earth", "fence")
+
+def _ap_holiday(d, extra):
+    """(የበዓል ስም ወይም None, የሥራ መጠን 0/1)"""
+    ed, em, _ = ethiopian_date(d)
+    mine = [x for x in extra if (x["day"] == d if x["kind"] in ("once", "work")
+            else ethiopian_date(x["day"])[0] == ed and (x["kind"] == "monthly" or ethiopian_date(x["day"])[1] == em))]
+    if any(x["kind"] == "work" for x in mine):
+        return None, 1
+    if mine:
+        return mine[0]["name"], 0
+    y = d.year
+    a, b, c = y % 4, y % 7, y % 19
+    k = (19 * c + 15) % 30
+    n = k + (2 * a + 4 * b - k + 34) % 7 + 114
+    easter = date(y, n // 31, n % 31 + 1) + timedelta(days=13)
+    name = ({(1, 1): "እንቁጣጣሽ", (17, 1): "መስቀል", (11, 5): "ጥምቀት", (23, 6): "ዓድዋ"}.get((ed, em))
+            or {(1, 7): "ገና", (5, 1): "የሠራተኞች ቀን", (5, 5): "የአርበኞች ቀን"}.get((d.month, d.day))
+            or {easter: "ትንሳኤ", easter - timedelta(days=2): "ስቅለት"}.get(d)
+            or next((f"{h} (ግምት)" for h, v in AP_ISLAMIC.items() if d.isoformat() in v), None))
+    if name:
+        return name, 0
+    return ("እሑድ", 0) if d.weekday() == 6 else (None, 1)
+
+def _ap_days(pid):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT id, name, day, kind FROM ap_days WHERE project_id=%s ORDER BY day", (pid,))
+        return cur.fetchall()
+
+def ap_list(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    return [_clean(x) for x in _ap_days(pid)]
+
+def ap_add(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    name, kind = str(b.get("name") or "").strip()[:60], b.get("kind")
+    if not name or kind not in AP_KINDS:
+        raise HRError("ስምና ዓይነት ያስገቡ")
+    try:
+        d = date.fromisoformat(str(b.get("day")))
+    except ValueError:
+        raise HRError("ቀን ይምረጡ")
+    with db() as c:
+        c.cursor().execute("INSERT INTO ap_days (project_id, name, day, kind) VALUES (%s,%s,%s,%s)",
+                           (pid, name, d, kind))
+    return {"ok": True}
+
+def ap_del(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    with db() as c:
+        c.cursor().execute("DELETE FROM ap_days WHERE id=%s AND project_id=%s", (_int(b.get("id")), pid))
+    return {"ok": True}
+
+def ap_export(uid, b):
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill
+    from openpyxl.chart import LineChart, Reference
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    try:
+        start, end = (date.fromisoformat(str(b.get(k))) for k in ("start", "end"))
+        crew = int(b.get("crew") or 10)
+    except ValueError:
+        raise HRError("ቀኖቹንና የሰው ብዛቱን በትክክል ያስገቡ")
+    if not 0 < (end - start).days <= 1830 or not 0 < crew <= 1000:
+        raise HRError("ጊዜው እስከ 5 ዓመት፣ ሰው ከ1 እስከ 1000 መሆን አለበት")
+    extra = _ap_days(pid)
+    cal = [(start + timedelta(n), *_ap_holiday(start + timedelta(n), extra)) for n in range((end - start).days + 1)]
+    work = [d for d, _, w in cal if w]
+    if not work:
+        raise HRError("በዚህ ጊዜ ውስጥ የሥራ ቀን የለም")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM hr_projects WHERE id=%s", (pid,))
+        project = cur.fetchone()["name"]
+        cur.execute("SELECT * FROM boq_items WHERE project_id=%s AND NOT is_extra AND qty>0 ORDER BY id", (pid,))
+        items = cur.fetchall()
+        cur.execute("""SELECT e.day, e.qty*i.rate AS v FROM boq_entries e JOIN boq_items i ON i.id=e.item_id
+                       WHERE i.project_id=%s AND e.kind='done'""", (pid,))
+        done = cur.fetchall()
+    total = sum(float(i["qty"] * i["rate"]) for i in items)
+    if not total:
+        raise HRError("ዋጋ ያለው BOQ የለም")
+
+    bills, tasks = {}, []
+    for it in items:
+        res = []
+        if it["std_code"]:
+            std, res = std_requirement(it["std_code"], float(it["qty"]))
+            if not std or _norm_unit(std["unit"]) != _norm_unit(it["unit"]):
+                res = []
+        man = sum(float(x["need"]) for x in res if x["category"] == "labor")
+        value = float(it["qty"] * it["rate"])
+        dur = math.ceil(man / crew - 1e-9) if man else max(1, round(value / total * len(work)))
+        kind = _auto_info(it["description"], _norm_unit(it["unit"]))["kind"]
+        rank = AP_ORDER.index(kind) if kind in AP_ORDER else len(AP_ORDER)
+        bills.setdefault(it["boq_no"], []).append((rank, it["id"], it, res, value, max(dur, 1), bool(man)))
+
+    def workday(i):                      # ከውሉ ጊዜ ካለፈ ካላንደሩ ይቀጥላል
+        while i >= len(work):
+            d = work[-1] + timedelta(1)
+            while not _ap_holiday(d, extra)[1]:
+                d += timedelta(1)
+            work.append(d)
+        return work[i]
+    planned_days = len(work)
+    for rows in bills.values():          # በአንድ BOQ ውስጥ በቅደም ተከተል፣ BOQዎች ጎን ለጎን
+        at = 0
+        for _, _, it, res, value, dur, norm_ok in sorted(rows, key=lambda x: x[:2]):
+            tasks.append((it, res, value, [workday(at + n) for n in range(dur)], norm_ok))
+            at += dur
+
+    finish = max(t[3][-1] for t in tasks)
+    week = lambda d: (d - start).days // 7 + 1
+    month = lambda d: "{2}-{1:02d}".format(*ethiopian_date(d))
+    daily, weekly, money = {}, {}, {}
+    for it, res, value, days, _ in tasks:
+        n = len(days)
+        for d in days:
+            daily.setdefault(d, []).append((it, float(it["qty"]) / n, value / n))
+            money[month(d)] = money.get(month(d), 0) + value / n
+            for x in res:
+                key = (x["category"], week(d), x["name"], x["unit"])
+                weekly[key] = weekly.get(key, 0) + float(x["need"]) / n
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    def sheet(name, head, data, widths):
+        ws = wb.create_sheet(name)
+        _xl_fill(ws, head, data, widths)
+        return ws
+    late = finish > end
+    no_norm = sum(1 for t in tasks if not t[4])
+    sheet("ማጠቃለያ", ["መረጃ", "እሴት"], [
+        ["ፕሮጀክት", project], ["መጀመሪያ", start.isoformat()], ["የውል ማጠናቀቂያ", end.isoformat()],
+        ["በፕላኑ ማጠናቀቂያ", finish.isoformat()], ["የሥራ ቀን (በውሉ ጊዜ)", planned_days],
+        ["ሰው በአንድ ሥራ", crew], ["የ BOQ ዋጋ", round(total, 2)], ["ኖርም የሌላቸው ሥራዎች (ቀናቸው ግምት)", no_norm],
+        ["ሁኔታ", "⚠️ ከውል ጊዜ ያልፋል፤ የሰው ቁጥር ይጨምሩ" if late else "✅ በውል ጊዜ ውስጥ"]], [34, 48])
+
+    months = sorted(money)
+    ws = sheet("አክሽን ፕላን", ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት", "ዌይቴጅ %", "መጀመሪያ", "መጨረሻ",
+                              "የሥራ ቀን", "ኖርም"] + months,
+               [[it["boq_no"], it["item_no"], it["description"], it["unit"], float(it["qty"]),
+                 round(value / total * 100, 3), days[0].isoformat(), days[-1].isoformat(), len(days),
+                 "አለ" if ok else "የለም (ግምት)"] + [None] * len(months)
+                for it, _, value, days, ok in tasks], [8, 9, 55, 8, 11, 11, 12, 12, 10, 13])
+    bar = PatternFill("solid", fgColor="2A7DE1")
+    for row, (_, _, _, days, _) in enumerate(tasks, 2):
+        for m in {month(d) for d in days}:
+            ws.cell(row, 11 + months.index(m)).fill = bar
+
+    last = max(end, finish)
+    all_days = [start + timedelta(n) for n in range((last - start).days + 1)]
+    sheet("የቀን መቁጠሪያ", ["Day", "ቀን", "ዓ.ም", "ሳምንት", "ሁኔታ"],
+          [[n, d.isoformat(), _et(d), week(d), _ap_holiday(d, extra)[0] or "የሥራ ቀን"]
+           for n, d in enumerate(all_days, 1)], [8, 13, 13, 9, 30])
+    plan, wsum = [], 0
+    for n, d in enumerate(all_days, 1):
+        for it, qty, value in daily.get(d, []):
+            plan.append([f"Day {n}", d.isoformat(), it["boq_no"], it["item_no"], it["description"][:200],
+                         round(qty, 3), it["unit"], round(value, 2)])
+            wsum += value
+        if n % 7 == 0 or d == last:
+            plan.append([f"ሳምንት {week(d)} ማጠቃለያ", "", "", "", "", None, "", round(wsum, 2)])
+            wsum = 0
+    sheet("የቀንና ሳምንት ዕቅድ", ["Day", "ቀን", "BOQ", "Item", "ዝርዝር", "ብዛት", "መለኪያ", "ብር"], plan,
+          [22, 12, 8, 9, 55, 11, 8, 15])
+    for cats, title, label in ((("material",), "ማቴሪያል", "መጠን"), (("labor",), "የሰው ኃይል", "ሰው-ቀን"),
+                               (("machine", "fuel"), "ማሽነሪና ነዳጅ", "መጠን")):
+        sheet(title, ["ሳምንት", "ግብዓት", "መለኪያ", label],
+              [[k[1], k[2], k[3] or "", round(v, 3)] for k, v in sorted(weekly.items(), key=lambda x: x[0][1:3])
+               if k[0] in cats], [9, 45, 12, 14])
+    actual = {}
+    for x in done:
+        actual[month(x["day"])] = actual.get(month(x["day"]), 0) + float(x["v"])
+    cash, cp, ca = [], 0, 0
+    for m in sorted(set(money) | set(actual)):
+        cp, ca = cp + money.get(m, 0), ca + actual.get(m, 0)
+        cash.append([m, round(money.get(m, 0), 2), round(cp / total * 100, 2), round(actual.get(m, 0), 2),
+                     round(ca / total * 100, 2) if m <= month(_today()) else None])
+    ws = sheet("ገንዘብ ፍሰት S-curve", ["ወር (ዓ.ም)", "ዕቅድ ብር", "ዕቅድ ድምር %", "አፈጻጸም ብር", "አፈጻጸም ድምር %"],
+               cash, [12, 18, 15, 18, 18])
+    chart = LineChart()
+    chart.title, chart.width = "S-curve (%)", 24
+    for col in (3, 5):
+        chart.add_data(Reference(ws, min_col=col, min_row=1, max_row=len(cash) + 1), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=1, min_row=2, max_row=len(cash) + 1))
+    ws.add_chart(chart, "G2")
+    buf = io.BytesIO()
+    wb.save(buf)
+    safe = re.sub(r'[\\/:*?"<>|]+', " ", project).strip() or "project"
+    return f"Action Plan {safe}.xlsx", buf.getvalue()
+
+HR_ACTIONS.update({"ap_list": ap_list, "ap_add": ap_add, "ap_del": ap_del})
 
 async def serve_health(request):
     return web.Response(text="ok")

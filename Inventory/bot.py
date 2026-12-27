@@ -6705,7 +6705,7 @@ def _build_forms():
                     else:
                         q = qty
                     row_out(ws, r, [None, safe(x["location"]), safe(x["unit"]), None] + dims +
-                            [q, safe(str(x["day"]) + (f" · {x['drawing']}" if x["drawing"] else ""))])
+                                                       [q, None])
                     sketch(ws, r, x["drawing_id"])
                     r += 1
             signatures(ws, r + 1, info)
@@ -9013,6 +9013,21 @@ def register_web(app_globals, web_app, bot_app):
     _register_web(app_globals, web_app, bot_app)
     web_app.add_routes([web.get("/signup", signup_get), web.post("/signup", signup_post),
                         web.post("/signup/verify", signup_verify)])
+  # ===== UPDATE-HEADS: አዳዲስ ኃላፊዎች =====
+NEW_HEADS = {
+    "constr_head":    "የኮንስትራክሽን ኦፕሬሽን ዋና ክፍል ኃላፊ",
+    "resource_coord": "የሀብት አጠቃቀም ቡድን አስተባባሪ",
+    "followup_eng":   "የግንባታ ክትትልና ድጋፍ መሐንዲስ",
+    "followup_coord": "የክትትልና ድጋፍ ቡድን አስተባባሪ",
+}
+STAFF_ROLES.update(NEW_HEADS)
+ROLE_LABEL.update(NEW_HEADS)
+ROLE_RANK.update({k: 1 for k in NEW_HEADS})
+ALL_ROLES += tuple(NEW_HEADS)
+PERM_ROLES += tuple(NEW_HEADS)
+HOME_HTML = HOME_HTML.replace(
+    'guard:"ጥበቃ"};',
+    'guard:"ጥበቃ",' + ",".join(f'{k}:"{v}"' for k, v in NEW_HEADS.items()) + '};', 1)
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

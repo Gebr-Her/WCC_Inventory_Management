@@ -9028,6 +9028,113 @@ PERM_ROLES += tuple(NEW_HEADS)
 HOME_HTML = HOME_HTML.replace(
     'guard:"ጥበቃ"};',
     'guard:"ጥበቃ",' + ",".join(f'{k}:"{v}"' for k, v in NEW_HEADS.items()) + '};', 1)
+# ===== UPDATE-PERM: ቲክ የተደረገው እንዲሠራ + አክሽን ፕላን =====
+import contextvars
+_PERM = contextvars.ContextVar("perm", default=None)
+PERMS["plan"] = "አክሽን ፕላን"
+
+class _Up(str):
+    """በቲክ የተሰጠ የኃላፊ ሥልጣን"""
+
+def _ticks(role):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT perm FROM perm_settings WHERE role=%s AND enabled", (role,))
+        return [r["perm"] for r in cur.fetchall()]
+
+_role_in = role_in
+def role_in(uid, store_id):
+    r, p = _role_in(uid, store_id), _PERM.get()
+    if p and not is_admin(uid) and r not in (None, "viewer", "cashier") and p in _ticks(r):
+        return _Up("manager")
+    return r
+
+_gate = gate
+def gate(uid, perm, role):
+    if not isinstance(role, _Up):
+        _gate(uid, perm, role)
+
+async def _run_as(perm, fn, *args):
+    token = _PERM.set(perm)
+    try:
+        return await fn(*args)
+    finally:
+        _PERM.reset(token)
+
+_perm_mw = perm_mw
+@web.middleware
+async def perm_mw(request, handler):
+    perm = POST_PERM.get(request.path) or ("move" if request.path == "/api/move_many" else None)
+    return await _run_as(perm, _perm_mw, request, handler)
+
+_READ_PERM = {"dcba_meta": "dcba", "dcba_list": "dcba", "dcba_suggest": "dcba",
+              "dcba_req": "dcba", "boq_list": "work"}
+_hr_dispatch = hr_dispatch
+def hr_dispatch(uid, action, body):
+    body = body or {}
+    if action == "project_save" and not body.get("id") and not is_admin(uid):
+        with db() as c:
+            cur = c.cursor()
+            cur.execute("SELECT DISTINCT role FROM memberships WHERE user_id=%s", (uid,))
+            roles = [r["role"] for r in cur.fetchall()]
+        if any("project" in _ticks(r) for r in roles):
+            return HR_ACTIONS["project_save"](uid, body)
+    token = _PERM.set(ACTION_PERM.get(action) or _READ_PERM.get(action))
+    try:
+        return _hr_dispatch(uid, action, body)
+    finally:
+        _PERM.reset(token)
+
+def _plan_perm(fn):
+    def wrapper(uid, b):
+        token = _PERM.set("plan")
+        try:
+            pid = _int(b.get("project_id"), "ፕሮጀክት")
+            gate(uid, "plan", _project_role(uid, pid))
+            return fn(uid, b)
+        finally:
+            _PERM.reset(token)
+    return wrapper
+
+ap_export = _plan_perm(ap_export)
+for _a in ("ap_options", "ap_save", "ap_add", "ap_del", "ap_list"):
+    HR_ACTIONS[_a] = _plan_perm(HR_ACTIONS[_a])
+
+# ---------- ስክሪኑ ቲኩን በትክክል እንዲያሳይ ----------
+_DEFAULTS = {"move": ("manager", "keeper"), "request": REQUEST_ROLES, "hr": ("manager",),
+             "machine": MACH_ROLES, "work": ("manager",), "dcba": DCBA_ROLES,
+             "project": (), "plan": ("manager",)}
+_perm_get = HR_ACTIONS["perm_get"]
+def _perm_get_real(uid, b):
+    out = _perm_get(uid, b)
+    out["on"] = {r: {p: _setting(r, p, r in _DEFAULTS[p]) for p in PERMS} for r in PERM_ROLES}
+    return out
+HR_ACTIONS["perm_get"] = _perm_get_real
+
+_my_stores = my_stores
+def my_stores(uid):
+    rows = _my_stores(uid)
+    for s in rows:
+        s["perms"] = _ticks(s["role"])
+    return rows
+
+_projects = HR_ACTIONS["projects"]
+def _projects_perms(uid, b):
+    rows = _projects(uid, b)
+    for p in rows:
+        p["perms"] = _ticks(p["my_role"])
+    return rows
+HR_ACTIONS["projects"] = _projects_perms
+
+for _old, _new in (
+    ('projectSelect(v,roles){', 'projectSelect(v,roles,perm){'),
+    ('roles.includes(p.my_role)', '(roles.includes(p.my_role)||(p.perms||[]).includes(perm))'),
+    ('"site_eng","office_eng","cashier"]);', '"site_eng","office_eng","cashier"],"dcba");'),
+    ('projectSelect(v,["admin","manager"]);', 'projectSelect(v,["admin","manager"],"plan");'),
+    ('["manager","keeper"].includes(s.role)', '(["manager","keeper"].includes(s.role)||(s.perms||[]).includes("move"))'),
+    ('"purchaser","mechanic"].includes(s.role)', '"purchaser","mechanic"].includes(s.role)||!s.is_hub&&(s.perms||[]).includes("request")'),
+):
+    HOME_HTML = HOME_HTML.replace(_old, _new)
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

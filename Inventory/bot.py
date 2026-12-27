@@ -8919,6 +8919,100 @@ def _dr_add_png(uid, b):
 
 forms.ACTIONS["dr_add"] = _dr_add_png
 
+# ===== UPDATE-SIGNUP: በቴሌግራም ኮድ መመዝገብ =====
+_SIGNUPS, _SENT = {}, {}
+HELP += '<p><a href="/signup">📝 አካውንት ፍጠር / የይለፍ ቃል ረሳሁ</a></p>'
+
+def _signup_page(body, status=200):
+    return web.Response(text=PAGE.format(body=body), status=status, content_type="text/html",
+                        headers={"Cache-Control": "no-store"})
+
+def _signup_form(message=""):
+    return _signup_page(f'<p>{message}</p><form method="post" action="/signup">'
+        '<input name="tg" inputmode="numeric" placeholder="የቴሌግራም አይዲ" required>'
+        '<input type="email" name="email" placeholder="Gmail" required>'
+        '<input type="password" name="password" minlength="8" autocomplete="new-password" '
+        'placeholder="ለዚህ ዌብ አዲስ የይለፍ ቃል" required>'
+        '<button>ኮድ ላክ</button></form>'
+        '<p>አይዲዎን ቦቱ ላይ /myid ብለው ያገኛሉ።</p>')
+
+def _code_form(token, message=""):
+    return _signup_page(f'<p>{message}</p><p>ወደ ቴሌግራምዎ የተላከውን ኮድ ያስገቡ።</p>'
+        '<form method="post" action="/signup/verify">'
+        f'<input type="hidden" name="t" value="{token}">'
+        '<input name="code" inputmode="numeric" maxlength="6" placeholder="6 አሃዝ ኮድ" required>'
+        '<button>አረጋግጥ</button></form>')
+
+async def signup_get(request):
+    return _signup_form()
+
+async def signup_post(request):
+    form = await request.post()
+    email = str(form.get("email", "")).strip().lower()
+    password = str(form.get("password", ""))
+    try:
+        tg = int(str(form.get("tg", "")).strip())
+    except ValueError:
+        return _signup_form("❌ አይዲው ቁጥር መሆን አለበት")
+    if "@" not in email or len(email) > 200 or not 8 <= len(password) <= 200:
+        return _signup_form("❌ ትክክለኛ ኢሜል እና ቢያንስ 8 ፊደል የይለፍ ቃል ያስገቡ")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT 1 FROM users WHERE tg_id=%s", (tg,))
+        if not cur.fetchone():
+            return _signup_form("❌ መጀመሪያ ቦቱ ላይ /start ይበሉ")
+    now = time.time()
+    sent = [x for x in _SENT.get(tg, []) if now - x < 3600]
+    if len(sent) >= 5 or (sent and now - sent[-1] < 60):
+        return _signup_form("⏳ ትንሽ ቆይተው ይሞክሩ")
+    _SENT[tg] = sent + [now]
+    for key in [k for k, v in _SIGNUPS.items() if v["exp"] < now]:
+        del _SIGNUPS[key]
+    code = f"{secrets.randbelow(10**6):06d}"
+    token = secrets.token_urlsafe(24)
+    salt = secrets.token_bytes(16)
+    digest = await asyncio.to_thread(hash_password, password, salt)
+    try:
+        await request.app["bot"].send_message(tg,
+            f"🔐 የዌብ ማረጋገጫ ኮድ፦ {code}\nኢሜል፦ {email}\n10 ደቂቃ ይሠራል።\n"
+            "⚠️ እርስዎ ካልጠየቁ ኮዱን ለማንም አይስጡ።")
+    except Exception as e:
+        log.warning("ኮድ አልተላከም: %s", e)
+        return _signup_form("❌ ኮዱ አልተላከም። ቦቱን ከፍተው /start ይበሉ")
+    _SIGNUPS[token] = {"tg": tg, "email": email, "salt": salt.hex(), "pw": digest.hex(),
+                       "code": code, "exp": now + 600, "tries": 0}
+    return _code_form(token)
+
+async def signup_verify(request):
+    form = await request.post()
+    token = str(form.get("t", ""))
+    item = _SIGNUPS.get(token)
+    if not item or item["exp"] < time.time():
+        return _signup_form("❌ ጊዜው አልፏል፤ እንደገና ይጀምሩ")
+    item["tries"] += 1
+    if not hmac.compare_digest(str(form.get("code", "")).strip().encode(), item["code"].encode()):
+        if item["tries"] >= 5:
+            _SIGNUPS.pop(token, None)
+            return _signup_form("❌ ብዙ ጊዜ ተሳስተዋል፤ እንደገና ይጀምሩ")
+        return _code_form(token, "❌ ኮዱ ትክክል አይደለም")
+    _SIGNUPS.pop(token, None)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT user_id FROM web_accounts WHERE email=%s", (item["email"],))
+        row = cur.fetchone()
+        if row and row["user_id"] != item["tg"]:
+            return _signup_form("❌ ይህ ኢሜል በሌላ ሰው ተይዟል")
+        cur.execute("""INSERT INTO web_accounts (user_id, email, salt, pw) VALUES (%s,%s,%s,%s)
+                       ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email,
+                       salt=EXCLUDED.salt, pw=EXCLUDED.pw""",
+                    (item["tg"], item["email"], item["salt"], item["pw"]))
+    return _signup_page('<p>✅ አካውንትዎ ተዘጋጅቷል።</p><p><a href="/login">ግባ</a></p>')
+
+_register_web = register_web
+def register_web(app_globals, web_app, bot_app):
+    _register_web(app_globals, web_app, bot_app)
+    web_app.add_routes([web.get("/signup", signup_get), web.post("/signup", signup_post),
+                        web.post("/signup/verify", signup_verify)])
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

@@ -2153,7 +2153,7 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     size = update.message.document.file_size or 0
     if size > 20 * 1024 * 1024:
-        await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። የሚያስፈልገውን ሺት ብቻ ወደ አዲስ .xlsx ፋይል ገልብጠው ይላኩ።".format(size / 1048576))
+        await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። ቴክ ኦፍ ከሆነ ሚኒ አፕ/ዌብሳይት → ቴክ ኦፍ → «ቴክ ኦፍ ኤክሴል ጫን» ይጠቀሙ።".format(size / 1048576))
         return
     await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... እባክዎ ይጠብቁ (ደግመው አይላኩ)።")
     try:
@@ -5728,6 +5728,7 @@ async def main():
     register_web(globals(), web_app, bot_app)    # /web — ከ forms.register በፊት መሆን አለበት
     forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ (ሰንጠረዦቹንም ይፈጥራል)
     xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
+    xls.register_upload(web_app)          # ትልቅ ቴክ ኦፍ በዌብ መጫን
     await bot_app.initialize()
     await bot_app.start()
     await check_web_domain(bot_app.bot)
@@ -5886,10 +5887,19 @@ async function take(){
   const bills=groups(ITEMS,"boq_no");
   $("view").innerHTML=`<div class="card"><b>BOQ ይምረጡ</b>${bills.map(([no,L],n)=>{const d=L.filter(i=>doneOf(i)>0).length;
     return `<button class="pick" data-b="${n}"><b>BOQ ${esc(no)}</b> ${esc(L[0].boq_name)}<br><small>${L.length} አይተም · ${d} የተጀመረ</small>${bar(d,L.length)}</button>`}).join("")}</div>
-  ${extraForm("")}<button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>`;
+  ${extraForm("")}<button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>
+  <div class="card"><b>📤 ቴክ ኦፍ ኤክሴል ጫን</b> <small>(.xlsx / .xlsm እስከ 40 MB)</small><input type="file" id="upf" accept=".xlsx,.xlsm"><button id="up">ጫን</button><small id="upmsg" style="white-space:pre-wrap"></small></div>`;
   bindExtra(take);
   bindPick("data-b",n=>{BILL=bills[n][0];top_();take().catch(()=>{})});
-  on("x",()=>xlsx({what:"takeoff"}))}
+  on("x",()=>xlsx({what:"takeoff"}));
+  on("up",async()=>{const f=$("upf").files[0];if(!f){say("ፋይል ይምረጡ");return}
+    const send=async extra=>{const d=new FormData();d.append("project_id",P.id);d.append("extra",extra);d.append("file",f);
+      const r=await fetch("/api/upload_takeoff",{method:"POST",headers:{"X-Init-Data":tg?tg.initData:""},body:d});
+      return r.json().catch(()=>({ok:false,error:"ስህተት "+r.status}))};
+    $("upmsg").textContent="⏳ በማስገባት ላይ... ገጹን አይዝጉ";let j=await send("0");
+    if(j.ok&&!j.message){const q=(j.count?`${j.count} አይተሞች BOQ ውስጥ የሉም፤ ተጨማሪ ሥራ ሆነው ይገባሉ፦ ${j.need.join("፣ ")}\n`:"")+(j.skipped.length?`የማይነበቡ ረድፎች፦\n${j.skipped.join("\n")}\n`:"");
+      if(!confirm(q+"ይግባ?")){$("upmsg").textContent="ምንም አልገባም";return}j=await send("1")}
+    $("upmsg").textContent=j.ok?j.message:"❌ "+j.error})}
 
 function takeList(){
   const L=ITEMS.filter(i=>i.boq_no==BILL);
@@ -6684,7 +6694,7 @@ def _build_forms():
             r = 9
             for item_no, lines in its.items():
                 row_out(ws, r, [safe(item_no), safe(lines[0]["description"]), safe(lines[0]["unit"])] + [None] * 7, True)
-                r, first = r + 1, r + 1
+                r += 1
                 for x in lines:
                     dims = [None if x[k] is None else float(x[k]) for k in ("t", "l", "w", "h")]
                     given = [v for v in dims if v is not None]
@@ -6698,8 +6708,6 @@ def _build_forms():
                             [q, safe(str(x["day"]) + (f" · {x['drawing']}" if x["drawing"] else ""))])
                     sketch(ws, r, x["drawing_id"])
                     r += 1
-                row_out(ws, r, [None, "Total"] + [None] * 6 + [f"=SUM(I{first}:I{r-1})", None], True)
-                r += 1
             signatures(ws, r + 1, info)
         return wb
 
@@ -6998,6 +7006,7 @@ def _build_xls():
     from telegram.ext import ApplicationHandlerStop
 
     B = {}   # የ bot.py ስሞች
+    MAX_UPLOAD = 40 * 1024 * 1024
 
     KINDS = {"store": "🏭 ቋት", "boq": "📋 BOQ", "dcba": "📊 DCBA", "take": "📐 ቴክ ኦፍ",
              "pay": "💳 ፔመንት (መነሻ)", "cash": "💵 ፔቲ ካሽ"}
@@ -7397,6 +7406,131 @@ def _build_xls():
     TOTAL_CELL = re.compile(r"(?i)\W*(?:(?:sub|grand)[\s-]*)?(?:total|ድምር|ጠቅላላ)(?:\s*(?:qty|quantity|area|volume|length|ድምር))?\W*")
 
 
+    # ---------- ቀላል ንባብ (512 MB ሰርቨር)፦ ስታይልና ስዕል በማህደረ ትውስታ ሳይጫኑ ----------
+    def slim_styles(xml):
+        """የቁጥር ቅርጾችን ብቻ ያስቀራል (ትልልቅ ፋይሎች ላይ styles.xml ከ10 MB ይበልጣል)"""
+        import xml.etree.ElementTree as ET
+        from xml.sax.saxutils import quoteattr
+        ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+        fmts, xfs = [], []
+        stack = []
+        for event, el in ET.iterparse(io.BytesIO(xml), events=("start", "end")):
+            if event == "start":
+                stack.append(el.tag)
+                continue
+            stack.pop()
+            if el.tag == ns + "numFmt" and stack[-1] == ns + "numFmts":
+                fmts.append(f'<numFmt numFmtId="{int(el.get("numFmtId"))}" formatCode={quoteattr(el.get("formatCode", ""))}/>')
+            elif el.tag == ns + "xf" and stack[-1] == ns + "cellXfs":
+                xfs.append(f'<xf numFmtId="{int(el.get("numFmtId", 0))}"/>')
+            if len(stack) == 2:
+                el.clear()
+        return (f'<styleSheet xmlns="{ns[1:-1]}"><numFmts>{"".join(fmts)}</numFmts><fonts><font/></fonts>'
+                f'<fills><fill><patternFill/></fill></fills><borders><border/></borders><cellStyleXfs><xf/></cellStyleXfs>'
+                f'<cellXfs>{"".join(xfs) or "<xf/>"}</cellXfs></styleSheet>').encode()
+
+
+    def small_image(data):
+        """ስዕሉን ወደ 800px JPEG ያሳንሳል (ዳታቤዙ እንዳይሞላ)፤ ካልተቻለ እንዳለ"""
+        try:
+            from PIL import Image
+            with Image.open(io.BytesIO(data)) as im:
+                im.thumbnail((800, 800))
+                if im.mode != "RGB":
+                    rgba = im.convert("RGBA")
+                    im = Image.new("RGB", rgba.size, "white")
+                    im.paste(rgba, mask=rgba.split()[3])
+                out = io.BytesIO()
+                im.save(out, "JPEG", quality=80, optimize=True)
+            return out.getvalue() if out.tell() < len(data) else data
+        except Exception:
+            return data
+
+
+    class LazyImage:
+        def __init__(self, archive, part, row):
+            self.archive, self.part = archive, part
+            self.anchor = SimpleNamespace(_from=SimpleNamespace(row=row))
+
+        def _data(self):
+            return small_image(self.archive.read(self.part))
+
+
+    class LightSheet:
+        def __init__(self, ws, images):
+            self.ws, self.title, self.sheet_state, self._images = ws, ws.title, ws.sheet_state, images
+
+        def iter_rows(self, **kw):
+            return self.ws.iter_rows(**kw)
+
+
+    def sheet_pictures(archive):
+        """{የሺት ስም: [LazyImage]}"""
+        import posixpath
+        import xml.etree.ElementTree as ET
+        rid = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+        names = set(archive.namelist())
+
+        def rels(part):
+            path = posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part) + ".rels")
+            if path not in names:
+                return {}
+            out = {}
+            for r in ET.fromstring(archive.read(path)):
+                t = r.get("Target", "")
+                t = t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join(posixpath.dirname(part), t))
+                out[r.get("Id")] = (r.get("Type", "").rsplit("/", 1)[-1], t)
+            return out
+
+        book = ET.fromstring(archive.read("xl/workbook.xml"))
+        links, result = rels("xl/workbook.xml"), {}
+        for sh in book.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"):
+            part = links.get(sh.get(rid + "id"), ("", ""))[1]
+            for kind, drawing in rels(part).values():
+                if kind != "drawing" or drawing not in names:
+                    continue
+                pics = rels(drawing)
+                for anchor in ET.fromstring(archive.read(drawing)):
+                    row = next((e for e in anchor if e.tag.endswith("}from")), None)
+                    row = next((int(e.text) for e in row if e.tag.endswith("}row")), None) if row is not None else None
+                    if row is None:
+                        continue
+                    for el in anchor.iter():
+                        if el.tag.endswith("}blip"):
+                            media = pics.get(el.get(rid + "embed"), ("", ""))[1]
+                            if media in names:
+                                result.setdefault(sh.get("name"), []).append(LazyImage(archive, media, row))
+        return result
+
+
+    def light_workbook(content):
+        import zipfile
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(content))
+            slim = io.BytesIO()
+            with zipfile.ZipFile(slim, "w") as dst:
+                for name in archive.namelist():
+                    if name.startswith(("xl/media/", "xl/drawings/", "xl/externalLinks/", "xl/printerSettings/")):
+                        continue
+                    data = archive.read(name)
+                    dst.writestr(name, slim_styles(data) if name == "xl/styles.xml" else data)
+            wb = load_workbook(slim, read_only=True, data_only=True, keep_links=False)
+            pictures = sheet_pictures(archive)
+        except (zipfile.BadZipFile, KeyError):
+            raise B["BizError"]("ፋይሉ አልተነበበም፤ በ Excel ከፍተው .xlsx አድርገው Save ያድርጉ")
+        sheets = []
+        for ws in wb.worksheets:
+            ws.reset_dimensions()
+            sheets.append(LightSheet(ws, pictures.get(ws.title, [])))
+        return SimpleNamespace(worksheets=sheets)
+
+
+    def is_bar_sheet(grid, start):
+        """የብረት ዝርዝር ሺት፦ ኪሎው በዋናው ቴክ ኦፍ ሺት ስላለ እንደገና አይገባም"""
+        head = " ".join(title(c.value) for row in grid[max(0, start - 4):start + 1] for c in row)
+        return "no of bar" in head or "length of bar" in head
+
+
     def read_take(wb):
         """እያንዳንዱ ሺት፦ የአይተም ረድፍ፣ ከስሩ የልኬት ረድፎች። ርዕሱ ካልተገኘ None"""
         sheets = []
@@ -7405,7 +7539,7 @@ def _build_xls():
                 continue
             grid = list(ws.iter_rows())
             start, cols, context = find_header(grid)
-            if start is None:
+            if start is None or is_bar_sheet(grid, start):
                 continue
             blocks, block = [], None
             for i in range(start, len(grid)):
@@ -7449,6 +7583,9 @@ def _build_xls():
                     if given or any(ch.isdigit() for ch in "".join(bad)):
                         block["skipped"].append((i + 1, bad[0]))
                     continue
+                if not given and head and qty is not None and round(qty, 3):
+                    # ልኬት የሌለው ነገር ግን መጠን ያለው አይተም (ለምሳሌ የብረት ኪሎ)፦ ሌላ መስመር ከሌለው ይህ ይወሰዳል
+                    block["own"] = {"row": i + 1, "loc": "", "dims": dims, "qty": round(qty, 3), "r": r}
                 if not given and (head or qty is None):
                     continue                      # ርዕስ ወይም መግለጫ ብቻ ያለው ረድፍ
                 if qty is None:
@@ -7457,6 +7594,9 @@ def _build_xls():
                     continue
                 block["lines"].append({"row": i + 1, "loc": "" if head else desc[:4000], "dims": dims,
                                        "qty": round(qty, 3), "r": r})
+            for b in blocks:
+                if not b["lines"] and "own" in b:
+                    b["lines"].append(b.pop("own"))
             sheets.append({"sheet": ws.title, "ws": ws, "start": start, "context": context, "blocks": blocks})
         return sheets or None
 
@@ -7593,6 +7733,8 @@ def _build_xls():
                          len(sheet_nos & {norm(i["item_no"]) for i in its}),
                          bool(plain) and bool(bname) and (plain in bname or bname in plain),
                          bool(lead) and norm(no) == lead.group(1))
+        if not score:
+            return None
         best = max(score.values())
         top = [no for no, v in score.items() if v == best]
         return top[0] if len(top) == 1 and any(best) else None
@@ -7954,7 +8096,8 @@ def _build_xls():
 
 
     def run_import(uid, kind, content, file_name="", caption="", project_id=None, missing=None, extra=False):
-        wb = load_workbook(io.BytesIO(content), data_only=True)
+        wb = (light_workbook(content) if kind == "take"
+              else load_workbook(io.BytesIO(content), data_only=True))
         if kind == "boq":
             msg = imp_boq(uid, wb, file_name, caption)
             if msg:
@@ -7983,6 +8126,12 @@ def _build_xls():
             cur = c.cursor()
             if form:
                 msg = imp_take_form(uid, cur, rows, project_id, extra)
+                used = {sh["sheet"] for sh in rows}
+                other = [ws.title.strip() for ws in wb.worksheets
+                         if ws.sheet_state == "visible" and ws.title not in used]
+                if other:
+                    msg += (f"\nℹ️ {len(other)} የድጋፍ ሒሳብ ሺቶች አልገቡም (Bar / Pipe / Chainage፤ ድምራቸው በዋናው ሺት ካለ "
+                            "ገብቷል)፦ " + "፣ ".join(other))
                 if has_shapes(content):
                     msg += "\n⚠️ በ Excel የተሳሉ ቅርጾች (Shapes) አልገቡም፤ ስክሪንሾት አንስተው እንደ ስዕል ያስገቡ"
             else:
@@ -8062,7 +8211,7 @@ def _build_xls():
             raise ApplicationHandlerStop
         size = update.message.document.file_size or 0
         if size > 20 * 1024 * 1024:
-            await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። የሚያስፈልገውን ሺት ብቻ ወደ አዲስ .xlsx ፋይል ገልብጠው ይላኩ።".format(size / 1048576))
+            await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። ቴክ ኦፍ ከሆነ ሚኒ አፕ/ዌብሳይት → ቴክ ኦፍ → «ቴክ ኦፍ ኤክሴል ጫን» ይጠቀሙ።".format(size / 1048576))
             raise ApplicationHandlerStop
         absent, content = [], None
         try:
@@ -8260,7 +8409,49 @@ def _build_xls():
         app.add_handler(CallbackQueryHandler(leave, pattern=r"^(home|grp:)"), group=-2)
 
 
-    return SimpleNamespace(register=register, run_import=run_import, change=change)
+    # ---------- ትልቅ ቴክ ኦፍ በዌብ/ሚኒ አፕ (የቴሌግራም 20 MB ገደብ የለበትም) ----------
+    def register_upload(web_app):
+        from aiohttp import web
+        one_at_a_time = asyncio.Lock()      # ሁለት ትላልቅ ፋይሎች በአንዴ እንዳይነበቡ
+
+        async def upload(request):
+            def reply(status=200, **data):
+                return web.json_response({"ok": status == 200, **data}, status=status)
+            uid = B["auth"](request)
+            if "X-Init-Data" not in request.headers:      # ከሌላ ድረገጽ የተላከ ፎርም እንዳይሠራ
+                return reply(403, error="ልክ ያልሆነ ጥያቄ")
+            if not B["is_admin"](uid):
+                return reply(403, error="ፋይል ማስገባት የሚችለው አስተዳዳሪ ብቻ ነው")
+            try:
+                async with one_at_a_time:
+                    fields, content, name = {}, bytearray(), ""
+                    async for part in await request.multipart():
+                        if part.name == "file":
+                            name = part.filename or ""
+                            while chunk := await part.read_chunk(1 << 20):
+                                content += chunk
+                                if len(content) > MAX_UPLOAD:
+                                    return reply(400, error="ፋይሉ ከ 40 MB መብለጥ የለበትም")
+                        else:
+                            fields[part.name] = await part.text()
+                    if not name.lower().endswith((".xlsx", ".xlsm")):
+                        return reply(400, error=".xlsx ወይም .xlsm ፋይል ይምረጡ")
+                    pid = B["_int"](fields.get("project_id"), "ፕሮጀክት")
+                    msg = await asyncio.to_thread(run_import, uid, "take", bytes(content), name, "", pid, [],
+                                                  fields.get("extra") == "1")
+                return reply(message=msg)
+            except NeedExtra as e:
+                return reply(need=e.items[:40], count=len(e.items), skipped=e.skipped[:10])
+            except B["BizError"] as e:
+                return reply(400, error=str(e))
+            except Exception as e:
+                B["log"].exception("በዌብ ቴክ ኦፍ ማስገባት")
+                return reply(500, error=f"አልተሳካም: {type(e).__name__}")
+
+        web_app.add_routes([web.post("/api/upload_takeoff", upload)])
+
+
+    return SimpleNamespace(register=register, register_upload=register_upload, run_import=run_import, change=change)
 
 
 xls = _build_xls()
@@ -8321,8 +8512,45 @@ def _ap_holiday(d, extra, closed=None):
     return (hit, 0) if hit else (None, 1)
 
 
+# አክሽን ፕላን ላይ የሚታዩት ሙያዎች ብቻ (ሌላው፦ ፎርማን፣ ጋንግ ሊደር፣ ታይም ኪፐር፣ ሾፌር፣ ሰርቬየር ወዘተ አይገባም)
+AP_TRADES = {
+    "DL (የቀን ሠራተኛ)": ("d.labor",),
+    "ሜሶን": ("mason", "mason l-1", "stonemason/masatory"),
+    "ካርፔንተር": ("carpenter", "carpenter l-1"),
+    "ባር ቤንደር": ("bar bender",),
+    "ድንጋይ ጠራቢ (Cheseler)": ("cheseler",),
+    "ስኪልድ ሠራተኛ": ("skiled labor",),
+    "ፕላምበር": ("plumber",),
+    "ዌልደር": ("welder", "as-welder"),
+    "ቀለም ቀቢ": ("painter",),
+    "ኤሌክትሪሻን": ("electrician", "as-electrician"),
+    "ታይለር": ("tiler",),
+    "ግሌዘር (መስታወት)": ("glazer",),
+    "አሉሚኒየም ሠራተኛ": ("almunium worker",),
+}
+AP_TRADE_OF = {n: k for k, names in AP_TRADES.items() for n in names}
+AP_HOURS = 8                                  # ማሽን በቀን የሚሠራበት ሰዓት
+AP_SUPPORT = ("light vehicle", "generator", "fuel truck")   # የሥራ ቀን አይወስኑም
+AP_MAX_DAYS = 6000
+
+AP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ap_settings (
+    project_id INT PRIMARY KEY REFERENCES hr_projects(id) ON DELETE CASCADE,
+    data TEXT NOT NULL);
+"""
+HR_SCHEMA += AP_SCHEMA
+
+
+def _ap_limits(name, unit):
+    """የሥራ ቀን የሚወስን ማሽን ከሆነ 1 ማሽን በቀን የሚሠራው መጠን፤ ካልሆነ None"""
+    unit = (unit or "").lower()
+    if name.lower().startswith(AP_SUPPORT) or not unit:
+        return None
+    return AP_HOURS if unit == "hr" else 1
+
+
 def _ap_items(pid):
-    """(የ BOQ ሥራ, ዓይነት, የስታንዳርድ ግብአቶች)"""
+    """(የ BOQ ሥራ, ዓይነት, ግብአቶች) — ሠራተኛ በሙያ ተጠቅልሎ፣ የማይመለከቱት ተወግደው"""
     with db() as c:
         cur = c.cursor()
         cur.execute("SELECT * FROM boq_items WHERE project_id=%s AND NOT is_extra AND qty>0 ORDER BY id", (pid,))
@@ -8334,23 +8562,117 @@ def _ap_items(pid):
             std, res = std_requirement(it["std_code"], float(it["qty"]))
             if not std or _norm_unit(std["unit"]) != _norm_unit(it["unit"]):
                 res = []
-        out.append((it, _auto_info(it["description"], _norm_unit(it["unit"]))["kind"] or "other", res))
+        kept, trades = [], {}
+        for x in res:
+            if x["category"] == "labor":
+                group = AP_TRADE_OF.get(" ".join(x["name"].lower().split()))
+                if group:
+                    trades[group] = trades.get(group, 0) + float(x["need"])
+            else:
+                kept.append(x)
+        kept += [{"category": "labor", "name": g, "unit": "ሰው-ቀን", "need": v} for g, v in trades.items()]
+        out.append((it, _auto_info(it["description"], _norm_unit(it["unit"]))["kind"] or "other", kept))
     return out
+
+
+def _ap_resources(items):
+    """{ቁልፍ: መረጃ} — አንድ ሙያ/ማሽን አንድ መስመር፣ ከሚሠራቸው ሥራዎች ጋር"""
+    out = {}
+    for _, kind, res in items:
+        for x in res:
+            if x["category"] == "labor":
+                key, machine, per = x["name"], False, 1
+            elif x["category"] == "machine":
+                per = _ap_limits(x["name"], x["unit"])
+                if per is None:
+                    continue
+                key, machine = "m:" + x["name"], True
+            else:
+                continue
+            need = float(x["need"])
+            if need <= 0:
+                continue
+            r = out.setdefault(key, {"key": key, "name": x["name"], "machine": machine, "per": per,
+                                     "unit": x["unit"] if machine else "ሰው-ቀን", "total": 0, "works": []})
+            r["total"] += need
+            work = AP_KIND_AM.get(kind, "ሌላ" if kind == "other" else kind)
+            if work not in r["works"]:
+                r["works"].append(work)
+    order = list(AP_TRADES)
+    return dict(sorted(out.items(), key=lambda kv: (kv[1]["machine"], order.index(kv[0]) if kv[0] in order else 99, kv[0])))
+
+
+def _ap_number(value, what):
+    try:
+        n = int(str(value).strip())
+    except ValueError:
+        raise HRError(f"{what}፦ ሙሉ ቁጥር ያስገቡ")
+    if not 0 < n <= 1000:
+        raise HRError(f"{what}፦ ከ1 እስከ 1000 ያስገቡ")
+    return n
+
+
+def _ap_config(b):
+    """ከስክሪኑ የመጡትን ምርጫዎች አጣርቶ ይመልሳል (ሴቭም ኤክሴልም ይህን ይጠቀማሉ)"""
+    crews = b.get("crews") if isinstance(b.get("crews"), dict) else {}
+    pick = lambda k, ok: [x for x in b[k] if isinstance(x, str) and x in ok] if isinstance(b.get(k), list) else None
+    closed = pick("closed", set(AP_NATIONAL) | set(AP_INTL))
+    return {"cal": "et" if b.get("cal") == "et" else "gc",
+            "start": str(b.get("start") or "")[:12], "end": str(b.get("end") or "")[:12],
+            "crew": _ap_number(b.get("crew") or 10, "የሰው ብዛት"),
+            "crews": {str(k)[:80]: _ap_number(v, str(k).removeprefix("m:")) for k, v in crews.items() if str(v).strip()},
+            "closed": list(AP_NATIONAL) if closed is None else closed,
+            "local": pick("local", AP_LOCAL) or []}
+
+
+def _ap_calendar(pid, cfg):
+    """(መጀመሪያ፣ መጨረሻ፣ የበዓል መለያ፣ የሥራ ቀናት)"""
+    start, end = (_ap_date(cfg[k], cfg["cal"]) for k in ("start", "end"))
+    if not 0 < (end - start).days <= 1830:
+        raise HRError("የውል ማጠናቀቂያው ከመጀመሪያው በኋላ (እስከ 5 ዓመት) መሆን አለበት")
+    extra = list(_ap_days(pid)) + [
+        {"name": n, "kind": "monthly", "day": _et_to_greg(2018, 1, AP_LOCAL[n])} for n in cfg["local"]]
+    closed = set(cfg["closed"])
+    hol = lambda d: _ap_holiday(d, extra, closed)
+    work = [start + timedelta(n) for n in range((end - start).days + 1) if hol(start + timedelta(n))[1]]
+    if not work:
+        raise HRError("በዚህ ጊዜ ውስጥ የሥራ ቀን የለም")
+    return start, end, hol, work
+
+
+def _ap_minimum(total, per, days):
+    return max(1, math.ceil(total / (per * days) - 1e-9))
 
 
 def ap_options(uid, b):
     pid = _int(b.get("project_id"), "ፕሮጀክት")
     _need(uid, pid, EDIT_ROLES)
-    trades = {}
-    for _, kind, res in _ap_items(pid):
-        for x in res:
-            if x["category"] == "labor":
-                key = (kind, x["name"])
-                trades[key] = trades.get(key, 0) + float(x["need"])
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT data FROM ap_settings WHERE project_id=%s", (pid,))
+        row = cur.fetchone()
+    saved = json.loads(row["data"]) if row else None
+    days = None
+    if saved and saved.get("start") and saved.get("end"):
+        try:
+            days = len(_ap_calendar(pid, saved)[3])
+        except HRError:
+            pass
+    res = [{**r, "total": round(r["total"], 1),
+            "min": _ap_minimum(r["total"], r["per"], days) if days else None}
+           for r in _ap_resources(_ap_items(pid)).values()]
     return {"national": AP_NATIONAL, "intl": list(AP_INTL), "local": AP_LOCAL,
-            "trades": [{"key": f"{k}|{n}", "work": AP_KIND_AM.get(k, k), "name": n, "days": round(v, 1),
-                        "skilled": not re.search(r"(?i)labou?r|\bdl\b|unskilled|የቀን", n)}
-                       for (k, n), v in sorted(trades.items())]}
+            "resources": res, "saved": saved, "workdays": days}
+
+
+def ap_save(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    data = json.dumps(_ap_config(b), ensure_ascii=False)
+    with db() as c:
+        c.cursor().execute("""INSERT INTO ap_settings (project_id, data) VALUES (%s,%s)
+            ON CONFLICT (project_id) DO UPDATE SET data=EXCLUDED.data""", (pid, data))
+    return {"ok": True}
 
 
 def ap_export(uid, b):
@@ -8359,28 +8681,14 @@ def ap_export(uid, b):
     from openpyxl.chart import LineChart, Reference
     pid = _int(b.get("project_id"), "ፕሮጀክት")
     _need(uid, pid, EDIT_ROLES)
-    cal_type = "et" if b.get("cal") == "et" else "gc"
-    start, end = (_ap_date(b.get(k), cal_type) for k in ("start", "end"))
-    try:
-        crew = int(b.get("crew") or 10)
-        crews = {str(k): int(v) for k, v in (b.get("crews") or {}).items() if str(v).strip()}
-    except (ValueError, TypeError, AttributeError):
-        raise HRError("የሰው ብዛቱን በሙሉ ቁጥር ያስገቡ")
-    if not 0 < (end - start).days <= 1830 or any(not 0 < n <= 1000 for n in [crew, *crews.values()]):
-        raise HRError("ጊዜው እስከ 5 ዓመት፣ ሰው ከ1 እስከ 1000 መሆን አለበት")
+    cfg = _ap_config(b)
+    cal_type = cfg["cal"]
+    start, end, hol, work = _ap_calendar(pid, cfg)
+    ap_save(uid, b)
     show = _et if cal_type == "et" else date.isoformat
     def month(d):
         _, m, y = ethiopian_date(d)
         return f"{y}-{m:02d}" if cal_type == "et" else d.strftime("%Y-%m")
-    closed = set(b["closed"]) if isinstance(b.get("closed"), list) else set(AP_NATIONAL)
-    extra = list(_ap_days(pid)) + [
-        {"name": n, "kind": "monthly", "day": _et_to_greg(2018, 1, AP_LOCAL[n])}
-        for n in (b.get("local") or []) if n in AP_LOCAL]
-    hol = lambda d: _ap_holiday(d, extra, closed)
-    cal = [(start + timedelta(n), *hol(start + timedelta(n))) for n in range((end - start).days + 1)]
-    work = [d for d, _, w in cal if w]
-    if not work:
-        raise HRError("በዚህ ጊዜ ውስጥ የሥራ ቀን የለም")
     with db() as c:
         cur = c.cursor()
         cur.execute("SELECT name FROM hr_projects WHERE id=%s", (pid,))
@@ -8392,25 +8700,23 @@ def ap_export(uid, b):
     total = sum(float(i["qty"] * i["rate"]) for i, _, _ in items)
     if not total:
         raise HRError("ዋጋ ያለው BOQ የለም")
+    resources = _ap_resources(items)
+    count = {k: cfg["crews"].get(k, 1 if r["machine"] else cfg["crew"]) for k, r in resources.items()}
 
-    bills, tasks, used = {}, [], {}
+    planned = len(work)
+    bills = {}
     for it, kind, res in items:
         value = float(it["qty"] * it["rate"])
-        mans = {}
+        need = {}
         for x in res:
-            if x["category"] == "labor":
-                mans[x["name"]] = mans.get(x["name"], 0) + float(x["need"])
-        # የሥራው ቀን የሚወሰነው ብዙ ጊዜ በሚፈጀው ሙያ ነው
-        need_days, note = 0, []
-        for name, md in mans.items():
-            n = crews.get(f"{kind}|{name}", crew)
-            need_days = max(need_days, md / n)
-            note.append(f"{name}: {n}")
-            key = (AP_KIND_AM.get(kind, kind), name, n)
-            used[key] = used.get(key, 0) + md
-        dur = math.ceil(need_days - 1e-9) if need_days else max(1, round(value / total * len(work)))
+            key = x["name"] if x["category"] == "labor" else "m:" + x["name"]
+            if key in resources:
+                need[key] = need.get(key, 0) + float(x["need"])
         rank = AP_ORDER.index(kind) if kind in AP_ORDER else len(AP_ORDER)
-        bills.setdefault(it["boq_no"], []).append((rank, it["id"], it, res, value, max(dur, 1), ", ".join(note)))
+        bills.setdefault(it["boq_no"], []).append(
+            {"sort": (rank, it["id"]), "it": it, "res": res, "value": value, "left": dict(need),
+             "fixed": 0 if need else max(1, round(value / total * planned)), "days": [],
+             "note": ", ".join(f"{k.removeprefix('m:')}: {count[k]}" for k in need)})
 
     def workday(i):
         while i >= len(work):
@@ -8421,21 +8727,52 @@ def ap_export(uid, b):
                 d += timedelta(1)
             work.append(d)
         return work[i]
-    planned = len(work)
-    for rows in bills.values():
-        at = 0
-        for _, _, it, res, value, dur, note in sorted(rows, key=lambda x: x[:2]):
-            tasks.append((it, res, value, [workday(at + n) for n in range(dur)], note))
-            at += dur
-    finish = max(t[3][-1] for t in tasks)
+
+    # የገባው ቁጥር ለፕሮጀክቱ ጠቅላላ ነው፦ BOQዎች አንድ ሠራተኛና ማሽን ይጋራሉ
+    queues = [sorted(rows, key=lambda t: t["sort"]) for rows in bills.values()]
+    tasks = [t for q in queues for t in q]
+    for q in queues:
+        q.reverse()                                   # ቀጣዩ ሥራ መጨረሻ ላይ (pop)
+    i = 0
+    while any(queues):
+        if i >= AP_MAX_DAYS:
+            raise HRError("በተሰጠው የሰው/ማሽን ብዛት ሥራው ከ 6000 የሥራ ቀን ይበልጣል፤ ቁጥሩን ይጨምሩ")
+        today = workday(i)
+        free = {k: count[k] * r["per"] for k, r in resources.items()}
+        for q in queues:
+            while q:
+                t = q[-1]
+                if t["fixed"]:                        # ኖርም የሌለው፦ ቀኑ በዋጋ ድርሻ
+                    t["days"].append(today)
+                    t["fixed"] -= 1
+                    if not t["fixed"]:
+                        q.pop()
+                    break
+                used = False
+                for k, left in t["left"].items():
+                    take = min(left, free[k])
+                    if take > 0:
+                        t["left"][k] -= take
+                        free[k] -= take
+                        used = True
+                if used:
+                    t["days"].append(today)
+                if any(v > 1e-9 for v in t["left"].values()):
+                    break
+                if not t["days"]:
+                    t["days"].append(today)
+                q.pop()
+        i += 1
+
+    finish = max(t["days"][-1] for t in tasks)
     week = lambda d: (d - start).days // 7 + 1
     daily, weekly, money = {}, {}, {}
-    for it, res, value, days, _ in tasks:
-        n = len(days)
-        for d in days:
-            daily.setdefault(d, []).append((it, float(it["qty"]) / n, value / n))
-            money[month(d)] = money.get(month(d), 0) + value / n
-            for x in res:
+    for t in tasks:
+        n = len(t["days"])
+        for d in t["days"]:
+            daily.setdefault(d, []).append((t["it"], float(t["it"]["qty"]) / n, t["value"] / n))
+            money[month(d)] = money.get(month(d), 0) + t["value"] / n
+            for x in t["res"]:
                 key = (x["category"], week(d), x["name"], x["unit"])
                 weekly[key] = weekly.get(key, 0) + float(x["need"]) / n
 
@@ -8449,21 +8786,22 @@ def ap_export(uid, b):
         ["ፕሮጀክት", project], ["ዘመን አቆጣጠር", "ኢትዮጵያ" if cal_type == "et" else "ግሪጎሪያን"],
         ["መጀመሪያ", show(start)], ["የውል ማጠናቀቂያ", show(end)], ["በፕላኑ ማጠናቀቂያ", show(finish)],
         ["የሥራ ቀን (በውሉ ጊዜ)", planned], ["የ BOQ ዋጋ", round(total, 2)],
-        ["ኖርም የሌላቸው (ቀናቸው ግምት)", sum(1 for t in tasks if not t[4])],
-        ["ሁኔታ", "⚠️ ከውል ጊዜ ያልፋል፤ የሰው ቁጥር ይጨምሩ" if finish > end else "✅ በውል ጊዜ ውስጥ"]], [34, 48])
+        ["ኖርም የሌላቸው (ቀናቸው ግምት)", sum(1 for t in tasks if not t["note"])],
+        ["ሁኔታ", "⚠️ ከውል ጊዜ ያልፋል፤ የሰው/ማሽን ቁጥር ይጨምሩ" if finish > end else "✅ በውል ጊዜ ውስጥ"]], [34, 48])
     months = sorted(money)
     ws = sheet("አክሽን ፕላን", ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት", "ዌይቴጅ %", "መጀመሪያ", "መጨረሻ",
-                              "የሥራ ቀን", "የሰው ምደባ"] + months,
-               [[it["boq_no"], it["item_no"], it["description"], it["unit"], float(it["qty"]),
-                 round(value / total * 100, 3), show(days[0]), show(days[-1]), len(days),
-                 note or "ኖርም የለም (ግምት)"] + [None] * len(months)
-                for it, _, value, days, note in tasks], [8, 9, 55, 8, 11, 11, 12, 12, 10, 34])
+                              "የሥራ ቀን", "ሰውና ማሽን"] + months,
+               [[t["it"]["boq_no"], t["it"]["item_no"], t["it"]["description"], t["it"]["unit"], float(t["it"]["qty"]),
+                 round(t["value"] / total * 100, 3), show(t["days"][0]), show(t["days"][-1]), len(t["days"]),
+                 t["note"] or "ኖርም የለም (ግምት)"] + [None] * len(months)
+                for t in tasks], [8, 9, 55, 8, 11, 11, 12, 12, 10, 34])
     bar = PatternFill("solid", fgColor="2A7DE1")
     for row, task in enumerate(tasks, 2):
-        for m in {month(d) for d in task[3]}:
+        for m in {month(d) for d in task["days"]}:
             ws.cell(row, 11 + months.index(m)).fill = bar
-    sheet("የሙያ ምደባ", ["ሥራ", "ሙያ", "የተመደበ ሰው", "ሰው-ቀን"],
-          [[*k, round(v, 1)] for k, v in sorted(used.items())], [22, 34, 14, 14])
+    sheet("ሰውና ማሽን ምደባ", ["ሙያ / ማሽን", "የተመደበ ብዛት", "ጠቅላላ መጠን", "መለኪያ", "በውሉ ለመጨረስ ቢያንስ", "ሥራዎች"],
+          [[r["name"], count[k], round(r["total"], 1), r["unit"], _ap_minimum(r["total"], r["per"], planned),
+            "፣ ".join(r["works"])] for k, r in resources.items()], [30, 15, 15, 10, 22, 70])
     last = max(end, finish)
     all_days = [start + timedelta(n) for n in range((last - start).days + 1)]
     sheet("የቀን መቁጠሪያ", ["Day", "ግሪጎሪያን", "ዓ.ም", "ሳምንት", "ሁኔታ"],
@@ -8511,7 +8849,7 @@ def ap_add_cal(uid, b):
     return ap_add(uid, {**b, "day": _ap_date(b.get("day"), b.get("cal")).isoformat()})
 
 
-HR_ACTIONS.update({"ap_options": ap_options, "ap_add": ap_add_cal})
+HR_ACTIONS.update({"ap_options": ap_options, "ap_add": ap_add_cal, "ap_save": ap_save})
 
 AP_JS = r"""
 async function apView(v){
@@ -8524,27 +8862,36 @@ async function apView(v){
   const ticked=cls=>[...v.querySelectorAll("."+cls+":checked")].map(e=>e.value);
   $("body").innerHTML=`<small>ዘመን አቆጣጠር</small><select id="cal"><option value="et">ኢትዮጵያ</option><option value="gc">ግሪጎሪያን</option></select>
   <small>መጀመሪያ ቀን</small><div id="b0"></div><small>የውል ማጠናቀቂያ ቀን</small><div id="b1"></div>
-  <h3>የሰው ኃይል በየሥራውና በየሙያው</h3><small>ባዶ ለተተወው የሚያገለግል ቁጥር</small><input id="crew" inputmode="numeric" value="10"><div id="tr">⏳</div>
+  <h3>ሰውና ማሽን</h3><small>ቁጥሩ ለፕሮጀክቱ ጠቅላላ ነው። ባዶ ለተተወው ሙያ የሚያገለግል ቁጥር፦</small><input id="crew" inputmode="numeric" value="10"><div id="tr">⏳</div>
   <details class="card"><summary>የሀገር አቀፍ በዓላት (ቲክ = ዝግ)</summary><div id="nat"></div></details>
   <details class="card"><summary>ዓለም አቀፍ ቀናት</summary><div id="intl"></div></details>
   <details class="card"><summary>የአካባቢ ወርሃዊ በዓላት</summary><div id="loc"></div></details>
   <details class="card"><summary>ሌላ ልዩ ቀን ጨምር</summary><input id="hn" placeholder="ስም"><div id="b2"></div>
   <select id="hk"><option value="once">አንዴ</option><option value="monthly">በየወሩ</option><option value="yearly">በየዓመቱ</option><option value="work">የሥራ ቀን ይሁን</option></select>
-  <button class="sec" id="ha">➕ ጨምር</button><div id="hl"></div></details><button id="xl">📑 አክሽን ፕላን ወደ ቴሌግራም ላክ</button>`;
+  <button class="sec" id="ha">➕ ጨምር</button><div id="hl"></div></details><button id="sv">💾 ሴቭ</button><button class="sec" id="xl">📑 አክሽን ፕላን ወደ ቴሌግራም ላክ</button>`;
   const dates=()=>["a0","a1","hd"].forEach((id,i)=>$("b"+i).innerHTML=box(id));
   $("cal").onchange=dates;dates();
   const pid=()=>+s.value;
   const list=async()=>{const rows=await hr("ap_list",{project_id:pid()});
     $("hl").innerHTML=rows.map(x=>`<div class="li"><span class="t">${esc(x.name)}<br><small>${esc(x.day)} (ግሪጎሪያን)</small></span><button class="sec" data-d="${x.id}">🗑</button></div>`).join("");
     $("hl").querySelectorAll("[data-d]").forEach(b=>on(b,async()=>{await hr("ap_del",{project_id:pid(),id:+b.dataset.d});await list()}))};
-  const load=async()=>{const o=await hr("ap_options",{project_id:pid()});
+  const setDate=(id,text)=>{if(!text)return;const p=text.split("-");if($("cal").value=="et"){$(id+"y").value=p[0];$(id+"m").value=+p[1];$(id+"d").value=+p[2]}else $(id).value=text};
+  const row=r=>`<div class="card"><b>${esc(r.name)}</b> <small>· ${fmt(r.total)} ${esc(r.unit)}${r.min?` · በውሉ ለመጨረስ ቢያንስ ${r.min}`:""}</small><br><small>ሥራዎች፦ ${r.works.map(esc).join("፣ ")}</small><input class="cr" data-k="${esc(r.key)}" inputmode="numeric" placeholder="${r.machine?"ስንት ማሽን (ባዶ = 1)":"ስንት ሰው"}"></div>`;
+  const load=async()=>{const o=await hr("ap_options",{project_id:pid()}),c=o.saved;
     $("nat").innerHTML=checks("cl",o.national,true);$("intl").innerHTML=checks("cl",o.intl,false);$("loc").innerHTML=checks("lc",Object.keys(o.local),false);
-    let last="",html="";for(const t of o.trades){if(t.work!=last){html+=`<h3>${esc(t.work)}</h3>`;last=t.work}
-      html+=`<div class="row" style="align-items:center"><span>${esc(t.name)}<br><small>${t.skilled?"ስኪልድ":"አንስኪልድ"} · ${fmt(t.days)} ሰው-ቀን</small></span><input class="cr" data-k="${esc(t.key)}" inputmode="numeric" placeholder="ስንት ሰው"></div>`}
-    $("tr").innerHTML=html||"<small>ሙያ አልተገኘም፤ BOQውን ከስታንዳርድ ጋር ያገናኙ።</small>";await list()};
+    const men=o.resources.filter(r=>!r.machine),mach=o.resources.filter(r=>r.machine);
+    $("tr").innerHTML=(men.map(row).join("")||"<small>ሙያ አልተገኘም፤ BOQውን ከስታንዳርድ ጋር ያገናኙ።</small>")+(mach.length?`<h3>ማሽኖች</h3><small>በቀን 8 ሰዓት</small>`+mach.map(row).join(""):"");
+    $("cal").value=c?c.cal:"et";dates();$("crew").value=c?c.crew:10;
+    if(c){setDate("a0",c.start);setDate("a1",c.end);
+      v.querySelectorAll(".cl").forEach(e=>e.checked=c.closed.includes(e.value));v.querySelectorAll(".lc").forEach(e=>e.checked=c.local.includes(e.value));
+      v.querySelectorAll(".cr").forEach(e=>e.value=c.crews[e.dataset.k]||"")}
+    await list()};
+  const form=()=>{const crews={};v.querySelectorAll(".cr").forEach(e=>{if(e.value.trim())crews[e.dataset.k]=e.value.trim()});
+    const day=id=>{const x=read(id);return $("cal").value=="et"&&!$(id+"y").value?"":x};
+    return{project_id:pid(),cal:$("cal").value,start:day("a0"),end:day("a1"),crew:$("crew").value,crews,closed:ticked("cl"),local:ticked("lc")}};
   on($("ha"),async()=>{await hr("ap_add",{project_id:pid(),cal:$("cal").value,name:$("hn").value,day:read("hd"),kind:$("hk").value});$("hn").value="";await list()});
-  on($("xl"),async()=>{const crews={};v.querySelectorAll(".cr").forEach(e=>{if(e.value.trim())crews[e.dataset.k]=e.value.trim()});
-    await hr("ap_export",{project_id:pid(),cal:$("cal").value,start:read("a0"),end:read("a1"),crew:$("crew").value,crews,closed:ticked("cl"),local:ticked("lc")});say("✅ ወደ ቻቱ ተልኳል")});
+  on($("sv"),async()=>{await hr("ap_save",form());await load();say("✅ ተቀምጧል")});
+  on($("xl"),async()=>{await hr("ap_export",form());say("✅ ወደ ቻቱ ተልኳል")});
   s.onchange=load;await load()}
 """
 HOME_HTML = HOME_HTML.replace("async function loadBase(){", AP_JS + "\nasync function loadBase(){", 1)

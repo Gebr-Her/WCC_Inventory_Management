@@ -55,7 +55,9 @@ PORT         = int(os.environ.get("PORT", "8080"))
 BRAND        = "የፕሮጀክት አስተዳደር"
 
 ADDIS_OFFSET = timedelta(hours=3)     # የኢትዮጵያ ሰዓት = UTC+3
-REPORT_HOUR  = 8                      # ሪፖርት የሚላክበት ሰዓት (ጠዋት 8:00)
+# ሪፖርት የሚላክበት ሰዓት በኢትዮጵያ አቆጣጠር (2 = ጠዋት 2 ሰዓት)። በ Render → Environment REPORT_HOUR_ET መቀየር ይቻላል።
+REPORT_HOUR_ET = int(os.environ.get("REPORT_HOUR_ET") or 2)
+REPORT_HOUR  = (REPORT_HOUR_ET + 6) % 24     # በ24 ሰዓት አቆጣጠር (ለፕሮግራሙ)
 INIT_DATA_MAX_AGE = 86400             # የሚኒ አፕ ፊርማ ዕድሜ (ሰከንድ)
 UNITS = ["ቁጥር", "ኪ.ግ", "ሊትር", "ሜትር", "ሣጥን", "ፓኮ", "ጥቅል", "ከረጢት", "ኩንታል", "ሜ2", "ሜ3"]
 IMPORT_NOTE = "ከኤክሴል የገባ"
@@ -113,7 +115,15 @@ def local_now():
     return utc_now() + ADDIS_OFFSET
 
 def local_ts(ts):
-    return (ts + ADDIS_OFFSET).strftime("%d/%m %H:%M") if ts else ""
+    if not ts:
+        return ""
+    t = ts + ADDIS_OFFSET
+    return f"{_et(t.date())} {et_clock(t)}"
+
+def et_clock(t):
+    """የኢትዮጵያ ሰዓት አቆጣጠር፦ 08:30 → «ጠዋት 2:30»"""
+    part = "ጠዋት" if 6 <= t.hour < 12 else "ከሰዓት" if 12 <= t.hour < 18 else "ማታ" if t.hour >= 18 else "ሌሊት"
+    return f"{part} {(t.hour - 6) % 12 or 12}:{t.minute:02d}"
 
 # ============================== ዳታቤዝ ==============================
 # ግንኙነቶች ተከፍተው ደጋግመው ያገለግላሉ (ለእያንዳንዱ ጥያቄ አዲስ መክፈት ያዘገያል)
@@ -1208,7 +1218,7 @@ def summary_text(store_id, sname, days):
     n_out, q_out = act.get("out", (0, 0))
     title = "ዕለታዊ" if days == 1 else "ሳምንታዊ"
     lines = [f"📈 {title} ማጠቃለያ — 🏪 {sname}",
-             f"📅 {local_now().strftime('%d/%m/%Y')}", "",
+             f"📅 {_et(local_now().date())} ዓ.ም · {et_clock(local_now())}", "",
              f"📥 ገቢ: {n_in} ምዝገባ ({fmt(q_in)})",
              f"📤 ወጪ: {n_out} ምዝገባ ({fmt(q_out)})", "",
              f"📦 የዕቃ ዋጋ: {fmt(s['stock_value'])} ብር",
@@ -1851,7 +1861,7 @@ async def sub_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             for f in ("daily", "weekly", "off")]
     btns.append(BACK)
     await q.edit_message_text(
-        f"🗓️ {store_name(sid)}\nማጠቃለያ እና የኤክሴል ፋይል ጠዋት {REPORT_HOUR}:00 ላይ ይላክልዎታል።\n"
+        f"🗓️ {store_name(sid)}\nማጠቃለያ እና የኤክሴል ፋይል ጠዋት {REPORT_HOUR_ET}:00 ሰዓት (በኢትዮጵያ አቆጣጠር) ላይ ይላክልዎታል።\n"
         f"አሁን: {FREQ_LABEL[cur_f]}", reply_markup=InlineKeyboardMarkup(btns))
 
 async def sub_set(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -9427,7 +9437,7 @@ def _fix_page(page):
         t = t.replace(old, new)
     return t.encode()
 # ===== UPDATE-BACKUP: ዕለታዊ የዳታቤዝ ባክአፕ =====
-BACKUP_SKIP = ("std_", "fm_drawing", "web_accounts")     # ስታንዳርድ፣ ስዕሎች፣ የይለፍ ቃሎች
+BACKUP_SKIP = ("std_", "fm_drawing", "site_photo", "web_accounts")   # ስታንዳርድ፣ ስዕሎች፣ የሳይት ፎቶዎች፣ የይለፍ ቃሎች
 
 def build_backup():
     import zipfile
@@ -9483,6 +9493,41 @@ CREATE TABLE IF NOT EXISTS site_photo (id SERIAL PRIMARY KEY,
     project_id INT REFERENCES hr_projects(id) ON DELETE CASCADE, day DATE NOT NULL, data BYTEA NOT NULL);
 """
 SITE_ROLES = ("admin", "manager", "site_eng", "office_eng", "foreman")
+HR_SCHEMA += """
+ALTER TABLE site_report ADD COLUMN IF NOT EXISTS issues TEXT;
+CREATE TABLE IF NOT EXISTS site_issue_type (name TEXT PRIMARY KEY);
+"""
+SITE_WEATHER = ("ፀሐያማ", "ደመናማ", "ካፊያ", "ቀላል ዝናብ", "ከባድ ዝናብ", "በረዶ", "ነፋሻማ", "ኃይለኛ ነፋስ",
+                "ጭጋጋማ", "በጣም ሞቃት", "በጣም ቀዝቃዛ", "አቧራማ")
+SITE_ISSUES = {
+    "አካባቢና የአየር ሁኔታ": ("በዝናብ ምክንያት ሥራ ቆሟል", "ጎርፍ / ውሃ መከማቸት", "ጭቃ፤ ማሽንና መኪና መግባት አልቻለም",
+        "ኃይለኛ ሙቀት", "ኃይለኛ ነፋስ", "አቧራ", "የመሬት መንሸራተት / መደርመስ", "የከርሰ ምድር ውሃ መውጣት",
+        "ጠንካራ አለት አጋጥሟል", "ደካማ / ረግረጋማ አፈር", "የድምፅ ብክለት ቅሬታ", "የቆሻሻ / ትርፍ አፈር ማስወገጃ ቦታ እጥረት"),
+    "ማቴሪያል": ("የሲሚንቶ እጥረት", "የብረት እጥረት", "የአሸዋ / ጠጠር / ድንጋይ እጥረት", "የቧንቧና ፊቲንግ እጥረት",
+        "ማቴሪያል ዘግይቶ ደረሰ", "ጥራቱን ያልጠበቀ ማቴሪያል"),
+    "ማሽንና ነዳጅ": ("የማሽን ብልሽት", "የማሽን እጥረት", "የነዳጅ እጥረት", "የመለዋወጫ እጥረት"),
+    "የሰው ኃይል": ("የሠራተኛ እጥረት", "የባለሙያ እጥረት", "የሥራ ማቆም / አለመግባባት"),
+    "ዲዛይንና አስተዳደር": ("የዲዛይን / ስዕል ለውጥ", "ስዕል ወይም መረጃ ዘግይቷል", "የአማካሪ ፍተሻ / ፈቃድ መዘግየት",
+        "የክፍያ መዘግየት", "የወሰን ማስከበር ችግር", "የነዋሪዎች ተቃውሞ"),
+    "መሠረተ ልማትና ደህንነት": ("መብራት መቋረጥ", "ውሃ መቋረጥ", "መንገድ መዘጋት", "የነባር መስመር (ውሃ/መብራት/ቴሌ) እንቅፋት",
+        "የሥራ ላይ አደጋ", "የፀጥታ ችግር", "ስርቆት / የንብረት ጉዳት"),
+}
+OTHER_GROUP = "የተጨመሩ"
+
+def _issue_types():
+    out = {g: list(v) for g, v in SITE_ISSUES.items()}
+    out[OTHER_GROUP] = [r["name"] for r in _q("SELECT name FROM site_issue_type ORDER BY name", ())]
+    return out
+
+def site_issue_add(uid, b):
+    _need(uid, _int(b.get("project_id"), "ፕሮጀክት"), SITE_ROLES)
+    name = " ".join(str(b.get("name") or "").split())[:80]
+    if not name:
+        raise HRError("የችግሩን ስም ይጻፉ")
+    if not any(name in v for v in _issue_types().values()):
+        with db() as c:
+            c.cursor().execute("INSERT INTO site_issue_type VALUES (%s) ON CONFLICT DO NOTHING", (name,))
+    return {"name": name, "types": _issue_types()}
 
 def _q(sql, args):
     with db() as c:
@@ -9509,7 +9554,8 @@ def material_xlsx(uid, b):
     _need(uid, pid, DCBA_ROLES)
     need, used, units, missing = {}, {}, {}, []
     for it in _q("""SELECT i.*, (SELECT COALESCE(SUM(qty),0) FROM boq_entries e
-                    WHERE e.item_id=i.id AND e.kind='done') AS done FROM boq_items i WHERE project_id=%s""", (pid,)):
+                    WHERE e.item_id=i.id AND e.kind='done'
+                    AND NOT EXISTS (SELECT 1 FROM fm_takeoff f WHERE f.entry_id=e.id AND NOT f.approved)) AS done FROM boq_items i WHERE project_id=%s""", (pid,)):
         if not it["done"]:
             continue
         res = _std_resources(it)
@@ -9555,11 +9601,15 @@ def site_save(uid, b):
         photo = out.getvalue()
         if _q("SELECT COUNT(*) AS n FROM site_photo WHERE project_id=%s AND day=%s", (pid, day))[0]["n"] >= 6:
             raise HRError("በቀን እስከ 6 ፎቶ ብቻ")
+    known = {n for v in _issue_types().values() for n in v}
+    issues = [n for n in dict.fromkeys(b.get("issues") or []) if n in known]
     with db() as c:
         cur = c.cursor()
-        cur.execute("""INSERT INTO site_report VALUES (%s,%s,%s,%s,%s) ON CONFLICT (project_id, day)
-            DO UPDATE SET weather=EXCLUDED.weather, problem=EXCLUDED.problem, by_user=EXCLUDED.by_user""",
-            (pid, day, str(b.get("weather") or "")[:100], str(b.get("problem") or "")[:2000], uid))
+        cur.execute("""INSERT INTO site_report (project_id, day, weather, problem, by_user, issues)
+            VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (project_id, day) DO UPDATE SET weather=EXCLUDED.weather,
+            problem=EXCLUDED.problem, by_user=EXCLUDED.by_user, issues=EXCLUDED.issues""",
+            (pid, day, str(b.get("weather") or "")[:100], str(b.get("problem") or "")[:2000], uid,
+             json.dumps(issues, ensure_ascii=False)))
         if photo:
             cur.execute("INSERT INTO site_photo (project_id, day, data) VALUES (%s,%s,%s)",
                         (pid, day, psycopg2.Binary(photo)))
@@ -9569,9 +9619,11 @@ def site_get(uid, b):
     pid = _int(b.get("project_id"), "ፕሮጀክት")
     _need(uid, pid, SITE_ROLES)
     day = _day(b.get("day"))
-    r = _q("SELECT weather, problem FROM site_report WHERE project_id=%s AND day=%s", (pid, day))
+    r = _q("SELECT weather, problem, issues FROM site_report WHERE project_id=%s AND day=%s", (pid, day))
     n = _q("SELECT COUNT(*) AS n FROM site_photo WHERE project_id=%s AND day=%s", (pid, day))[0]["n"]
-    return {**(r[0] if r else {"weather": "", "problem": ""}), "photos": n}
+    r = dict(r[0]) if r else {"weather": "", "problem": "", "issues": None}
+    r["issues"] = json.loads(r["issues"] or "[]")
+    return {**r, "photos": n, "types": _issue_types(), "weathers": SITE_WEATHER}
 
 def site_xlsx(uid, b):
     from openpyxl.drawing.image import Image as XlImage
@@ -9591,7 +9643,8 @@ def site_xlsx(uid, b):
     name = _q("SELECT name FROM hr_projects WHERE id=%s", (pid,))[0]["name"]
     wb = _book([
         ("ሪፖርት", ["መረጃ", "ዝርዝር"], [["ፕሮጀክት", name], ["ቀን", _et(day) + " ዓ.ም"],
-            ["የአየር ሁኔታ", info["weather"]], ["ያጋጠመ ችግር", info["problem"]]], [22, 80]),
+            ["የአየር ሁኔታ", info["weather"]], *[["ያጋጠመ ችግር", x] for x in info["issues"]],
+            ["ተጨማሪ ማብራሪያ", info["problem"]]], [22, 80]),
         ("የሰው ኃይል", ["ሙያ", "ብዛት"], [[r["p"], r["n"]] for r in people], [35, 10]),
         ("ማሽን", ["ማሽን", "ሰዓት"], [[r["name"], float(r["hours"])] for r in mach], [35, 10]),
         ("የተሠራ ሥራ", ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት"], [[r["boq_no"], r["item_no"], r["description"],
@@ -9606,7 +9659,7 @@ def site_xlsx(uid, b):
         row += img.height // 20 + 2
     return f"Site report {_et(day).replace('/', '-')}.xlsx", _bytes(wb)
 
-HR_ACTIONS.update({"site_save": site_save, "site_get": site_get})
+HR_ACTIONS.update({"site_save": site_save, "site_get": site_get, "site_issue_add": site_issue_add})
 FILE_ACTIONS = {"material_xlsx": material_xlsx, "site_xlsx": site_xlsx}
 
 _api_hr = api_hr
@@ -9624,7 +9677,8 @@ def late_items():
     return _q("""SELECT h.name AS project, h.store_id, i.boq_no, i.item_no, i.description, a.end_day
         FROM ap_plan a JOIN boq_items i ON i.id=a.item_id JOIN hr_projects h ON h.id=a.project_id AND h.active
         WHERE a.end_day < %s AND i.qty > COALESCE((SELECT SUM(qty) FROM boq_entries e
-              WHERE e.item_id=i.id AND e.kind='done'),0) + COALESCE((SELECT qty FROM fm_opening o
+              WHERE e.item_id=i.id AND e.kind='done'
+              AND NOT EXISTS (SELECT 1 FROM fm_takeoff f WHERE f.entry_id=e.id AND NOT f.approved)),0) + COALESCE((SELECT qty FROM fm_opening o
               WHERE o.item_id=i.id),0)
         ORDER BY h.name, a.end_day""", (_today(),))
 
@@ -9633,6 +9687,9 @@ async def run_due_reports(bot):
     await _run_due3(bot)
     if local_now().hour < REPORT_HOUR:
         return
+    late = late_items()
+    if not late:
+        return
     key = "delay_{}_{}".format(*local_now().isocalendar()[:2])
     with db() as c:
         cur = c.cursor()
@@ -9640,7 +9697,7 @@ async def run_due_reports(bot):
         if not cur.fetchone():
             return
     groups = {}
-    for r in late_items():
+    for r in late:
         groups.setdefault((r["project"], r["store_id"]), []).append(r)
     for (project, sid), rows in groups.items():
         text = f"⏰ የዘገዩ ሥራዎች — {project} ({len(rows)})\n" + "\n".join(
@@ -9653,11 +9710,16 @@ SITE_JS = r"""
 async function siteView(v){
   const s=await projectSelect(v,["admin","manager","site_eng","office_eng","foreman"]);if(!s)return;
   const today=new Date(Date.now()+3*36e5).toISOString().slice(0,10);
-  $("body").innerHTML=`<small>ቀን</small><input type="date" id="day" value="${today}" max="${today}"><small>የአየር ሁኔታ</small><input id="we"><small>ያጋጠመ ችግር</small><textarea id="pr2" rows="4"></textarea><small id="pc"></small><input type="file" id="ph" accept="image/*"><button id="sv">💾 አስቀምጥ</button><button class="sec" id="xl">📑 ሪፖርቱን ወደ ቴሌግራም ላክ</button>`;
+  $("body").innerHTML=`<small>ቀን</small><input type="date" id="day" value="${today}" max="${today}"><small>የአየር ሁኔታ</small><select id="we"></select><h3>ያጋጠሙ ችግሮች (ከአንድ በላይ መምረጥ ይቻላል)</h3><div id="iss"></div><div class="row"><input id="ni" placeholder="ዝርዝሩ ውስጥ የሌለ ችግር"><button class="sec" id="add" style="flex:0">➕ ጨምር</button></div><small>ተጨማሪ ማብራሪያ</small><textarea id="pr2" rows="3"></textarea><small id="pc"></small><input type="file" id="ph" accept="image/*"><button id="sv">💾 አስቀምጥ</button><button class="sec" id="xl">📑 ሪፖርቱን ወደ ቴሌግራም ላክ</button>`;
   const q=()=>({project_id:+s.value,day:$("day").value});
-  const load=async()=>{const d=await hr("site_get",q());$("we").value=d.weather;$("pr2").value=d.problem;$("pc").textContent=`ፎቶ: ${d.photos}/6 (አንድ በአንድ ይጨምሩ)`;$("ph").value=""};
+  const ticked=()=>[...v.querySelectorAll(".iss:checked")].map(e=>e.value);
+  const draw=(types,sel)=>{$("iss").innerHTML=Object.entries(types).filter(([g,n])=>n.length).map(([g,n])=>{const c=n.filter(x=>sel.includes(x)).length;return `<details class="card" ${c?"open":""}><summary>${esc(g)}${c?` (${c})`:""}</summary>${n.map(x=>`<label class="li"><input type="checkbox" class="iss" value="${esc(x)}" ${sel.includes(x)?"checked":""}><span class="t">${esc(x)}</span></label>`).join("")}</details>`}).join("")};
+  const load=async()=>{const d=await hr("site_get",q());const w=[...d.weathers];if(d.weather&&!w.includes(d.weather))w.push(d.weather);
+    $("we").innerHTML='<option value="">— ይምረጡ —</option>'+w.map(x=>`<option ${x==d.weather?"selected":""}>${esc(x)}</option>`).join("");
+    draw(d.types,d.issues);$("pr2").value=d.problem;$("pc").textContent=`ፎቶ: ${d.photos}/6 (አንድ በአንድ ይጨምሩ)`;$("ph").value=""};
+  on($("add"),async()=>{const d=await hr("site_issue_add",{...q(),name:$("ni").value});draw(d.types,[...ticked(),d.name]);$("ni").value="";say("✅ ተጨምሮ ተመርጧል። ሪፖርቱን «💾 አስቀምጥ» ይበሉ")});
   on($("sv"),async()=>{const f=$("ph").files[0];const photo=f?await new Promise(r=>{const x=new FileReader();x.onload=()=>r(x.result.split(",")[1]);x.readAsDataURL(f)}):null;
-    await hr("site_save",{...q(),weather:$("we").value,problem:$("pr2").value,photo});await load();say("✅ ተቀምጧል")});
+    await hr("site_save",{...q(),weather:$("we").value,issues:ticked(),problem:$("pr2").value,photo});await load();say("✅ ተቀምጧል")});
   on($("xl"),async()=>{await hr("site_xlsx",q());say("✅ ወደ ቻቱ ተልኳል")});
   $("day").onchange=load;s.onchange=load;await load()}
 async function materialView(v){

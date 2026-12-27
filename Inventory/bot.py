@@ -9135,6 +9135,31 @@ for _old, _new in (
     ('"purchaser","mechanic"].includes(s.role)', '"purchaser","mechanic"].includes(s.role)||!s.is_hub&&(s.perms||[]).includes("request")'),
 ):
     HOME_HTML = HOME_HTML.replace(_old, _new)
+  # ===== UPDATE-PERM-APP: ቲክ /app ላይ + የደሞዝ መጥፋት ማስተካከያ =====
+_READ_PERM.update({"employees": "hr", "summary": "hr", "machines": "machine"})
+
+_fix_page_old = _fix_page
+def _fix_page(page):
+    t = _fix_page_old(page).decode()
+    for name, helper, perm in (
+            ("isManager", "hasStorePerm", "move"), ("canWrite", "hasStorePerm", "move"),
+            ("canRequest", "hasStorePerm", "request"), ("hrCanEdit", "hasProjPerm", "hr"),
+            ("hrCanMark", "hasProjPerm", "hr"), ("hrCanMach", "hasProjPerm", "machine")):
+        t = re.sub(rf"const {name} = \(\) => ([^\n]*?);",
+                   lambda m: f'const {name} = () => ({m[1]}) || {helper}("{perm}");', t, count=1)
+    helpers = ('const hasStorePerm = p => !!data && ((stores.find(s => s.id === cur) || {}).perms || []).includes(p);\n'
+               'const hasProjPerm = p => ((projects.find(x => x.id === hrP) || {}).perms || []).includes(p);\n')
+    t = t.replace("const isManager", helpers + "const isManager", 1)
+    for old, new in (
+            ('projectSelect(v,roles){', 'projectSelect(v,roles,perm){'),
+            ('roles.includes(p.my_role)', '(roles.includes(p.my_role)||(p.perms||[]).includes(perm))'),
+            ('"site_eng","office_eng","cashier"]);', '"site_eng","office_eng","cashier"],"dcba");'),
+            ('["manager","keeper"].includes(s.role)',
+             '(["manager","keeper"].includes(s.role)||(s.perms||[]).includes("move"))'),
+            ('["manager","keeper","office_eng","site_eng"].includes(s.role)',
+             '(["manager","keeper","office_eng","site_eng"].includes(s.role)||(s.perms||[]).includes("request"))')):
+        t = t.replace(old, new)
+    return t.encode()
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

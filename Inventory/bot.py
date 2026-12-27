@@ -6693,9 +6693,7 @@ def _build_forms():
                     True, HEAD)
             r = 9
             for item_no, lines in its.items():
-                row_out(ws, r, [safe(item_no), safe(lines[0]["description"]), safe(lines[0]["unit"])] + [None] * 7, True)
-                r += 1
-                for x in lines:
+                for i, x in enumerate(lines):
                     dims = [None if x[k] is None else float(x[k]) for k in ("t", "l", "w", "h")]
                     given = [v for v in dims if v is not None]
                     qty = float(x["qty"])
@@ -6704,9 +6702,23 @@ def _build_forms():
                         q = f'=ROUND(PRODUCT(E{r}:H{r}),3)'
                     else:
                         q = qty
-                    row_out(ws, r, [None, safe(x["location"]), safe(x["unit"]), None] + dims +
-                                                       [q, None])
+                    # የመጀመሪያው ልኬት ከአይተሙ ዲስክሪፕሽን ጋር በአንድ መስመር ላይ ይጻፋል
+                    if i == 0:
+                        text_ = x["description"] or ""
+                        if x["location"]:
+                            text_ += "\n" + x["location"]
+                        first = [safe(item_no), safe(text_)]
+                    else:
+                        first = [None, safe(x["location"])]
+                    row_out(ws, r, first + [safe(x["unit"]), None] + dims + [q, None])
+                    if i == 0:
+                        for col in (1, 2, 3):
+                            ws.cell(r, col).font = BOLD
                     sketch(ws, r, x["drawing_id"])
+                    # ስዕል ያለበት መስመር ላይ ረጅም ዲስክሪፕሽን እንዳይቆረጥ
+                    if i == 0 and ws.row_dimensions[r].height:
+                        need_h = 15 * (len(text_) // 40 + text_.count("\n") + 1)
+                        ws.row_dimensions[r].height = min(409, max(ws.row_dimensions[r].height, need_h))
                     r += 1
             signatures(ws, r + 1, info)
         return wb

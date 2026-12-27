@@ -5879,7 +5879,7 @@ const leftText=i=>{const left=i.qty-doneOf(i);return i.is_extra?"➕ ተጨማ�
 
 async function take(){
   ITEMS=await api("items");closeDrawing();
-  if(!ITEMS.length){$("view").innerHTML='<div class="card">ይህ ፕሮጀክት BOQ የለውም። መጀመሪያ BOQ ኤክሴሉን ያስገቡ።</div>';return}
+  if(!ITEMS.length){$("view").innerHTML='<div class="card">የሚታይ አይተም የለም። BOQ ካላስገቡ መጀመሪያ ያስገቡ።</div>';await hiddenBox(take);return}
   if(ITEM!=null&&ITEMS.some(i=>i.id==ITEM))return takeItem();
   ITEM=null;
   if(BILL!=null&&ITEMS.some(i=>i.boq_no==BILL))return takeList();
@@ -5889,7 +5889,7 @@ async function take(){
     return `<button class="pick" data-b="${n}"><b>BOQ ${esc(no)}</b> ${esc(L[0].boq_name)}<br><small>${L.length} አይተም · ${d} የተጀመረ</small>${bar(d,L.length)}</button>`}).join("")}</div>
   ${extraForm("")}<button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>
   <div class="card"><b>📤 ቴክ ኦፍ ኤክሴል ጫን</b> <small>(.xlsx / .xlsm እስከ 40 MB)</small><input type="file" id="upf" accept=".xlsx,.xlsm"><button id="up">ጫን</button><small id="upmsg" style="white-space:pre-wrap"></small></div>`;
-  bindExtra(take);
+  bindExtra(take);hiddenBox(take).catch(()=>{});
   bindPick("data-b",n=>{BILL=bills[n][0];top_();take().catch(()=>{})});
   on("x",()=>xlsx({what:"takeoff"}));
   on("up",async()=>{const f=$("upf").files[0];if(!f){say("ፋይል ይምረጡ");return}
@@ -5904,8 +5904,8 @@ async function take(){
 function takeList(){
   const L=ITEMS.filter(i=>i.boq_no==BILL);
   $("view").innerHTML=`${back("ወደ BOQ ዝርዝር")}<div class="card"><b>BOQ ${esc(BILL)}</b> ${esc(L[0].boq_name)}${search}
-  ${L.map(i=>`<button class="pick" data-i="${i.id}" data-s="${esc((i.item_no+" "+i.description).toLowerCase())}"><b>${esc(i.item_no)}</b> ${esc(i.description)}<br><small>ውል ${fmt(i.qty)} · የተሠራ ${fmt(doneOf(i))} · ${leftText(i)} ${esc(i.unit)}</small>${bar(doneOf(i),+i.qty)}</button>`).join("")}</div>${extraForm(BILL)}`;
-  bindExtra(take);bindSearch();bindPick("data-i",id=>{ITEM=+id;top_();take().catch(()=>{})});
+  ${L.map(i=>`<div data-s="${esc((i.item_no+" "+i.description).toLowerCase())}"><button class="pick" data-i="${i.id}"><b>${esc(i.item_no)}</b> ${esc(i.description)}<br><small>ውል ${fmt(i.qty)} · የተሠራ ${fmt(doneOf(i))} · ${leftText(i)} ${esc(i.unit)}</small>${bar(doneOf(i),+i.qty)}</button>${hideBtn(i.id)}</div>`).join("")}</div>${extraForm(BILL)}`;
+  bindExtra(take);bindHide(take);hiddenBox(take).catch(()=>{});bindSearch();bindPick("data-i",id=>{ITEM=+id;top_();take().catch(()=>{})});
   on("back",async()=>{BILL=null;await take()})}
 
 function takeItem(){
@@ -5917,7 +5917,8 @@ function takeItem(){
   <div class="card"><b>📎 ስኬች / ድሮይንጎች</b><label style="display:block"><input type="checkbox" id="drproj" style="width:auto"> ለመላው ፕሮጀክት (ለአንድ ሥራ ብቻ ካልሆነ)</label>
   <input type="file" id="drfile" accept="image/png,image/jpeg,image/webp,application/pdf" multiple><small id="drmsg">ስክሪንሾት፣ ፎቶ ወይም PDF (እስከ 8 MB)</small><div id="drlist"></div></div>
   ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}
-  ${it.is_extra?'<button class="sec" id="xdel">🗑 ይህን ተጨማሪ ሥራ ሰርዝ</button>':""}`;
+  ${it.is_extra?'<button class="sec" id="xdel">🗑 ይህን ተጨማሪ ሥራ ሰርዝ</button>':""}${hideBtn(it.id)}`;
+  bindHide(take);
   on("xdel",async()=>{if(!confirm("ተጨማሪ ሥራው ይሰረዝ?"))return;await api("extra_delete",{item_id:ITEM});ITEM=null;await take()});
   const calc=()=>{const d=["t","l","w","h"].map(val).filter(x=>x!=="");$("q").textContent=d.length?fmt(d.reduce((a,b)=>a*b,1).toFixed(3))+" "+cur().unit:"0"};
   ["t","l","w","h"].forEach(k=>$(k).oninput=calc);
@@ -5947,6 +5948,16 @@ const extraForm=bill=>P.take?`<details class="card"><summary>➕ ተጨማሪ �
   <button id="x_save">ተጨማሪ ሥራ መዝግብ</button></details>`:"";
 const bindExtra=refresh=>on("x_save",async()=>{await api("extra_add",{boq_no:val("x_boq"),item_no:val("x_no"),description:val("x_desc"),unit:val("x_unit"),done:val("x_done"),rate:val("x_rate"),day:tab=="pay"?PDAY:M.today});say("✅ ተጨማሪ ሥራ ተመዝግቧል");await refresh()});
 
+// ---------- መስመር መሰረዝ / መመለስ ----------
+const hideBtn=id=>P.take?`<button class="sec" data-hide="${id}">🗑 መስመሩን ሰርዝ</button>`:"";
+const bindHide=refresh=>$("view").querySelectorAll("[data-hide]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("መስመሩ ከቴክ ኦፍና ፔመንት ይሰረዝ? (በኋላ መመለስ ይችላሉ)"))return;await api("line_hide",{item_id:e.dataset.hide});ITEM=null;await refresh()}));
+async function hiddenBox(refresh){
+  if(!P.take)return;const box=document.createElement("div");$("view").appendChild(box);
+  const L=await api("hidden_list");if(!box.isConnected||!L.length)return;
+  box.innerHTML=`<details class="card"><summary>♻️ የተሰረዙ መስመሮች (${L.length})</summary><input type="search" placeholder="🔎 አይተም ቁጥር ወይም ዲስክሪፕሽን ይጻፉ">${L.map(i=>`<div class="li" data-h="${esc((i.boq_no+" "+i.item_no+" "+i.description).toLowerCase())}"><div>BOQ ${esc(i.boq_no)} · <b>${esc(i.item_no)}</b> ${esc(i.description)}</div><button data-back="${i.id}">➕ መልስ</button></div>`).join("")}</details>`;
+  box.querySelector("input").oninput=e=>{const q=e.target.value.trim().toLowerCase();box.querySelectorAll("[data-h]").forEach(x=>x.style.display=x.dataset.h.includes(q)?"":"none")};
+  box.querySelectorAll("[data-back]").forEach(e=>e.onclick=()=>busy(e,async()=>{await api("line_restore",{item_id:e.dataset.back});await refresh()}))}
+
 // ---------- ፔመንት ----------
 const money=L=>L.reduce((a,x)=>(a.contract+=x.contract*x.rate,a.prev+=x.prev*x.rate,a.current+=(x.total-x.prev)*x.rate,a.total+=x.total*x.rate,a),{contract:0,prev:0,current:0,total:0});
 const line=(n,x)=>`<div>${n}<b class="num">${fmt(x)}</b></div>`;
@@ -5966,7 +5977,7 @@ async function pay(day){
   <div class="card"><b>የተዘጉ ፔመንቶች</b>${v.closed.slice().reverse().map(c=>`<div class="li"><div>ፔመንት ${c.no}<br><small>${c.day}</small></div><button class="sec" data-no="${c.no}">📥</button></div>`).join("")||"<div><small>የለም</small></div>"}
   ${P.close&&v.closed.length?'<button class="sec" id="reopen">የመጨረሻውን ክፈት</button>':""}</div>
   ${P.close?`<details class="card"><summary>የሰነድ ስሞች</summary>${[["client","Client"],["consultant","Consultant"],["contractor_rep","Contractor Representative"],["consultant_rep","Consultant Representative"],["manager","ፕሮጀክት ኃላፊ"],["engineer","ቢሮ መሐንዲስ"]].map(([k,l])=>field("i_"+k,l,"text",info[k])).join("")}<button id="isave">አስቀምጥ</button></details>`:""}`;
-  $("view").insertAdjacentHTML("beforeend",extraForm(""));bindExtra(pay);
+  $("view").insertAdjacentHTML("beforeend",extraForm(""));bindExtra(pay);hiddenBox(pay).catch(()=>{});
   $("day").onchange=()=>pay(val("day")).catch(()=>{});
   bindPick("data-b",n=>{BILL=bills[n][0];top_();pay().catch(()=>{})});
   on("x",()=>xlsx({what:"pay",day:val("day")}));
@@ -5980,12 +5991,15 @@ function payList(v){
   $("view").innerHTML=`${back("ወደ BOQ ዝርዝር")}<div class="card"><b>BOQ ${esc(BILL)}</b> ${esc(L[0].bill_name)}<br><small>ፔመንት ${v.no} · እስከ ${esc(PDAY)} · ያለ ቫት (ብር)</small>
   ${line("የውል ጠቅላላ",s.contract)}${line("ቀደም የተሠራ",s.prev)}${line("አሁን የተሠራ",s.current)}${line("ጠቅላላ የተሠራ",s.total)}</div>
   <div class="card">${search}<label style="display:block"><input type="checkbox" id="only" style="width:auto" ${ONLY?"checked":""}> የተሠራባቸውን ብቻ አሳይ</label>
-  ${shown.map(x=>`<div data-s="${esc((x.item+" "+x.desc).toLowerCase())}"><button class="pick" data-i="${x.id}"><b>${esc(x.item)}</b> ${esc(x.desc)}<br><small>ውል ${fmt(x.contract)} ${esc(x.unit)} × ${fmt(x.rate)} ብር<br>ቀደም ${fmt(x.prev)} · አሁን ${fmt(x.total-x.prev)} · ጠቅላላ ${fmt(x.total)}${x.total>x.contract?" · ⚠️ ከውል ያለፈ":""}</small><br><b>አሁን፦ ${fmt((x.total-x.prev)*x.rate)} ብር</b>${x.extra?` <small>➕ ተጨማሪ ሥራ${x.rate?"":" · ⚠️ ዋጋ አልገባም"}</small>`:""}${bar(x.total,x.contract)}</button>${x.extra&&P.close?`<div class="row"><input id="r${x.id}" type="number" step="any" inputmode="decimal" placeholder="ነጠላ ዋጋ ብር" value="${x.rate||""}"><button class="sec" data-rate="${x.id}">ዋጋ አስቀምጥ</button></div>`:""}<div id="m${x.id}"></div></div>`).join("")||"<div><small>የተሠራ አይተም የለም</small></div>"}</div>${extraForm(BILL)}`;
-  bindExtra(pay);bindSearch();
+  ${shown.map(x=>`<div data-s="${esc((x.item+" "+x.desc).toLowerCase())}"><button class="pick" data-i="${x.id}"><b>${esc(x.item)}</b> ${esc(x.desc)}<br><small>ውል ${fmt(x.contract)} ${esc(x.unit)} × ${fmt(x.rate)} ብር<br>ቀደም ${fmt(x.prev)} · አሁን ${fmt(x.total-x.prev)} · ጠቅላላ ${fmt(x.total)}${x.total>x.contract?" · ⚠️ ከውል ያለፈ":""}</small><br><b>አሁን፦ ${fmt((x.total-x.prev)*x.rate)} ብር</b>${x.extra?` <small>➕ ተጨማሪ ሥራ${x.rate?"":" · ⚠️ ዋጋ አልገባም"}</small>`:""}${bar(x.total,x.contract)}</button>${x.extra&&P.close?`<div class="row"><input id="r${x.id}" type="number" step="any" inputmode="decimal" placeholder="ነጠላ ዋጋ ብር" value="${x.rate||""}"><button class="sec" data-rate="${x.id}">ዋጋ አስቀምጥ</button></div>`:""}<div id="m${x.id}"></div>${hideBtn(x.id)}</div>`).join("")||"<div><small>የተሠራ አይተም የለም</small></div>"}</div>${extraForm(BILL)}`;
+  bindExtra(pay);bindSearch();bindHide(pay);hiddenBox(pay).catch(()=>{});
   $("view").querySelectorAll("[data-rate]").forEach(e=>e.onclick=()=>busy(e,async()=>{await api("extra_rate",{item_id:e.dataset.rate,rate:val("r"+e.dataset.rate)});await pay()}));
   $("only").onchange=()=>{ONLY=$("only").checked;payList(v)};
   bindPick("data-i",async(id,e)=>{const box=$("m"+id);if(box.innerHTML){box.innerHTML="";return}
-    await busy(e,async()=>{box.innerHTML='<small>የገቡ ልኬቶች</small>'+measures(await api("tk_list",{item_id:id}),false)})});
+    const load=async()=>{box.innerHTML='<small>የገቡ ልኬቶች</small>'+measures(await api("tk_list",{item_id:id}),P.take);
+      box.querySelectorAll("[data-dr]").forEach(a=>a.onclick=ev=>{ev.preventDefault();openDrawing(+a.dataset.dr).catch(()=>{})});
+      box.querySelectorAll("[data-del]").forEach(d=>d.onclick=()=>busy(d,async()=>{if(!confirm("ልኬቱ ይሰረዝ?"))return;await api("tk_delete",{item_id:id,id:d.dataset.del});await pay()}))};
+    await busy(e,load)});
   on("back",async()=>{BILL=null;await pay()})}
 
 let CY,CM,CK="req",PART="ops",DRAFT={},OPEN={};
@@ -6137,6 +6151,7 @@ def _build_forms():
     ALTER TABLE boq_entries ADD CONSTRAINT boq_entries_qty_nonzero CHECK (qty <> 0);
     CREATE TABLE IF NOT EXISTS fm_labor_type (name TEXT PRIMARY KEY);
     ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS is_extra BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT FALSE;
     """
     MAX_DRAWING = 8 * 1024 * 1024
     INFO_KEYS = ("client", "consultant", "contractor_rep", "consultant_rep", "manager", "engineer")
@@ -6241,7 +6256,37 @@ def _build_forms():
                             COALESCE((SELECT SUM(e.qty) FROM boq_entries e
                                       WHERE e.item_id=i.id AND e.kind='done'),0) AS done
                         FROM boq_items i LEFT JOIN fm_opening o ON o.item_id=i.id
-                        WHERE i.project_id=%s ORDER BY i.id""", (pid,))
+                        WHERE i.project_id=%s AND NOT i.is_hidden ORDER BY i.id""", (pid,))
+
+
+    # ---------- መስመር መሰረዝ / መመለስ (ከቴክ ኦፍና ፔመንት ብቻ፤ መረጃው አይጠፋም) ----------
+    def line_hide(uid, b):
+        it, role = the_item(uid, b.get("item_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        key = str(it["id"])
+        if any(json.loads(c["lines"]).get(key, {}).get("total") for c in certs(it["project_id"])):
+            err("ይህ መስመር በተዘጋ ፔመንት ውስጥ ተከፍሎበታል፤ አይሰረዝም")
+        with A["db"]() as c:
+            cur = c.cursor()
+            cur.execute("UPDATE boq_items SET is_hidden=TRUE WHERE id=%s", (it["id"],))
+            A["audit"](cur, uid, "project_change", None, f"መስመር ተሰረዘ: {it['boq_no']}/{it['item_no']}")
+        return {"ok": True}
+
+
+    def line_restore(uid, b):
+        it, role = the_item(uid, b.get("item_id"), TAKE_ROLES)
+        A["gate"](uid, "work", role)
+        with A["db"]() as c:
+            cur = c.cursor()
+            cur.execute("UPDATE boq_items SET is_hidden=FALSE WHERE id=%s", (it["id"],))
+            A["audit"](cur, uid, "project_change", None, f"መስመር ተመለሰ: {it['boq_no']}/{it['item_no']}")
+        return {"ok": True}
+
+
+    def hidden_list(uid, b):
+        pid, _ = need(uid, b.get("project_id"), TAKE_ROLES)
+        return query("""SELECT id, boq_no, item_no, description FROM boq_items
+                        WHERE project_id=%s AND is_hidden ORDER BY id""", (pid,))
 
 
     def extra_add(uid, b):
@@ -6264,7 +6309,7 @@ def _build_forms():
             cur.execute("""SELECT 1 AS x FROM boq_items WHERE project_id=%s AND boq_no=%s
                            AND lower(item_no)=lower(%s)""", (pid, boq_no, item_no))
             if cur.fetchone():
-                err(f"አይተም {item_no} በ BOQ {boq_no} ውስጥ አለ")
+                err(f"አይተም {item_no} በ BOQ {boq_no} ውስጥ አለ (ተሰርዞ ከሆነ ከ«የተሰረዙ መስመሮች» ይመልሱ)")
             cur.execute("""INSERT INTO boq_items (project_id, boq_no, boq_name, item_no, description, unit,
                                qty, rate, is_extra) VALUES (%s,%s,%s,%s,%s,%s,0,%s,TRUE) RETURNING id""",
                         (pid, boq_no, bill["boq_name"] if bill else "ተጨማሪ ሥራ", item_no, desc, unit, rate or 0))
@@ -6448,7 +6493,7 @@ def _build_forms():
             prev = closed[-1] if closed else None
             no, saved = (prev["no"] + 1 if prev else 1), None
         before = json.loads(prev["lines"]) if prev else {}
-        rows = query("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit, i.qty, i.rate, i.is_extra,
+        rows = query("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit, i.qty, i.rate, i.is_extra, i.is_hidden,
                             COALESCE(o.qty,0) AS opening,
                             COALESCE((SELECT SUM(e.qty) FROM boq_entries e
                                       WHERE e.item_id=i.id AND e.kind='done' AND e.day<=%s),0) AS done
@@ -6457,6 +6502,8 @@ def _build_forms():
         out = []
         for r in rows:
             key, contract = str(r["id"]), float(r["qty"])
+            if saved is None and r["is_hidden"]:
+                continue
             opening = float(r["opening"])
             total, rate = opening + float(r["done"]), float(r["rate"])
             if saved is not None:
@@ -6657,7 +6704,7 @@ def _build_forms():
                         FROM fm_takeoff t JOIN boq_entries e ON e.id=t.entry_id
                         LEFT JOIN fm_drawing d ON d.id=t.drawing_id
                         JOIN boq_items i ON i.id=e.item_id
-                        WHERE i.project_id=%s AND e.day<=%s ORDER BY i.id, e.day, t.id""", (pid, day))
+                        WHERE i.project_id=%s AND NOT i.is_hidden AND e.day<=%s ORDER BY i.id, e.day, t.id""", (pid, day))
         if not recs:
             err("እስካሁን ቴክ ኦፍ አልገባም")
         wb = Workbook()
@@ -6746,7 +6793,8 @@ def _build_forms():
                 prefix = {"main": "Bill ", "exceed": "Exceeding ", "extra": "Extra "}[kind]
                 ws = new_sheet(wb, f"{prefix}{bill}", widths,
                                headings(name, info, title))
-                ws.cell(7, 2, safe(f"Bill No. {bill}: {bname}{ {'main': '', 'exceed': ' — Exceeding works', 'extra': ' — Additional works'}[kind] }")).font = BOLD
+                label = {"main": "", "exceed": "EXCEEDING — ", "extra": "ADDITIONAL — "}[kind]
+                ws.cell(7, 2, safe(f"{label}Bill No. {bill}: {bname}")).font = Font(bold=True, size=14 if label else 11)
                 row_out(ws, 8, ["Item No", "Work Description", "Unit", "Unit Price (birr)", "Agreement Qty",
                                 "Agreement Amount", "Previous Qty", "Previous Amount", "Current Qty",
                                 "Current Amount", "Total Qty", "Total Amount"], True, HEAD)
@@ -6973,7 +7021,8 @@ def _build_forms():
 
     ACTIONS = {f.__name__: f for f in (
         projects, items, dr_add, dr_list, dr_get, dr_delete, tk_add, tk_list, tk_delete, opening_set, info_get, info_set,
-        pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete, labor_add, extra_add, extra_rate, extra_delete)}
+        pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete, labor_add, extra_add, extra_rate, extra_delete,
+        line_hide, line_restore, hidden_list)}
 
 
     # ============================== ከ bot.py ጋር ማገናኘት ==============================
@@ -7306,6 +7355,7 @@ def _build_xls():
         data = each(rows, row)
         once(cur, "take", data)
         for item_id, loc, dims, qty, d in data:
+            cur.execute("UPDATE boq_items SET is_hidden=FALSE WHERE id=%s", (item_id,))
             eid = add_done(cur, uid, item_id, qty, d)
             cur.execute("INSERT INTO fm_takeoff (entry_id, location, t, l, w, h) VALUES (%s,%s,%s,%s,%s,%s)",
                         (eid, loc, *dims))
@@ -7708,6 +7758,8 @@ def _build_xls():
                     if b["lines"]:           # ስዕሉ ከቅርቡ (ከላዩ ወይም ከራሱ) የልኬት ረድፍ ጋር ይያያዛል
                         near = max((i for i, x in enumerate(b["lines"]) if x["row"] <= row), default=0)
                         linked.setdefault(near, did)
+                if b["lines"]:
+                    cur.execute("UPDATE boq_items SET is_hidden=FALSE WHERE id=%s", (item["id"],))
                 for i, x in enumerate(b["lines"]):
                     eid = add_done(cur, uid, item["id"], x["qty"], day(x["r"]))
                     cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id)
@@ -7813,6 +7865,8 @@ def _build_xls():
                 seen.add((item_id, exceed))
             totals[item_id] = totals.get(item_id, 0) + qty
         for item_id, qty in totals.items():
+            if qty:
+                cur.execute("UPDATE boq_items SET is_hidden=FALSE WHERE id=%s", (item_id,))
             cur.execute("""INSERT INTO fm_opening (item_id, qty) VALUES (%s,%s)
                            ON CONFLICT (item_id) DO UPDATE SET qty=EXCLUDED.qty""", (item_id, round(qty, 3)))
         msg = f"ፕሮጀክት «{project['name']}»፦ የ {len(totals)} አይተሞች መነሻ።"

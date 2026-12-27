@@ -5889,7 +5889,7 @@ async function take(){
     return `<button class="pick" data-b="${n}"><b>BOQ ${esc(no)}</b> ${esc(L[0].boq_name)}<br><small>${L.length} አይተም · ${d} የተጀመረ</small>${bar(d,L.length)}</button>`}).join("")}</div>
   ${extraForm("")}<button class="sec" id="x">📥 ቴክ ኦፍ ኤክሴል</button>
   <div class="card"><b>📤 ቴክ ኦፍ ኤክሴል ጫን</b> <small>(.xlsx / .xlsm እስከ 40 MB)</small><input type="file" id="upf" accept=".xlsx,.xlsm"><button id="up">ጫን</button><small id="upmsg" style="white-space:pre-wrap"></small></div>`;
-  bindExtra(take);hiddenBox(take).catch(()=>{});
+  bindExtra(take);hiddenBox(take).catch(()=>{});pendingBox().catch(()=>{});
   bindPick("data-b",n=>{BILL=bills[n][0];top_();take().catch(()=>{})});
   on("x",()=>xlsx({what:"takeoff"}));
   on("up",async()=>{const f=$("upf").files[0];if(!f){say("ፋይል ይምረጡ");return}
@@ -5958,6 +5958,16 @@ async function hiddenBox(refresh){
   box.querySelector("input").oninput=e=>{const q=e.target.value.trim().toLowerCase();box.querySelectorAll("[data-h]").forEach(x=>x.style.display=x.dataset.h.includes(q)?"":"none")};
   box.querySelectorAll("[data-back]").forEach(e=>e.onclick=()=>busy(e,async()=>{await api("line_restore",{item_id:e.dataset.back});await refresh()}))}
 
+// ---------- ማጽደቅ ----------
+async function pendingBox(){
+  if(!P.close)return;const box=document.createElement("div");$("view").prepend(box);
+  const L=await api("pending_list");if(!box.isConnected||!L.length)return;
+  box.innerHTML=`<details class="card" open><summary>⏳ ማጽደቅ የሚጠብቁ (${L.length})</summary>${L.map(x=>`<div class="li"><div>BOQ ${esc(x.boq_no)} · <b>${esc(x.item_no)}</b> ${esc(x.location)}<br><small>${esc(x.day)} · ${fmt(x.qty)} ${esc(x.unit)}</small></div><div class="row" style="flex:0"><button data-ok="${x.id}">✅</button><button class="sec" data-no="${x.id}" data-item="${x.item_id}">✕</button></div></div>`).join("")}<button id="okall">✅ ሁሉንም አጽድቅ</button></details>`;
+  const ok=(e,ids)=>busy(e,async()=>{await api("approve",{ids});await take()});
+  box.querySelectorAll("[data-ok]").forEach(e=>e.onclick=()=>ok(e,[e.dataset.ok]));
+  box.querySelector("#okall").onclick=e=>{if(confirm("ሁሉም ይጽደቅ?"))ok(e.target,L.map(x=>x.id))};
+  box.querySelectorAll("[data-no]").forEach(e=>e.onclick=()=>busy(e,async()=>{if(!confirm("ልኬቱ ይሰረዝ?"))return;await api("tk_delete",{item_id:e.dataset.item,id:e.dataset.no});await take()}))}
+
 // ---------- ፔመንት ----------
 const money=L=>L.reduce((a,x)=>(a.contract+=x.contract*x.rate,a.prev+=x.prev*x.rate,a.current+=(x.total-x.prev)*x.rate,a.total+=x.total*x.rate,a),{contract:0,prev:0,current:0,total:0});
 const line=(n,x)=>`<div>${n}<b class="num">${fmt(x)}</b></div>`;
@@ -5970,7 +5980,7 @@ async function pay(day){
   const bills=groups(v.items,"bill");
   $("view").innerHTML=`<div class="card">${field("day","እስከ ቀን","date",PDAY)}
   ${line("የውል ጠቅላላ",t.contract)}${line("ቀደም የተሠራ",t.prev)}${line("አሁን የተሠራ",t.current)}${line("ጠቅላላ የተሠራ",t.total)}${line("ከዚህ ውስጥ ከውል ያለፈ",t.exceed)}${line("ቫት 15% (በአሁኑ)",t.vat)}${line("ከነቫት",t.payable)}${line("ሪቴንሽን (−)",t.ret)}${line("ቅድሚያ ተመላሽ (−)",t.adv)}${line("<b>አሁን የሚከፈል</b>",t.net)}
-  <button class="sec" id="qvp">📊 Quantity vs Payment</button>
+  <button class="sec" id="qvp">📊 Report vs Payment</button><button class="sec" id="var">📈 ቫሪዬሽን ሪፖርት</button>
   <button class="sec" id="x">📥 ረቂቅ ኤክሴል</button>
   ${P.close?`${field("no","የፔመንት ቁጥር","number",v.no)}${field("other","ሌላ ተቀናሽ (ብር)","number")}<button id="close">ፔመንት ዝጋ</button>`:""}</div>
   <div class="card"><b>BOQ ይምረጡ</b>${bills.map(([no,L],n)=>{const s=money(L);
@@ -5980,7 +5990,8 @@ async function pay(day){
   ${P.close?`<details class="card"><summary>የሰነድ ስሞች</summary>${[["client","Client"],["consultant","Consultant"],["contractor_rep","Contractor Representative"],["consultant_rep","Consultant Representative"],["manager","ፕሮጀክት ኃላፊ"],["engineer","ቢሮ መሐንዲስ"]].map(([k,l])=>field("i_"+k,l,"text",info[k])).join("")}<button id="isave">አስቀምጥ</button></details>`:""}`;
   if(P.close){$("view").insertAdjacentHTML("beforeend",`<details class="card"><summary>ተቀናሾች</summary>${field("d_ret","ሪቴንሽን %","number",v.ded.ret)}${field("d_adv","ቅድሚያ ተመላሽ %","number",v.ded.adv)}${field("d_tot","ጠቅላላ የቅድሚያ ክፍያ (ብር)","number",v.ded.adv_total)}<button id="dsave">አስቀምጥ</button></details>`);
     on("dsave",async()=>{await api("ded_set",{ret:val("d_ret"),adv:val("d_adv"),adv_total:val("d_tot")});await pay()})}
-  on("qvp",()=>xlsx({what:"qvp"}));
+  on("qvp",()=>xlsx({what:"qvp"}));on("var",()=>xlsx({what:"var"}));
+  api("dash").then(d=>{if(!$("qvp")||$("dash"))return;$("view").insertAdjacentHTML("afterbegin",`<div class="card" id="dash"><b>📊 ዳሽቦርድ</b>${line("የውል ዋጋ",d.contract)}${line("ሪፖርት የተደረገ",d.reported)}${line("ፔመንት የተጠየቀ",d.asked)}${line("የተከፈለ",d.got)}${line("ቀሪ ያልተከፈለ",d.due)}${line("ወጪ",d.cost)}${line("ትርፍ",d.profit)}<div>አፈጻጸም<b class="num">${d.progress}%</b></div>${d.time==null?"":`<div>ያለፈ ጊዜ<b class="num">${d.time}%</b></div>`}<div>ማጽደቅ የሚጠብቁ<b class="num">${d.pending}</b></div></div>`)}).catch(()=>{});
   $("view").insertAdjacentHTML("beforeend",extraForm(""));bindExtra(pay);hiddenBox(pay).catch(()=>{});
   $("day").onchange=()=>pay(val("day")).catch(()=>{});
   bindPick("data-b",n=>{BILL=bills[n][0];top_();pay().catch(()=>{})});
@@ -6166,7 +6177,8 @@ def _build_forms():
     CREATE OR REPLACE FUNCTION fm_lock() RETURNS trigger AS $$
     BEGIN
         IF EXISTS (SELECT 1 FROM boq_items i JOIN fm_cert c ON c.project_id=i.project_id
-                   WHERE i.id=OLD.item_id AND OLD.day<=c.day AND OLD.created_at<=c.created_at) THEN
+                   WHERE i.id=OLD.item_id AND OLD.day<=c.day AND OLD.created_at<=c.created_at)
+           AND NOT EXISTS (SELECT 1 FROM fm_takeoff f WHERE f.entry_id=OLD.id AND NOT f.approved) THEN
             RAISE EXCEPTION 'ይህ ልኬት በተዘጋ ፔመንት ውስጥ ስለሆነ አይቀየርም፣ አይሰረዝም';
         END IF;
         IF TG_OP='DELETE' THEN RETURN OLD; END IF;
@@ -6175,6 +6187,10 @@ def _build_forms():
     DROP TRIGGER IF EXISTS fm_lock_t ON boq_entries;
     CREATE TRIGGER fm_lock_t BEFORE DELETE OR UPDATE OF qty, day ON boq_entries
         FOR EACH ROW EXECUTE FUNCTION fm_lock();
+    """
+    SCHEMA += """
+    ALTER TABLE fm_takeoff ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE fm_takeoff ALTER COLUMN approved SET DEFAULT FALSE;
     """
     MAX_DRAWING = 8 * 1024 * 1024
     INFO_KEYS = ("client", "consultant", "contractor_rep", "consultant_rep", "manager", "engineer")
@@ -6387,9 +6403,9 @@ def _build_forms():
             cur.execute("""INSERT INTO boq_entries (item_id, kind, qty, day, by_user)
                            VALUES (%s,'done',%s,%s,%s) RETURNING id""", (it["id"], qty, day, uid))
             eid = cur.fetchone()["id"]
-            cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                        (eid, str(b.get("location") or "").strip()[:4000], *dims, drawing))
+            cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id, approved)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (eid, str(b.get("location") or "").strip()[:4000], *dims, drawing, role in PAY_CLOSE))
         return {"ok": True, "qty": qty}
 
 
@@ -6519,7 +6535,9 @@ def _build_forms():
         rows = query("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit, i.qty, i.rate, i.is_extra, i.is_hidden,
                             COALESCE(o.qty,0) AS opening,
                             COALESCE((SELECT SUM(e.qty) FROM boq_entries e
-                                      WHERE e.item_id=i.id AND e.kind='done' AND e.day<=%s),0) AS done
+                                      WHERE e.item_id=i.id AND e.kind='done' AND e.day<=%s
+                                      AND NOT EXISTS (SELECT 1 FROM fm_takeoff f
+                                                      WHERE f.entry_id=e.id AND NOT f.approved)),0) AS done
                         FROM boq_items i LEFT JOIN fm_opening o ON o.item_id=i.id
                         WHERE i.project_id=%s ORDER BY i.id""", (day, pid))
         out = []
@@ -6585,45 +6603,112 @@ def _build_forms():
         return {"ok": True}
 
 
-    def qvp_xlsx(pid):
-        """Quantity vs Payment: የውል፣ የተሠራ፣ በፔመንት የጸደቀ እና የቀረ"""
-        name, info = context(pid)
-        d = pay_data(pid, day=A["_today"]())
+    def figures(pid):
+        """ሪፖርት የተደረገ፣ ፔመንት የተጠየቀ እና የተቀበለ"""
+        rows = query("""SELECT i.id, i.boq_no, i.boq_name, i.item_no, i.description, i.unit, i.qty, i.rate, i.is_extra,
+                            COALESCE((SELECT qty FROM fm_opening o WHERE o.item_id=i.id),0)
+                            + COALESCE((SELECT SUM(e.qty) FROM boq_entries e
+                                        WHERE e.item_id=i.id AND e.kind='done'),0) AS reported
+                        FROM boq_items i WHERE i.project_id=%s AND NOT i.is_hidden ORDER BY i.id""", (pid,))
         closed = certs(pid)
         cert = json.loads(closed[-1]["lines"]) if closed else {}
+        for r in rows:
+            c = cert.get(str(r["id"]), {})
+            for k in ("qty", "rate", "reported"):
+                r[k] = float(r[k])
+            r["asked"] = float(c.get("total", 0))
+            r["asked_amt"] = round(r["asked"] * float(c.get("rate", 0)), 2)
+        asked = sum(r["asked_amt"] for r in rows)
+        ded = sum(sum(json.loads(x["ded"]).values()) for x in
+                  query("SELECT ded FROM fm_cert WHERE project_id=%s AND ded IS NOT NULL", (pid,)))
+        got = float(query("SELECT COALESCE(SUM(amount),0) AS a FROM boq_payments WHERE project_id=%s", (pid,))[0]["a"])
+        net = round(asked * (1 + VAT) - ded, 2)
+        return rows, {"contract": round(sum(r["qty"] * r["rate"] for r in rows), 2),
+                      "reported": round(sum(r["reported"] * r["rate"] for r in rows), 2),
+                      "asked": round(asked, 2), "net": net, "got": got, "due": round(net - got, 2)}
+
+
+    def table_xlsx(pid, title, head, lines, sums, foot=()):
+        """አንድ ሺት ሪፖርት፤ sums = ድምር የሚሠራባቸው አምዶች"""
+        name, info = context(pid)
         wb = Workbook()
-        summary = wb.active
-        summary.title = "Summary"
-        totals = []
-        for bill, rows in by_bill(d["items"]).items():
-            ws = new_sheet(wb, f"QvP {bill}", (9, 45, 8, 12, 12, 12, 12, 12, 12, 15, 15, 15, 11),
-                           headings(name, info, "QUANTITY vs PAYMENT"))
-            row_out(ws, 8, ["Item No", "Description", "Unit", "Rate", "Contract Qty", "Executed Qty",
-                            "Certified Qty", "Not Certified", "Remaining", "Contract Amt", "Executed Amt",
-                            "Certified Amt", "% Certified"], True, HEAD)
-            for r, x in enumerate(rows, 9):
-                c = cert.get(str(x["id"]), {})
-                q, rate = float(c.get("total", 0)), float(c.get("rate", x["rate"]))
-                row_out(ws, r, [safe(x["item"]), safe(x["desc"]), safe(x["unit"]), x["rate"], x["contract"],
-                                x["total"], q, f"=F{r}-G{r}", f"=E{r}-F{r}", f"=D{r}*E{r}", f"=D{r}*F{r}",
-                                float(round(q * rate, 2)),
-                                float(round(q * rate / (x["contract"] * x["rate"]) * 100, 1))
-                                if x["contract"] * x["rate"] else None])
-            last = 8 + len(rows)
-            row_out(ws, last + 1, [None, "Total"] + [None] * 7 +
-                    [f"=SUM({c}9:{c}{last})" for c in "JKL"] + [None], True)
-            totals.append((bill, rows[0]["bill_name"], ws.title, last + 1))
-        for i, w in enumerate((10, 50, 18, 18, 18, 18)):
-            summary.column_dimensions[chr(65 + i)].width = w
-        row_out(summary, 1, [safe(f"{name} — Quantity vs Payment ({d['day']})")], True, box=False)
-        row_out(summary, 3, ["Bill No", "Description", "Contract", "Executed", "Certified", "Not Certified"], True, HEAD)
-        for r, (bill, bname, sheet, tr) in enumerate(totals, 4):
-            row_out(summary, r, [safe(bill), safe(bname)] + [f"='{sheet}'!{c}{tr}" for c in "JKL"] + [f"=D{r}-E{r}"])
-        end = 3 + len(totals)
-        row_out(summary, end + 1, [None, "Total"] + [f"=SUM({c}4:{c}{end})" for c in "CDEF"], True)
-        got = query("SELECT COALESCE(SUM(amount),0) AS a FROM boq_payments WHERE project_id=%s", (pid,))[0]["a"]
-        row_out(summary, end + 3, [None, "የተቀበለ ገንዘብ (ከነቫት እንደተመዘገበ)", float(got)], True)
+        wb.remove(wb.active)
+        ws = new_sheet(wb, title, (8, 9, 48, 8, 12) + (14,) * (len(head) - 5), headings(name, info, title))
+        row_out(ws, 8, head, True, HEAD)
+        for r, line in enumerate(lines, 9):
+            row_out(ws, r, [v.replace("#", str(r)) if isinstance(v, str) and v.startswith("=") else v for v in line])
+        last = 8 + len(lines)
+        if lines:
+            row_out(ws, last + 1, [f"=SUM({chr(65+k)}9:{chr(65+k)}{last})" if chr(65+k) in sums else
+                                   ("Total" if k == 2 else None) for k in range(len(head))], True)
+        for r, (label, value) in enumerate(foot, last + 3):
+            row_out(ws, r, [None, None, label, None, None, float(value)], True)
         return wb
+
+
+    def rvp_xlsx(pid):
+        rows, t = figures(pid)
+        lines = [[safe(r["boq_no"]), safe(r["item_no"]), safe(r["description"]), safe(r["unit"]), r["rate"],
+                  r["reported"], r["asked"], "=F#-G#", float(round(r["reported"] * r["rate"], 2)),
+                  r["asked_amt"], "=I#-J#"] for r in rows if r["reported"] or r["asked"]]
+        return table_xlsx(pid, "REPORT vs PAYMENT",
+                          ["BOQ", "Item", "Description", "Unit", "Rate", "Reported Qty", "Requested Qty",
+                           "Not Requested", "Reported Amt", "Requested Amt", "Difference"], lines, "IJK",
+                          (("የተጠየቀ ክፍያ (ከቫትና ተቀናሽ በኋላ)", t["net"]), ("የተከፈለ / የተቀበለ", t["got"]),
+                           ("ቀሪ ያልተከፈለ", t["due"])))
+
+
+    def var_xlsx(pid):
+        rows, t = figures(pid)
+        lines = [[safe(r["boq_no"]), safe(r["item_no"]), safe(r["description"]), safe(r["unit"]), r["rate"],
+                  0.0 if r["is_extra"] else r["qty"], r["reported"], "=G#-F#", "=H#*E#",
+                  "ተጨማሪ ሥራ" if r["is_extra"] else "ከውል በላይ"]
+                 for r in rows if r["is_extra"] or r["reported"] > r["qty"]]
+        if not lines:
+            err("ከውል በላይ ወይም ተጨማሪ ሥራ የለም")
+        extra = sum((r["reported"] - (0 if r["is_extra"] else r["qty"])) * r["rate"]
+                    for r in rows if r["is_extra"] or r["reported"] > r["qty"])
+        return table_xlsx(pid, "VARIATION REPORT",
+                          ["BOQ", "Item", "Description", "Unit", "Rate", "Contract Qty", "Executed Qty",
+                           "Variation Qty", "Variation Amt", "Type"], lines, "I",
+                          (("የውል ዋጋ", t["contract"]),
+                           ("ቫሪዬሽን ከውል %", round(extra / t["contract"] * 100, 2) if t["contract"] else 0)))
+
+
+    def dash(uid, b):
+        pid, _ = need(uid, b.get("project_id"), PAY_VIEW)
+        t = figures(pid)[1]
+        t["cost"] = float(query("SELECT COALESCE(SUM(qty*price),0) AS a FROM dcba_costs WHERE project_id=%s", (pid,))[0]["a"])
+        t["profit"] = round(t["reported"] - t["cost"], 2)
+        t["progress"] = round(t["reported"] / t["contract"] * 100, 1) if t["contract"] else 0
+        t["pending"] = query("""SELECT COUNT(*) AS n FROM fm_takeoff f JOIN boq_entries e ON e.id=f.entry_id
+                                JOIN boq_items i ON i.id=e.item_id WHERE i.project_id=%s AND NOT f.approved""", (pid,))[0]["n"]
+        t["time"] = None
+        try:
+            cfg = query("SELECT data FROM ap_settings WHERE project_id=%s", (pid,))
+            if cfg:
+                c = json.loads(cfg[0]["data"])
+                start, end = A["_ap_date"](c["start"], c["cal"]), A["_ap_date"](c["end"], c["cal"])
+                t["time"] = round(min(max((A["_today"]() - start).days / (end - start).days, 0), 1) * 100, 1)
+        except Exception:
+            pass                        # አክሽን ፕላን ቀን ካልተሞላ
+        return t
+
+
+    def pending_list(uid, b):
+        pid, _ = need(uid, b.get("project_id"), PAY_CLOSE)
+        return query("""SELECT f.id, i.id AS item_id, i.boq_no, i.item_no, f.location, e.qty, i.unit, e.day
+                        FROM fm_takeoff f JOIN boq_entries e ON e.id=f.entry_id JOIN boq_items i ON i.id=e.item_id
+                        WHERE i.project_id=%s AND NOT f.approved ORDER BY f.id""", (pid,))
+
+
+    def approve(uid, b):
+        pid, role = need(uid, b.get("project_id"), PAY_CLOSE)
+        A["gate"](uid, "work", role)
+        ids = [A["_int"](x) for x in b.get("ids") or []]
+        run("""UPDATE fm_takeoff f SET approved=TRUE FROM boq_entries e, boq_items i
+               WHERE f.entry_id=e.id AND e.item_id=i.id AND i.project_id=%s AND f.id=ANY(%s)""", (pid, ids))
+        return {"ok": True}
 
 
     def pay_view(uid, b):
@@ -7045,7 +7130,10 @@ def _build_forms():
             fname = f"Payment {n}{'' if no else ' draft'}.xlsx"
         elif what == "qvp":
             pid, _ = need(uid, b.get("project_id"), PAY_VIEW)
-            wb, fname = qvp_xlsx(pid), "Quantity vs Payment.xlsx"
+            wb, fname = rvp_xlsx(pid), "Report vs Payment.xlsx"
+        elif what == "var":
+            pid, _ = need(uid, b.get("project_id"), PAY_VIEW)
+            wb, fname = var_xlsx(pid), "Variation report.xlsx"
         elif what == "cash":
             pid, _ = need(uid, b.get("project_id"), CASH_ROLES)
             y, m = cash_period(b)
@@ -7129,7 +7217,7 @@ def _build_forms():
     ACTIONS = {f.__name__: f for f in (
         projects, items, dr_add, dr_list, dr_get, dr_delete, tk_add, tk_list, tk_delete, opening_set, info_get, info_set,
         pay_view, pay_close, pay_reopen, cash_add, cash_list, cash_delete, labor_add, extra_add, extra_rate, extra_delete,
-        line_hide, line_restore, hidden_list, ded_set)}
+        line_hide, line_restore, hidden_list, ded_set, dash, pending_list, approve)}
 
 
     # ============================== ከ bot.py ጋር ማገናኘት ==============================
@@ -8938,6 +9026,11 @@ def ap_export(uid, b):
         i += 1
 
     finish = max(t["days"][-1] for t in tasks)
+    with db() as c:                       # ለመዘግየት ማስጠንቀቂያ
+        cur = c.cursor()
+        cur.execute("DELETE FROM ap_plan WHERE project_id=%s", (pid,))
+        for t in tasks:
+            cur.execute("INSERT INTO ap_plan VALUES (%s,%s,%s)", (pid, t["it"]["id"], t["days"][-1]))
     week = lambda d: (d - start).days // 7 + 1
     daily, weekly, money = {}, {}, {}
     for t in tasks:
@@ -9379,6 +9472,201 @@ def build_bot():
     app = _build_bot()
     app.add_handler(CommandHandler("backup", cmd_backup))
     return app
+
+# ===== UPDATE-ROUND3: ማቴሪያል ቁጥጥር፣ ዕለታዊ የሳይት ሪፖርት፣ የመዘግየት ማስጠንቀቂያ =====
+HR_SCHEMA += """
+CREATE TABLE IF NOT EXISTS ap_plan (project_id INT REFERENCES hr_projects(id) ON DELETE CASCADE,
+    item_id INT REFERENCES boq_items(id) ON DELETE CASCADE, end_day DATE NOT NULL);
+CREATE TABLE IF NOT EXISTS site_report (project_id INT REFERENCES hr_projects(id) ON DELETE CASCADE,
+    day DATE NOT NULL, weather TEXT, problem TEXT, by_user BIGINT, PRIMARY KEY (project_id, day));
+CREATE TABLE IF NOT EXISTS site_photo (id SERIAL PRIMARY KEY,
+    project_id INT REFERENCES hr_projects(id) ON DELETE CASCADE, day DATE NOT NULL, data BYTEA NOT NULL);
+"""
+SITE_ROLES = ("admin", "manager", "site_eng", "office_eng", "foreman")
+
+def _q(sql, args):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute(sql, args)
+        return cur.fetchall()
+
+def _book(sheets):
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, head, data, widths in sheets:
+        _xl_fill(wb.create_sheet(name), head, data, widths)
+    return wb
+
+def _bytes(wb):
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+def material_xlsx(uid, b):
+    """በስታንዳርዱ ሊወጣ የሚገባ ↔ በ DCBA የተመዘገበ ማቴሪያል"""
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, DCBA_ROLES)
+    need, used, units, missing = {}, {}, {}, []
+    for it in _q("""SELECT i.*, (SELECT COALESCE(SUM(qty),0) FROM boq_entries e
+                    WHERE e.item_id=i.id AND e.kind='done') AS done FROM boq_items i WHERE project_id=%s""", (pid,)):
+        if not it["done"]:
+            continue
+        res = _std_resources(it)
+        if not res:
+            missing.append([it["boq_no"], it["item_no"], it["description"], float(it["done"])])
+        for (cat, name), (norm_, unit) in res.items():
+            if cat == "ማቴሪያል":
+                need[name] = need.get(name, 0) + norm_ * float(it["done"])
+                units[name] = unit
+    for r in _q("""SELECT name, SUM(qty) AS q FROM dcba_costs WHERE project_id=%s AND category='ማቴሪያል'
+                   GROUP BY name""", (pid,)):
+        used[r["name"]] = float(r["q"])
+    rows = []
+    for n in sorted(set(need) | set(used)):
+        t, u = need.get(n, 0), used.get(n, 0)
+        rows.append([n, units.get(n, ""), round(t, 2), round(u, 2), round(u - t, 2),
+                     round((u - t) / t * 100, 1) if t else None,
+                     "ስታንዳርድ የለውም" if not t else "⚠️ ብክነት?" if u > t * 1.05 else
+                     "ያልተመዘገበ?" if u < t * 0.95 else "✅"])
+    out = _q("""SELECT p.name, p.unit, SUM(m.qty) AS q FROM movements m JOIN products p ON p.id=m.product_id
+                JOIN hr_projects h ON h.store_id=m.store_id WHERE h.id=%s AND m.kind='out'
+                GROUP BY p.id ORDER BY p.name""", (pid,))
+    return "Material control.xlsx", _bytes(_book([
+        ("ማቴሪያል ቁጥጥር", ["ማቴሪያል", "መለኪያ", "በስታንዳርድ", "የዋለ", "ልዩነት", "%", "ሁኔታ"], rows,
+         [35, 10, 15, 15, 15, 10, 18]),
+        ("ከስቶር የወጣ", ["ዕቃ", "መለኪያ", "ብዛት"], [[r["name"], r["unit"], float(r["q"])] for r in out], [40, 10, 15]),
+        ("ኖርም የሌላቸው", ["BOQ", "Item", "ዝርዝር", "የተሠራ"], missing, [8, 10, 60, 12])]))
+
+def site_save(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, SITE_ROLES)
+    day = _day(b.get("day"))
+    photo = None
+    if b.get("photo"):
+        from PIL import Image
+        try:
+            im = Image.open(io.BytesIO(base64.b64decode(b["photo"]))).convert("RGB")
+        except Exception:
+            raise HRError("ፎቶው አልተነበበም")
+        im.thumbnail((800, 800))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=80)
+        photo = out.getvalue()
+        if _q("SELECT COUNT(*) AS n FROM site_photo WHERE project_id=%s AND day=%s", (pid, day))[0]["n"] >= 6:
+            raise HRError("በቀን እስከ 6 ፎቶ ብቻ")
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""INSERT INTO site_report VALUES (%s,%s,%s,%s,%s) ON CONFLICT (project_id, day)
+            DO UPDATE SET weather=EXCLUDED.weather, problem=EXCLUDED.problem, by_user=EXCLUDED.by_user""",
+            (pid, day, str(b.get("weather") or "")[:100], str(b.get("problem") or "")[:2000], uid))
+        if photo:
+            cur.execute("INSERT INTO site_photo (project_id, day, data) VALUES (%s,%s,%s)",
+                        (pid, day, psycopg2.Binary(photo)))
+    return {"ok": True}
+
+def site_get(uid, b):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, SITE_ROLES)
+    day = _day(b.get("day"))
+    r = _q("SELECT weather, problem FROM site_report WHERE project_id=%s AND day=%s", (pid, day))
+    n = _q("SELECT COUNT(*) AS n FROM site_photo WHERE project_id=%s AND day=%s", (pid, day))[0]["n"]
+    return {**(r[0] if r else {"weather": "", "problem": ""}), "photos": n}
+
+def site_xlsx(uid, b):
+    from openpyxl.drawing.image import Image as XlImage
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    info, day = site_get(uid, b), _day(b.get("day"))
+    a = (pid, day)
+    people = _q("""SELECT COALESCE(e.job_position,'—') AS p, COUNT(*) AS n FROM hr_attendance t
+        JOIN hr_employees e ON e.id=t.employee_id WHERE e.project_id=%s AND t.day=%s
+        AND t.status IN ('present','late') GROUP BY 1 ORDER BY 1""", a)
+    mach = _q("""SELECT m.name, l.hours FROM hr_mach_log l JOIN hr_machinery m ON m.id=l.machine_id
+        WHERE m.project_id=%s AND l.day=%s ORDER BY 1""", a)
+    work = _q("""SELECT i.boq_no, i.item_no, i.description, i.unit, SUM(e.qty) AS q FROM boq_entries e
+        JOIN boq_items i ON i.id=e.item_id WHERE i.project_id=%s AND e.day=%s AND e.kind='done'
+        GROUP BY i.id ORDER BY i.id""", a)
+    used = _q("""SELECT category, name, SUM(qty) AS q FROM dcba_costs WHERE project_id=%s AND day=%s
+        AND category IN ('ማቴሪያል','Pipe & Fitting','ነዳጅ') GROUP BY 1,2 ORDER BY 1,2""", a)
+    name = _q("SELECT name FROM hr_projects WHERE id=%s", (pid,))[0]["name"]
+    wb = _book([
+        ("ሪፖርት", ["መረጃ", "ዝርዝር"], [["ፕሮጀክት", name], ["ቀን", _et(day) + " ዓ.ም"],
+            ["የአየር ሁኔታ", info["weather"]], ["ያጋጠመ ችግር", info["problem"]]], [22, 80]),
+        ("የሰው ኃይል", ["ሙያ", "ብዛት"], [[r["p"], r["n"]] for r in people], [35, 10]),
+        ("ማሽን", ["ማሽን", "ሰዓት"], [[r["name"], float(r["hours"])] for r in mach], [35, 10]),
+        ("የተሠራ ሥራ", ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት"], [[r["boq_no"], r["item_no"], r["description"],
+            r["unit"], float(r["q"])] for r in work], [8, 10, 70, 10, 12]),
+        ("ግብዓት", ["ዓይነት", "ስም", "ብዛት"], [[r["category"], r["name"], float(r["q"])] for r in used], [20, 40, 12])])
+    ws, row = wb.create_sheet("ፎቶ"), 1
+    for r in _q("SELECT data FROM site_photo WHERE project_id=%s AND day=%s ORDER BY id", a):
+        img = XlImage(io.BytesIO(bytes(r["data"])))
+        k = min(1, 500 / img.width)
+        img.width, img.height = int(img.width * k), int(img.height * k)
+        ws.add_image(img, f"A{row}")
+        row += img.height // 20 + 2
+    return f"Site report {_et(day).replace('/', '-')}.xlsx", _bytes(wb)
+
+HR_ACTIONS.update({"site_save": site_save, "site_get": site_get})
+FILE_ACTIONS = {"material_xlsx": material_xlsx, "site_xlsx": site_xlsx}
+
+_api_hr = api_hr
+@api
+async def api_hr(request):
+    fn = FILE_ACTIONS.get(request.match_info["action"])
+    if not fn:
+        return await _api_hr(request)
+    uid = auth(request)
+    fname, content = await asyncio.to_thread(fn, uid, await request.json())
+    await request.app["bot"].send_document(uid, document=io.BytesIO(content), filename=fname)
+    return web.json_response({"ok": True})
+
+def late_items():
+    return _q("""SELECT h.name AS project, h.store_id, i.boq_no, i.item_no, i.description, a.end_day
+        FROM ap_plan a JOIN boq_items i ON i.id=a.item_id JOIN hr_projects h ON h.id=a.project_id AND h.active
+        WHERE a.end_day < %s AND i.qty > COALESCE((SELECT SUM(qty) FROM boq_entries e
+              WHERE e.item_id=i.id AND e.kind='done'),0) + COALESCE((SELECT qty FROM fm_opening o
+              WHERE o.item_id=i.id),0)
+        ORDER BY h.name, a.end_day""", (_today(),))
+
+_run_due3 = run_due_reports
+async def run_due_reports(bot):
+    await _run_due3(bot)
+    if local_now().hour < REPORT_HOUR:
+        return
+    key = "delay_{}_{}".format(*local_now().isocalendar()[:2])
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("INSERT INTO app_flags VALUES (%s) ON CONFLICT DO NOTHING RETURNING key", (key,))
+        if not cur.fetchone():
+            return
+    groups = {}
+    for r in late_items():
+        groups.setdefault((r["project"], r["store_id"]), []).append(r)
+    for (project, sid), rows in groups.items():
+        text = f"⏰ የዘገዩ ሥራዎች — {project} ({len(rows)})\n" + "\n".join(
+            f"• {r['boq_no']}/{r['item_no']} {r['description'][-50:]} (ማለቅ የነበረበት {_et(r['end_day'])})"
+            for r in rows[:20])
+        for to in alert_recipients(sid):
+            await safe_send(bot, to, text[:4000])
+
+SITE_JS = r"""
+async function siteView(v){
+  const s=await projectSelect(v,["admin","manager","site_eng","office_eng","foreman"]);if(!s)return;
+  const today=new Date(Date.now()+3*36e5).toISOString().slice(0,10);
+  $("body").innerHTML=`<small>ቀን</small><input type="date" id="day" value="${today}" max="${today}"><small>የአየር ሁኔታ</small><input id="we"><small>ያጋጠመ ችግር</small><textarea id="pr2" rows="4"></textarea><small id="pc"></small><input type="file" id="ph" accept="image/*"><button id="sv">💾 አስቀምጥ</button><button class="sec" id="xl">📑 ሪፖርቱን ወደ ቴሌግራም ላክ</button>`;
+  const q=()=>({project_id:+s.value,day:$("day").value});
+  const load=async()=>{const d=await hr("site_get",q());$("we").value=d.weather;$("pr2").value=d.problem;$("pc").textContent=`ፎቶ: ${d.photos}/6 (አንድ በአንድ ይጨምሩ)`;$("ph").value=""};
+  on($("sv"),async()=>{const f=$("ph").files[0];const photo=f?await new Promise(r=>{const x=new FileReader();x.onload=()=>r(x.result.split(",")[1]);x.readAsDataURL(f)}):null;
+    await hr("site_save",{...q(),weather:$("we").value,problem:$("pr2").value,photo});await load();say("✅ ተቀምጧል")});
+  on($("xl"),async()=>{await hr("site_xlsx",q());say("✅ ወደ ቻቱ ተልኳል")});
+  $("day").onchange=load;s.onchange=load;await load()}
+async function materialView(v){
+  const s=await projectSelect(v,["admin","manager","site_eng","office_eng","cashier"]);if(!s)return;
+  $("body").innerHTML='<button id="xl">📑 የማቴሪያል ቁጥጥር ኤክሴል ላክ</button>';
+  on($("xl"),async()=>{await hr("material_xlsx",{project_id:+s.value});say("✅ ወደ ቻቱ ተልኳል")})}
+"""
+HOME_HTML = HOME_HTML.replace("async function loadBase(){", SITE_JS + "\nasync function loadBase(){", 1)
+HOME_HTML = HOME_HTML.replace('["📐 ስታንዳርድ",stdView]', '["📐 ስታንዳርድ",stdView],["📝 የሳይት ሪፖርት",siteView],["🧱 ማቴሪያል ቁጥጥር",materialView]', 1)
 
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),

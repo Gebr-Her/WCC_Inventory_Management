@@ -10144,6 +10144,633 @@ def _fix_page(page):
         log.warning("index.html ውስጥ <body> አልተገኘም፤ «ተመለስ» አልተጨመረም")
     return t.encode()
 
+# ===== UPDATE-TICKS: ሁሉም ኃላፊነት እኩል፤ የሚለየው በቲክ ብቻ + ዋና / ምክትል ሥራ አስኪያጅ =====
+# ከዋናው አድሚንና ምክትል አድሚን ውጭ ማንም ሚና በራሱ ሥልጣን የለውም፤ ቲክ የተደረገለትን ብቻ ያያል፣ ይመዘግባል፣ ይሰርዛል።
+NEW_MANAGERS = {"gm": "ዋና ሥራ አስኪያጅ", "dgm": "ምክትል ሥራ አስኪያጅ"}
+STAFF_ROLES.update(NEW_MANAGERS)
+ROLE_RANK.update({k: 1 for k in NEW_MANAGERS})
+_labels = {**NEW_MANAGERS, **ROLE_LABEL}
+ROLE_LABEL.clear()
+ROLE_LABEL.update(_labels)
+ALL_ROLES += tuple(NEW_MANAGERS)
+PERM_ROLES = tuple(ROLE_LABEL)
+_BOSS = ("manager", "gm", "dgm")
+
+# (ኮድ, ስም, የሚቻሉ ተግባሮች)፦ v = ማየት፣ w = መመዝገብ / መጠቀም፣ d = መሰረዝ
+MODULES = (
+    ("store", "📦 ስቶር (ቀሪ፣ ገቢ/ወጪ)", "vwd"), ("request", "🔄 ከቋት ዕቃ መጠየቅ", "w"),
+    ("approve", "✅ የዝውውር ጥያቄ ማጽደቅ", "w"), ("hr", "👷 ሰራተኞች", "vwd"),
+    ("att", "📋 ክትትል መመዝገብ", "w"), ("machine", "🚜 ማሽነሪ", "vwd"),
+    ("boq", "📋 BOQ (ዕቅድ / የተሠራ)", "vwd"), ("boqstd", "🔗 BOQ ከስታንዳርድ ማገናኘት", "w"),
+    ("std", "📐 ስታንዳርድ", "v"), ("dcba", "📊 DCBA / ማቴሪያል ቁጥጥር", "vwd"),
+    ("take", "📐 ቴክ ኦፍ", "vwd"), ("tkok", "✅ ቴክ ኦፍ ማጽደቅ", "w"),
+    ("pay", "💳 ፔመንት", "vwd"), ("cash", "💵 ፔቲ ካሽ", "vwd"),
+    ("wipe", "🧹 ቴክ ኦፍ / ፔመንት በሙሉ መሰረዝ", "d"), ("site", "📝 የሳይት ሪፖርት", "vwd"),
+    ("plan", "🗓 አክሽን ፕላን", "vwd"), ("team", "👥 ቡድንና ሚና መስጠት", "vwd"),
+    ("audit", "📜 የለውጥ ምዝግብ", "v"), ("money", "💰 ደሞዝ፣ አበልና የሥራ ዋጋ", "v"),
+    ("project", "🏗 አዲስ ፕሮጀክት መጨመር", "w"), ("all", "🌐 በሁሉም ፕሮጀክት ላይ መሥራት", "v"))
+LEVELS = {"v": ("view", "ማየት"), "w": ("write", "መመዝገብ / መጠቀም"), "d": ("delete", "መሰረዝ")}
+PERMS = {f"{m}.{LEVELS[x][0]}": f"{label} — {LEVELS[x][1]}" for m, label, levels in MODULES for x in levels}
+_OLD_KEY = {"store": "move", "request": "request", "hr": "hr", "att": "hr", "machine": "machine",
+            "boq": "work", "boqstd": "work", "dcba": "dcba", "project": "project", "plan": "plan"}
+
+
+def _initial_roles(key):
+    """ቲክ ገና ያልተነካ ከሆነ የሚጀምርበት (ከቀድሞው አሠራር ጋር የሚመሳሰል)"""
+    every = PERM_ROLES
+    office = ("manager", "site_eng", "office_eng")
+    take = office + ("qs", "surveyor")
+    money = ("manager", "cashier", "accountant")
+    table = {
+        "store.view": every, "store.write": ("manager", "keeper"), "request.write": REQUEST_ROLES,
+        "hr.view": every, "att.write": ("manager", "site_eng", "foreman", "timekeeper", "hr_officer"),
+        "machine.view": every, "machine.write": office + ("mechanic",), "boq.view": every,
+        "boq.write": office, "std.view": every, "dcba.view": office + ("cashier",),
+        "dcba.write": office, "take.view": take + money, "take.write": take, "take.delete": take,
+        "pay.view": money, "cash.view": money, "cash.write": ("manager", "accountant"),
+        "cash.delete": ("manager", "accountant"), "site.view": office + ("foreman",),
+        "site.write": office + ("foreman",), "site.delete": ("manager", "site_eng"),
+        "money.view": money, "project.write": (), "all.view": ()}
+    return table.get(key, ("manager",))
+
+
+_TICK_CACHE = {"at": 0.0, "rows": {}}
+
+
+def _tick_rows():
+    if time.time() - _TICK_CACHE["at"] > 3:
+        with db() as c:
+            cur = c.cursor()
+            cur.execute("SELECT role, perm, enabled FROM perm_settings")
+            _TICK_CACHE["rows"] = {(r["role"], r["perm"]): r["enabled"] for r in cur.fetchall()}
+        _TICK_CACHE["at"] = time.time()
+    return _TICK_CACHE["rows"]
+
+
+def _tick(role, key):
+    rows = _tick_rows()
+    if (role, key) in rows:
+        return rows[(role, key)]
+    like = "manager" if role in _BOSS else role
+    module, level = key.split(".")
+    old = rows.get((role, _OLD_KEY.get(module)))       # ቀድሞ የተደረገ ቲክ ይከበራል
+    if old is not None and level != "view":
+        if not old:
+            return False
+        if level == "write":
+            return True
+    return like in _initial_roles(key)
+
+
+def _ticks(role):
+    base = getattr(role, "base", role)
+    return [k for k in PERMS if _tick(base, k)]
+
+
+class _Role(str):
+    """ለፕሮግራሙ የሚታይ ሚና፤ እውነተኛው ሚና .base ላይ ነው"""
+    def __new__(cls, value, base):
+        obj = str.__new__(cls, value)
+        obj.base = base
+        obj.money = _tick(base, "money.view")
+        return obj
+
+
+class _Money:
+    def __contains__(self, role):
+        return role == "admin" or bool(getattr(role, "money", False))
+
+
+PAY_ROLES = _Money()
+_CTX = contextvars.ContextVar("tick_keys", default=())
+
+
+def _memberships(uid):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT store_id, role FROM memberships WHERE user_id=%s", (uid,))
+        return {r["store_id"]: r["role"] for r in cur.fetchall()}
+
+
+def _base_role(uid, store_id):
+    mine = _memberships(uid)
+    if store_id in mine:
+        return mine[store_id]
+    for role in mine.values():
+        if _tick(role, "all.view"):
+            return role
+    return "viewer" if guest_on() and is_staff(uid) else None
+
+
+def role_in(uid, store_id):
+    if is_admin(uid):
+        return ROLE_MANAGER
+    base = _base_role(uid, store_id)
+    if base is None:
+        return None
+    allowed = any(_tick(base, k) for k in _CTX.get())
+    return _Role("manager" if allowed else "viewer", base)
+
+
+def gate(uid, perm, role):
+    if not is_admin(uid) and not (isinstance(role, _Role) and role == "manager"):
+        raise BizError(ASK_ADMIN)
+
+
+def _has_any(uid, keys):
+    """በማንኛውም ፕሮጀክት ላይ ከነዚህ አንዱ ቲክ አለው?"""
+    if is_admin(uid):
+        return True
+    roles = set(_memberships(uid).values())
+    if not roles and guest_on() and is_staff(uid):
+        roles = {"viewer"}
+    return any(_tick(r, k) for r in roles for k in keys)
+
+
+def is_manager_anywhere(uid):
+    return _has_any(uid, ("team.view",))
+
+
+def std_allowed(uid):
+    return _has_any(uid, ("std.view",))
+
+
+def my_stores(uid):
+    rows = [dict(s) for s in _my_stores(uid)]
+    if is_admin(uid):
+        for s in rows:
+            s["perms"] = list(PERMS)
+        return rows
+    mine = _memberships(uid)
+    wide = next((r for r in mine.values() if _tick(r, "all.view")), None)
+    if wide:
+        with db() as c:
+            cur = c.cursor()
+            cur.execute("SELECT id, name, is_hub FROM stores WHERE active ORDER BY is_hub DESC, name")
+            rows = [{**s, "role": mine.get(s["id"], wide)} for s in cur.fetchall()]
+    for s in rows:
+        s["perms"] = _ticks(s["role"])
+    return rows
+
+
+def alert_recipients(store_id):
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT user_id, role FROM memberships WHERE store_id=%s", (store_id,))
+        ids = {r["user_id"] for r in cur.fetchall() if _tick(r["role"], "approve.write")}
+    return ids | admin_ids()
+
+
+def _with_keys(keys, fn):
+    def wrapper(*args, **kwargs):
+        token = _CTX.set(keys)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _CTX.reset(token)
+    return wrapper
+
+
+decide_transfer = _with_keys(("approve.write",), decide_transfer)
+
+
+# ---------- ኤክሴልና ራስ-ሰር ሪፖርት ----------
+_add_sheets_all = _add_project_sheets
+
+
+def _add_project_sheets(wb, project_id, uid):
+    _add_sheets_all(wb, project_id, uid)
+    if is_admin(uid):
+        return
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT store_id FROM hr_projects WHERE id=%s", (project_id,))
+        r = cur.fetchone()
+    base = _base_role(uid, r["store_id"]) if r else None
+    for key, titles in (("hr.view", ("Staff", "Daily Workers")), ("machine.view", ("Machinery",))):
+        if not (base and _tick(base, key)):
+            for title in titles:
+                if title in wb.sheetnames and len(wb.sheetnames) > 1:
+                    wb.remove(wb[title])
+                elif title in wb.sheetnames:
+                    raise BizError(ASK_ADMIN)
+
+
+_send_report_all = send_report
+
+
+async def send_report(bot, chat_id, store_id, days):
+    base = _base_role(chat_id, store_id)
+    if is_admin(chat_id) or (base and _tick(base, "store.view")):
+        await _send_report_all(bot, chat_id, store_id, days)
+
+
+# ---------- ሚና መስጠት፦ ራሱ ከሌለው በላይ መስጠት አይችልም ----------
+_grant_all, _revoke_all = grant_role, revoke_role
+
+
+def _check_give(uid, store_id, target_id, new_role=None):
+    if is_admin(uid):
+        return
+    mine = set(_ticks(_base_role(uid, store_id)))
+    current = _memberships(target_id).get(store_id)
+    for role in (current, new_role):
+        if role and not set(_ticks(role)) <= mine:
+            raise BizError(f"ከእርስዎ የበለጠ ፈቃድ ያለውን ሚና ({ROLE_LABEL.get(role, role)}) መስጠት ወይም መቀየር አይችሉም")
+
+
+def grant_role(uid, target_id, store_id, role):
+    if role not in ROLE_LABEL:
+        raise BizError("ልክ ያልሆነ ሚና")
+    _check_give(uid, store_id, target_id, role)
+    _grant_all(uid, target_id, store_id, role)
+
+
+def revoke_role(uid, target_id, store_id):
+    _check_give(uid, store_id, target_id)
+    _revoke_all(uid, target_id, store_id)
+
+
+# ---------- ድርጊት → የሚያስፈልገው ቲክ ----------
+def _need_map(text):
+    out = {}
+    for line in text.split(";"):
+        actions, keys = line.split(":")
+        for a in actions.split():
+            out[a] = tuple(keys.split())
+    return out
+
+
+HR_NEED = _need_map("""
+employees summary : hr.view ; att_day : hr.view att.write ; employee_save : hr.write ;
+employee_delete : hr.delete ; att_mark att_all : att.write ; machines mach_day : machine.view ;
+machine_save mach_mark : machine.write ; machine_delete : machine.delete ;
+boq_list : boq.view dcba.view dcba.write ; boq_entries : boq.view ; boq_add : boq.write ;
+boq_entry_delete : boq.delete ; boq_link boq_auto boq_unauto : boqstd.write ;
+boq_pay : pay.write ; boq_pay_delete : pay.delete ;
+dcba_meta dcba_list dcba_suggest : dcba.view dcba.write ; dcba_req dcba_add dcba_add_many dcba_work dcba_work_many : dcba.write ;
+dcba_delete : dcba.delete ; dcba_summary dcba_period dcba_export period_xlsx material_xlsx : dcba.view ;
+ap_list ap_options : plan.view ; ap_add ap_save : plan.write ; ap_export : plan.view ; ap_del : plan.delete ;
+site_get site_xlsx : site.view ; site_save site_issue_add : site.write ; site_delete site_issue_del : site.delete
+""")
+FM_NEED = _need_map("""
+items info_get : take.view pay.view cash.view ; dr_list dr_get tk_list : take.view pay.view ;
+dr_add tk_add extra_add line_restore : take.write ; dr_delete tk_delete extra_delete line_hide : take.delete ;
+hidden_list : take.view ; opening_set info_set pay_close ded_set extra_rate : pay.write ;
+pay_view dash : pay.view ; pay_reopen : pay.delete ; cash_list : cash.view ; cash_add labor_add : cash.write ;
+cash_delete : cash.delete ; pending_list approve : tkok.write ; wipe : wipe.delete
+""")
+_EXPORT_NEED = {"takeoff": ("take.view",), "pay": ("pay.view",), "qvp": ("pay.view",),
+                "var": ("pay.view",), "cash": ("cash.view",)}
+_PUBLIC = {"project_names", "projects", "boq_projects", "perm_get", "perm_set", "perm_bulk", "perm_deputy"}
+
+
+def _project_store(pid):
+    return _one("SELECT store_id FROM hr_projects WHERE id=%s", pid).get("store_id")
+
+
+def _body_stores(b):
+    pids = [b["project_id"]] if b.get("project_id") else []
+    for key, table in (("item_id", "boq_items"), ("employee_id", "hr_employees")):
+        if b.get(key):
+            pids.append(_one(f"SELECT project_id FROM {table} WHERE id=%s", b[key]).get("project_id"))
+    return [_project_store(p) if p else None for p in pids]
+
+
+def _request_need(request, b):
+    """(የሚያስፈልጉ ቲኮች, የሚፈተሹ ስቶሮች)። None = ለአድሚን ብቻ"""
+    path, info = request.path, request.match_info
+    if path.startswith("/api/hr/"):
+        action = info.get("action")
+        if action == "project_save" and not b.get("id"):
+            return ("project.write",), []
+        if action in _PUBLIC or action in ("project_save", "project_delete"):
+            return (), []                       # የራሳቸው ፍተሻ አላቸው
+        return HR_NEED.get(action), _body_stores(b)
+    if path.startswith("/api/fm/"):
+        action = info.get("action")
+        if action == "projects":
+            return (), []
+        keys = _EXPORT_NEED.get(b.get("what")) if action == "export" else FM_NEED.get(action)
+        return keys, _body_stores(b)
+    sid = info.get("sid") or (b.get("to_store") if path == "/api/transfer" else b.get("store_id"))
+    for prefix, keys in (("/api/report/", ("store.view", "request.write")), ("/api/summary/", ("store.view",)),
+                         ("/api/history/", ("store.view",)), ("/api/audit/", ("audit.view",)),
+                         ("/api/members/", ("team.view",)), ("/api/sub", ("store.view",)),
+                         ("/api/send_xlsx", ("store.view",)),
+                         ("/api/move", ("store.write",)), ("/api/reorder", ("store.write",)),
+                         ("/api/transfer", ("request.write",))):
+        if path.startswith(prefix):
+            return keys, [_int(sid, "ስቶር")]
+    if path == "/api/project_xlsx":
+        return ("store.view", "hr.view", "machine.view"), _body_stores(b)
+    if path == "/api/undo":
+        return ("store.delete",), [_one("SELECT store_id FROM movements WHERE id=%s", b.get("id")).get("store_id")]
+    if path == "/api/role":
+        return ("team.delete",) if b.get("role") == "none" else ("team.write",), [_int(sid, "ስቶር")]
+    if path in ("/api/decide", "/api/pending"):
+        return ("approve.write",), [(get_hub() or {}).get("id")]
+    return (), []        # meta፣ stores፣ access፣ admin፣ upload (ተግባሮቹ ራሳቸው ይፈትሻሉ)
+
+
+@web.middleware
+async def perm_mw(request, handler):
+    if not request.path.startswith("/api/") or request.path.startswith(("/api/std/", "/api/upload_takeoff")):
+        return await handler(request)
+    uid = auth(request)
+    try:
+        b = {}
+        if request.method == "POST":
+            try:
+                b = await request.json()
+            except ValueError:
+                b = {}
+        keys, stores = _request_need(request, b)
+        if not is_admin(uid):
+            if keys is None:
+                raise BizError(ASK_ADMIN)
+            if keys == ("project.write",):
+                if not _has_any(uid, keys):
+                    raise BizError(ASK_ADMIN)
+            elif keys and request.path != "/api/pending":      # ፈቃድ ለሌለው ባዶ ዝርዝር ይመለሳል
+                for sid in stores or [None]:
+                    base = _base_role(uid, sid) if sid else None
+                    if not (base and any(_tick(base, k) for k in keys)):
+                        raise BizError(ASK_ADMIN)
+    except BizError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=400)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return web.json_response({"ok": False, "error": "ልክ ያልሆነ ጥያቄ"}, status=400)
+    token = _CTX.set(keys or ())
+    try:
+        return await handler(request)
+    finally:
+        _CTX.reset(token)
+
+
+def hr_dispatch(uid, action, body):
+    fn = HR_ACTIONS.get(action)
+    if not fn:
+        raise HRError("ያልታወቀ ድርጊት")
+    return fn(uid, body or {})
+
+
+# ---------- የድርጊቶች ማስተካከያ ----------
+def _projects_ticked(uid, b):
+    rows = _projects(uid, b)
+    for p in rows:
+        role = p["my_role"]
+        p["perms"] = list(PERMS) if role == "admin" else _ticks(role)
+        p["my_role"] = getattr(role, "base", role)
+    return rows
+
+
+_boq_projects_all = HR_ACTIONS["boq_projects"]
+
+
+def _boq_projects_ticked(uid, b):
+    rows = _boq_projects_all(uid, b)
+    if is_admin(uid):
+        return rows
+    out = []
+    for r in rows:
+        base = _base_role(uid, _project_store(r["id"]))
+        if base and _tick(base, "boq.view"):
+            if not _tick(base, "money.view"):
+                r.pop("amount", None)
+                r.pop("done_amount", None)
+            out.append(r)
+    return out
+
+
+def _keep_money(old, table, fields):
+    """ደሞዝ / ኪራይ ማየት ያልተፈቀደለት ሲያስተካክል የነበረው ዋጋ እንዳይጠፋ"""
+    def save(uid, b):
+        pid = _int(b.get("project_id"), "ፕሮጀክት")
+        if _project_role(uid, pid) not in PAY_ROLES:
+            b = {k: v for k, v in b.items() if k not in fields}
+            if table == "hr_employees" and b.get("id"):
+                with db() as c:
+                    cur = c.cursor()
+                    cur.execute("SELECT salary, allowance FROM hr_employees WHERE id=%s AND project_id=%s",
+                                (_int(b["id"]), pid))
+                    b.update(cur.fetchone() or {})
+        return old(uid, b)
+    return save
+
+
+_save_project_all = HR_ACTIONS["project_save"]
+
+
+def _save_project_ticked(uid, b):
+    """አዲስ ፕሮጀክት የጨመረ ሰው በራሱ ሚና ይመደባል (ወደ ፕሮጀክት ኃላፊ አያድግም)"""
+    result = _save_project_all(uid, b)
+    if not is_admin(uid) and not b.get("id"):
+        role = next((r for r in _memberships(uid).values() if _tick(r, "project.write")), None)
+        with db() as c:
+            c.cursor().execute("""UPDATE memberships SET role=%s WHERE user_id=%s AND store_id IN
+                (SELECT store_id FROM hr_projects WHERE name=%s AND active)""",
+                               (role, uid, (b.get("name") or "").strip()))
+    return result
+
+
+# ---------- የቲክ ገጽ (ዋናው አድሚን ብቻ) ----------
+def _perm_get_ticks(uid, b):
+    _need_super(uid)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT tg_id, name, is_admin FROM users WHERE tg_id<>%s ORDER BY name", (SUPER_ADMIN,))
+        users = [{"id": r["tg_id"], "name": r["name"], "deputy": bool(r["is_admin"])} for r in cur.fetchall()]
+    groups = [[label, [[f"{m}.{LEVELS[x][0]}", LEVELS[x][1]] for x in levels]] for m, label, levels in MODULES]
+    return {"perms": PERMS, "groups": groups, "users": users, "guest": guest_on(), "roles": dict(ROLE_LABEL),
+            "on": {r: {p: _tick(r, p) for p in PERMS} for r in PERM_ROLES}}
+
+
+_perm_set_all = HR_ACTIONS["perm_set"]
+
+
+def _perm_set_ticks(uid, b):
+    result = _perm_set_all(uid, b)
+    _TICK_CACHE["at"] = 0.0
+    return result
+
+
+def _perm_bulk(uid, b):
+    """ለአንድ ሚና ሁሉንም ቲክ ማብራት / ማጥፋት"""
+    _need_super(uid)
+    role, on = b.get("role"), bool(b.get("on"))
+    if role not in PERM_ROLES:
+        raise HRError("ልክ ያልሆነ ሚና")
+    with db() as c:
+        cur = c.cursor()
+        for perm in PERMS:
+            cur.execute("""INSERT INTO perm_settings VALUES (%s,%s,%s)
+                           ON CONFLICT (role, perm) DO UPDATE SET enabled=EXCLUDED.enabled""", (role, perm, on))
+        audit(cur, uid, "role_grant", None, f"ፈቃድ {role}: ሁሉም {'በርቷል' if on else 'ጠፍቷል'}")
+    _TICK_CACHE["at"] = 0.0
+    return {"ok": True}
+
+
+HR_ACTIONS.update({
+    "projects": _projects_ticked, "boq_projects": _boq_projects_ticked,
+    "employee_save": _keep_money(HR_ACTIONS["employee_save"], "hr_employees", ("salary", "allowance", "per_diem")),
+    "machine_save": _keep_money(HR_ACTIONS["machine_save"], "hr_machinery", ("day_rate",)),
+    "project_save": _save_project_ticked,
+    "perm_get": _perm_get_ticks, "perm_set": _perm_set_ticks, "perm_bulk": _perm_bulk})
+
+
+# ---------- ቴክ ኦፍ / ፔመንት / ፔቲ ካሽ ----------
+_fm_projects_all = forms.ACTIONS["projects"]
+_fm_tk_add = forms.ACTIONS["tk_add"]
+_fm_extra_add = forms.ACTIONS["extra_add"]
+
+
+def _fm_projects(uid, b):
+    out = _fm_projects_all(uid, b)
+    listed = []
+    for p in _q("SELECT id, name, store_id FROM hr_projects WHERE active ORDER BY name", ()):
+        if is_admin(uid):
+            keys = set(PERMS)
+        else:
+            base = _base_role(uid, p["store_id"]) if p["store_id"] else None
+            keys = set(_ticks(base)) if base else set()
+        flags = {"take": bool(keys & {"take.view", "take.write"}), "pay": "pay.view" in keys,
+                 "close": "pay.write" in keys, "cash": "cash.view" in keys,
+                 "ok": "tkok.write" in keys, "wipe": "wipe.delete" in keys}
+        if flags["take"] or flags["pay"] or flags["cash"]:
+            listed.append({"id": p["id"], "name": p["name"], **flags})
+    out["projects"] = listed
+    return out
+
+
+def _may(uid, pid, key):
+    if is_admin(uid):
+        return True
+    base = _base_role(uid, _project_store(pid))
+    return bool(base and _tick(base, key))
+
+
+def _fm_tk_add_ticked(uid, b):
+    result = _fm_tk_add(uid, b)
+    item = _one("SELECT id, project_id FROM boq_items WHERE id=%s", b.get("item_id"))
+    if not _may(uid, item["project_id"], "tkok.write"):        # ማጽደቅ ያልተፈቀደለት ያስገባው ይጠብቃል
+        with db() as c:
+            c.cursor().execute("""UPDATE fm_takeoff SET approved=FALSE WHERE id=(SELECT MAX(f.id)
+                FROM fm_takeoff f JOIN boq_entries e ON e.id=f.entry_id
+                WHERE e.item_id=%s AND e.by_user=%s)""", (item["id"], uid))
+    return result
+
+
+def _fm_extra_add_ticked(uid, b):
+    if not _may(uid, b.get("project_id"), "money.view"):
+        b = {**b, "rate": None}
+    return _fm_extra_add(uid, b)
+
+
+forms.ACTIONS.update({"projects": _fm_projects, "tk_add": _fm_tk_add_ticked, "extra_add": _fm_extra_add_ticked})
+for _old, _new in (("async function pendingBox(){\n  if(!P.close)return;", "async function pendingBox(){\n  if(!P.ok)return;"),
+                   ("function wipeBox(label,body,refresh){\n  if(!P.close)return;",
+                    "function wipeBox(label,body,refresh){\n  if(!P.wipe)return;")):
+    FORMS_HTML = FORMS_HTML.replace(_old, _new)
+
+
+# ---------- የድሮ የቻት ምናሌ አዝራሮች፦ ለአድሚን ብቻ (ሌሎች በሚኒ አፕ) ----------
+_OLD_CHAT = r"^(mv:|mvs:|mvp:|rep:|reps_|rl:|tr:|trs:|hist:|hs:|undo:|aud:|team:|tm:|tmu:|tmr:|adm:grant|grs:|grr:|sub:|sbs:|sbf:)"
+
+
+async def old_chat_guard(update, ctx):
+    q = update.callback_query
+    if not is_admin(q.from_user.id):
+        await q.answer("እባክዎ «📊 ሚኒ አፕ ክፈት» የሚለውን ይጠቀሙ።", show_alert=True)
+        raise ApplicationHandlerStop
+
+
+_build_bot_ticks = build_bot
+
+
+def build_bot():
+    app = _build_bot_ticks()
+    app.add_handler(CallbackQueryHandler(old_chat_guard, pattern=_OLD_CHAT), group=-4)
+    return app
+
+
+# ---------- ስክሪኑ (/home) ----------
+def _swap(text, old, new):
+    if old not in text:
+        log.warning("UPDATE-TICKS፦ በገጹ ላይ አልተገኘም: %s", old[:60])
+    return text.replace(old, new)
+
+
+PERM_JS = r"""
+const has=(x,k)=>!!x&&(x.perms||[]).includes(k);
+async function permView(v){
+  let x=await hr("perm_get"),role="gm";
+  const box=(label,on,attr)=>`<label class="li"><input type="checkbox" ${on?"checked":""} ${attr}><span class="t">${esc(label)}</span></label>`;
+  v.innerHTML=`<small>ኃላፊነት ይምረጡ</small><select id="rl">${Object.entries(x.roles).map(([k,l])=>`<option value="${k}">${esc(l)}</option>`).join("")}</select>
+  <div class="row"><button class="sec" id="all1">✅ ሁሉንም አብራ</button><button class="sec" id="all0">⬜ ሁሉንም አጥፋ</button></div><div id="pl"></div>
+  <details class="card"><summary>⭐ ምክትል አድሚን (ሙሉ ኃላፊነት)</summary>${x.users.map(u=>box(u.name,u.deputy,`data-u="${u.id}"`)).join("")||"<small>ተጠቃሚ የለም</small>"}</details>
+  <div class="card">${box("ሚና የሌለው ስታፍ እንደ «ተመልካች» ይግባ",x.guest,"data-g")}</div>`;
+  const save=async(c,fn)=>{try{await fn()}catch(e){c.checked=!c.checked}};
+  const show=()=>{$("pl").innerHTML=x.groups.map(([label,keys])=>`<div class="card"><b>${esc(label)}</b>${keys.map(([k,l])=>box(l,x.on[role][k],`data-p="${k}"`)).join("")}</div>`).join("");
+    $("pl").querySelectorAll("[data-p]").forEach(c=>c.onchange=()=>save(c,async()=>{await hr("perm_set",{role,perm:c.dataset.p,on:c.checked});x.on[role][c.dataset.p]=c.checked}))};
+  $("rl").value=role;$("rl").onchange=()=>{role=$("rl").value;show()};
+  for(const [id,flag] of [["all1",true],["all0",false]])on($(id),async()=>{if(!await ask(`${x.roles[role]}፦ ሁሉም ${flag?"ይብራ":"ይጥፋ"}?`))return;await hr("perm_bulk",{role,on:flag});x=await hr("perm_get");show()});
+  v.querySelectorAll("[data-u]").forEach(c=>c.onchange=()=>save(c,()=>hr("perm_deputy",{id:+c.dataset.u,on:c.checked})));
+  const g=v.querySelector("[data-g]");g.onchange=()=>save(g,()=>hr("perm_set",{role:"guest",perm:"view",on:g.checked}));
+  show()}
+"""
+HOME_HTML = _swap(HOME_HTML, "async function loadBase(){", PERM_JS + "\nasync function loadBase(){")
+HOME_HTML = _swap(HOME_HTML, "const ROLES={", "const ROLES={" + "".join(f'{k}:"{v}",' for k, v in NEW_MANAGERS.items()))
+for _old, _new in (
+    ('STORES.some(s=>s.role=="manager")', 'STORES.some(s=>has(s,"team.view"))'),
+    ('STORES.filter(s=>(["manager","keeper"].includes(s.role)||(s.perms||[]).includes("move")))',
+     'STORES.filter(s=>has(s,"store.write"))'),
+    ('const boss=data.role=="manager";', 'const boss=has(STORES.find(s=>s.id==sid),"store.write");'),
+    ('STORES.filter(s=>!s.is_hub&&["manager","keeper","office_eng","site_eng","foreman","purchaser","mechanic"].includes(s.role)'
+     '||!s.is_hub&&(s.perms||[]).includes("request"))', 'STORES.filter(s=>!s.is_hub&&has(s,"request.write"))'),
+    ('boss=STORES.find(s=>s.id==sid)?.role=="manager"', 'boss=has(STORES.find(s=>s.id==sid),"store.delete")'),
+    ('STORES.filter(s=>s.role=="manager")', 'STORES.filter(s=>has(s,"team.view"))'),
+    ('(roles.includes(p.my_role)||(p.perms||[]).includes(perm))', 'has(p,perm)'),
+    ('"site_eng","office_eng","cashier"],"dcba");', '"site_eng","office_eng","cashier"],"dcba.view");'),
+    ('["admin","manager","cashier","accountant"]);', '["admin","manager","cashier","accountant"],"dcba.view");'),
+    ('["admin","manager"],"plan");', '["admin","manager"],"plan.view");'),
+    ('"office_eng","foreman"]);', '"office_eng","foreman"],"site.view");'),
+    ('"site_eng","office_eng","cashier"]);', '"site_eng","office_eng","cashier"],"dcba.view");'),
+    ('const list=[["👥 ቡድንና ሚና",team]];',
+     'const list=[["👥 ቡድንና ሚና",team]];\n  if(META.is_super)list.push(["🔐 ኃላፊነትና ፈቃድ (ቲክ)",permView]);'),
+):
+    HOME_HTML = _swap(HOME_HTML, _old, _new)
+
+
+# ---------- ስክሪኑ (/app) ----------
+_fix_page_before_ticks = _fix_page
+
+
+def _fix_page(page):
+    t = _fix_page_before_ticks(page).decode()
+    for name, rule in (("isManager", 'hasStorePerm("store.delete")'), ("canWrite", 'hasStorePerm("store.write")'),
+                       ("canRequest", 'hasStorePerm("request.write")'), ("hrCanEdit", 'hasProjPerm("hr.write")'),
+                       ("hrCanMark", 'hasProjPerm("att.write")'), ("hrCanMach", 'hasProjPerm("machine.write")')):
+        t = re.sub(rf"const {name} = \(\) =>[^\n]*;", lambda m: f"const {name} = () => {rule};", t, count=1)
+    for old, new in (
+            ("(!t[3] || data.role === t[3])",
+             '(!t[3] || hasStorePerm({ audit: "audit.view", team: "team.view", pend: "approve.write" }[t[0]]))'),
+            ('if (!["admin", "manager", "site_eng", "office_eng"].includes(xaRole())) return "";',
+             'if (!((projects.find(x => x.id === bq.pid) || {}).perms || []).includes("take.write")) return "";'),
+            ('const money = ["admin", "manager"].includes(xaRole());',
+             'const money = ((projects.find(x => x.id === bq.pid) || {}).perms || []).includes("money.view");'),
+            ('if (!hrCanEdit() || hrRole() === "viewer") return html;',
+             'if (!hasProjPerm("money.view")) return html;'),
+            ('roles.includes(p.my_role)||(p.perms||[]).includes(perm)', '(p.perms||[]).includes(perm+".view")'),
+            ('["manager","keeper"].includes(s.role)||(s.perms||[]).includes("move")',
+             '(s.perms||[]).includes("store.write")'),
+            ('["manager","keeper","office_eng","site_eng"].includes(s.role)||(s.perms||[]).includes("request")',
+             '(s.perms||[]).includes("request.write")'),
+            ('STORES.filter(s=>s.role=="manager")', 'STORES.filter(s=>(s.perms||[]).includes("team.view"))'),
+            ('STORES.some(s=>s.role=="manager")', 'STORES.some(s=>(s.perms||[]).includes("team.view"))')):
+        t = t.replace(old, new)
+    return t.encode()
+
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

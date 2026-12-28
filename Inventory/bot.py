@@ -5901,6 +5901,7 @@ async function take(){
   <div class="card"><b>📤 ቴክ ኦፍ ኤክሴል ጫን</b> <small>(.xlsx / .xlsm እስከ 40 MB)</small><input type="file" id="upf" accept=".xlsx,.xlsm"><button id="up">ጫን</button><small id="upmsg" style="white-space:pre-wrap"></small></div>`;
   bindExtra(take);hiddenBox(take).catch(()=>{});pendingBox().catch(()=>{});
   bindPick("data-b",n=>{BILL=bills[n][0];top_();take().catch(()=>{})});
+  wipeBox("ቴክ ኦፍ በሙሉ ሰርዝ",{kind:"take"},take);
   on("x",()=>xlsx({what:"takeoff"}));
   on("up",async()=>{const f=$("upf").files[0];if(!f){say("ፋይል ይምረጡ");return}
     const send=async extra=>{const d=new FormData();d.append("project_id",P.id);d.append("extra",extra);d.append("file",f);
@@ -5916,6 +5917,7 @@ function takeList(){
   $("view").innerHTML=`${back("ወደ BOQ ዝርዝር")}<div class="card"><b>BOQ ${esc(BILL)}</b> ${esc(L[0].boq_name)}${search}
   ${L.map(i=>`<div data-s="${esc((i.item_no+" "+i.description).toLowerCase())}"><button class="pick" data-i="${i.id}"><b>${esc(i.item_no)}</b> ${esc(i.description)}<br><small>ውል ${fmt(i.qty)} · የተሠራ ${fmt(doneOf(i))} · ${leftText(i)} ${esc(i.unit)}</small>${bar(doneOf(i),+i.qty)}</button></div>`).join("")}</div>${extraForm(BILL)}`;
   bindExtra(take);hiddenBox(take).catch(()=>{});bindSearch();bindPick("data-i",id=>{ITEM=+id;top_();take().catch(()=>{})});
+  wipeBox("የ BOQ "+BILL+" ቴክ ኦፍ ሰርዝ",{kind:"take",boq:BILL},take);
   on("back",async()=>{BILL=null;await take()})}
 
 function takeItem(){
@@ -5929,6 +5931,7 @@ function takeItem(){
   ${P.close?`<div class="card">${field("open","ከዚህ ሲስተም በፊት የተሠራ (መነሻ)","number")}<button class="sec" id="openb">መነሻ አስቀምጥ</button></div>`:""}
   ${it.is_extra?'<button class="sec" id="xdel">🗑 ይህን ተጨማሪ ሥራ ሰርዝ</button>':""}${hideBtn(it.id)}`;
   bindHide(take);
+  wipeBox("የዚህን አይተም ልኬቶች በሙሉ ሰርዝ",{kind:"take",item_id:ITEM},take);
   on("xdel",async()=>{if(!confirm("ተጨማሪ ሥራው ይሰረዝ?"))return;await api("extra_delete",{item_id:ITEM});ITEM=null;await take()});
   const calc=()=>{const d=["t","l","w","h"].map(val).filter(x=>x!=="");$("q").textContent=d.length?fmt(d.reduce((a,b)=>a*b,1).toFixed(3))+" "+cur().unit:"0"};
   ["t","l","w","h"].forEach(k=>$(k).oninput=calc);
@@ -5968,6 +5971,13 @@ async function hiddenBox(refresh){
   box.querySelector("input").oninput=e=>{const q=e.target.value.trim().toLowerCase();box.querySelectorAll("[data-h]").forEach(x=>x.style.display=x.dataset.h.includes(q)?"":"none")};
   box.querySelectorAll("[data-back]").forEach(e=>e.onclick=()=>busy(e,async()=>{await api("line_restore",{item_id:e.dataset.back});await refresh()}))}
 
+// ---------- ቀድሞ የገባን መሰረዝ ----------
+function wipeBox(label,body,refresh){
+  if(!P.close)return;const d=document.createElement("details");d.className="card";
+  d.innerHTML=`<summary>🗑 ${esc(label)}</summary><small>ስህተት የገባ ከሆነ ብቻ። ከመሰረዙ በፊት ባክአፕ ለዋናው አድሚን ይላካል። ለማረጋገጥ «ሰርዝ» ብለው ይጻፉ።</small><input placeholder="ሰርዝ"><button class="sec">🗑 ${esc(label)}</button>`;
+  $("view").appendChild(d);const b=d.querySelector("button");
+  b.onclick=()=>busy(b,async()=>{await api("wipe",{...body,word:d.querySelector("input").value});await refresh();say("✅ ተሰርዟል")})}
+
 // ---------- ማጽደቅ ----------
 async function pendingBox(){
   if(!P.close)return;const box=document.createElement("div");$("view").prepend(box);
@@ -6005,6 +6015,8 @@ async function pay(day){
   $("view").insertAdjacentHTML("beforeend",extraForm(""));bindExtra(pay);hiddenBox(pay).catch(()=>{});
   $("day").onchange=()=>pay(val("day")).catch(()=>{});
   bindPick("data-b",n=>{BILL=bills[n][0];top_();pay().catch(()=>{})});
+  wipeBox("ቀድሞ የገባ መነሻ (ቀደም የተሠራ) ሰርዝ",{kind:"opening"},pay);
+  wipeBox("ፔመንት በሙሉ ሰርዝ (የተዘጉ፣ የተከፈሉና መነሻ)",{kind:"pay"},pay);
   on("x",()=>xlsx({what:"pay",day:val("day")}));
   on("close",async()=>{if(!confirm("ፔመንት "+val("no")+" ይዘጋ?"))return;await api("pay_close",{day:val("day"),no:val("no"),other:val("other")});await pay(val("day"))});
   on("reopen",async()=>{if(!confirm("የመጨረሻው ፔመንት ይከፈት?"))return;await api("pay_reopen");await pay(val("day"))});
@@ -6018,6 +6030,7 @@ function payList(v){
   <div class="card">${search}<label style="display:block"><input type="checkbox" id="only" style="width:auto" ${ONLY?"checked":""}> የተሠራባቸውን ብቻ አሳይ</label>
   ${shown.map(x=>`<div data-s="${esc((x.item+" "+x.desc).toLowerCase())}"><button class="pick" data-i="${x.id}"><b>${esc(x.item)}</b> ${esc(x.desc)}<br><small>ውል ${fmt(x.contract)} ${esc(x.unit)} × ${fmt(x.rate)} ብር<br>ቀደም ${fmt(x.prev)} · አሁን ${fmt(x.total-x.prev)} · ጠቅላላ ${fmt(x.total)}${x.total>x.contract?" · ⚠️ ከውል ያለፈ":""}</small><br><b>አሁን፦ ${fmt((x.total-x.prev)*x.rate)} ብር</b>${x.extra?` <small>➕ ተጨማሪ ሥራ${x.rate?"":" · ⚠️ ዋጋ አልገባም"}</small>`:""}${bar(x.total,x.contract)}</button>${x.extra&&P.close?`<div class="row"><input id="r${x.id}" type="number" step="any" inputmode="decimal" placeholder="ነጠላ ዋጋ ብር" value="${x.rate||""}"><button class="sec" data-rate="${x.id}">ዋጋ አስቀምጥ</button></div>`:""}<div id="m${x.id}"></div></div>`).join("")||"<div><small>የተሠራ አይተም የለም</small></div>"}</div>${extraForm(BILL)}`;
   bindExtra(pay);bindSearch();hiddenBox(pay).catch(()=>{});
+  wipeBox("የ BOQ "+BILL+" መነሻ (ቀደም የተሠራ) ሰርዝ",{kind:"opening",boq:BILL},pay);
   $("view").querySelectorAll("[data-rate]").forEach(e=>e.onclick=()=>busy(e,async()=>{await api("extra_rate",{item_id:e.dataset.rate,rate:val("r"+e.dataset.rate)});await pay()}));
   $("only").onchange=()=>{ONLY=$("only").checked;payList(v)};
   bindPick("data-i",async(id,e)=>{const box=$("m"+id);if(box.innerHTML){box.innerHTML="";return}
@@ -7246,6 +7259,23 @@ def _build_forms():
                 if action == "export":
                     fname, content = await asyncio.to_thread(export, uid, body)
                     await request.app["bot"].send_document(uid, document=io.BytesIO(content), filename=fname)
+                    return web.json_response({"ok": True})
+                if action == "wipe":        # ቀድሞ የገባ ቴክ ኦፍ / ፔመንት መሰረዝ
+                    pid, role = need(uid, body.get("project_id"), PAY_CLOSE)
+                    A["gate"](uid, "work", role)
+                    kind = body.get("kind")
+                    if kind not in ("take", "pay", "opening"):
+                        err("ያልታወቀ ድርጊት")
+                    if str(body.get("word") or "").strip() != "ሰርዝ":
+                        err("ለማረጋገጥ «ሰርዝ» ብለው ይጻፉ")
+                    boq = None if body.get("boq") in (None, "") else str(body["boq"])
+                    item = None if body.get("item_id") in (None, "") else A["_int"](body["item_id"], "አይተም")
+                    try:
+                        await A["send_backup"](request.app["bot"])
+                    except Exception:
+                        A["log"].exception("ባክአፕ")
+                        err("ባክአፕ መላክ ስላልተቻለ አልተሰረዘም")
+                    await asyncio.to_thread(A["xls_wipe"], uid, pid, kind, boq, item)
                     return web.json_response({"ok": True})
                 if action not in ACTIONS:
                     err("ያልታወቀ ድርጊት")
@@ -8598,10 +8628,16 @@ def _build_xls():
                     cur.execute("UPDATE stores SET active=FALSE WHERE id=%s AND NOT is_hub", (sid,))
             else:
                 n = counts(cur, p)
-                if not others and (n["የስቶር እንቅስቃሴ"] or n["ዝውውር"]):
-                    raise B["BizError"]("የስቶር እንቅስቃሴ ስላለው ሙሉ በሙሉ አይሰረዝም፤ «ከዝርዝር አስወግድ» ይጠቀሙ")
+                cur.execute("SELECT is_hub FROM stores WHERE id=%s", (sid,))
+                st = cur.fetchone()
+                hub = bool(st and st["is_hub"])
+                if not others and not hub and (n["የስቶር እንቅስቃሴ"] or n["ዝውውር"]):
+                    if uid != B["SUPER_ADMIN"]:
+                        raise B["BizError"]("የስቶር እንቅስቃሴ ያለውን መሰረዝ የሚችለው ዋናው አድሚን ብቻ ነው")
+                    cur.execute("DELETE FROM movements WHERE store_id=%s", (sid,))
+                    cur.execute("DELETE FROM transfers WHERE to_store=%s OR from_store=%s", (sid, sid))
                 cur.execute("DELETE FROM hr_projects WHERE id=%s", (pid,))
-                if not others:
+                if not others and not hub:
                     cur.execute("DELETE FROM stores WHERE id=%s AND NOT is_hub", (sid,))
             B["audit"](cur, uid, "project_change", None, f"ፕሮጀክት {action}: {p['name']}")
 
@@ -8640,7 +8676,7 @@ def _build_xls():
             return cur.fetchall()
 
 
-    def wipe(uid, pid, kind, boq=None):
+    def wipe(uid, pid, kind, boq=None, item=None):
         """አንድ ዓይነት መረጃ ብቻ ከፕሮጀክቱ ይሰርዛል (ሁሉም ወይም ምንም)"""
         mine = "item_id IN (SELECT id FROM boq_items WHERE project_id=%s)"
         try:
@@ -8650,6 +8686,8 @@ def _build_xls():
                 if kind == "take":
                     scope = "i.project_id=%s" + (" AND i.boq_no=%s" if boq is not None else "")
                     args = (pid,) if boq is None else (pid, boq)
+                    if item is not None:
+                        scope, args = scope + " AND i.id=%s", args + (item,)
                     cur.execute(f"""SELECT e.id, i.id AS item FROM boq_entries e JOIN boq_items i ON i.id=e.item_id
                         WHERE {scope} AND EXISTS (SELECT 1 FROM fm_takeoff f WHERE f.entry_id=e.id)""", args)
                     rows = cur.fetchall()
@@ -8657,7 +8695,7 @@ def _build_xls():
                         raise B["BizError"]("የሚሰረዝ ቴክ ኦፍ የለም")
                     entries, items = [r["id"] for r in rows], sorted({r["item"] for r in rows})
                     run("DELETE FROM boq_entries WHERE id = ANY(%s)", entries)
-                    if boq is None:
+                    if boq is None and item is None:
                         run("DELETE FROM fm_drawing WHERE project_id=%s AND name LIKE 'Sketch %%'", pid)
                     else:
                         run("DELETE FROM fm_drawing WHERE item_id = ANY(%s) AND name LIKE 'Sketch %%'", items)
@@ -8665,6 +8703,19 @@ def _build_xls():
                     run("""DELETE FROM boq_items i WHERE i.id = ANY(%s) AND i.is_extra AND i.qty=0 AND i.rate=0
                            AND NOT EXISTS (SELECT 1 FROM boq_entries e WHERE e.item_id=i.id)
                            AND NOT EXISTS (SELECT 1 FROM fm_opening o WHERE o.item_id=i.id)
+                           AND NOT EXISTS (SELECT 1 FROM dcba_costs d WHERE d.item_id=i.id)""", items)
+                elif kind == "opening":
+                    cur.execute("SELECT 1 AS x FROM fm_cert WHERE project_id=%s LIMIT 1", (pid,))
+                    if cur.fetchone():
+                        raise B["BizError"]("የተዘጋ ፔመንት አለ፤ መጀመሪያ ፔመንቱን ይክፈቱ ወይም «ሁሉንም ፔመንት ሰርዝ» ይጠቀሙ")
+                    scope = mine + (" AND item_id IN (SELECT id FROM boq_items WHERE boq_no=%s)" if boq is not None else "")
+                    cur.execute(f"DELETE FROM fm_opening WHERE {scope} RETURNING item_id",
+                                (pid,) if boq is None else (pid, boq))
+                    items = [r["item_id"] for r in cur.fetchall()]
+                    if not items:
+                        raise B["BizError"]("የሚሰረዝ መነሻ የለም")
+                    run("""DELETE FROM boq_items i WHERE i.id = ANY(%s) AND i.is_extra AND i.qty=0 AND i.rate=0
+                           AND NOT EXISTS (SELECT 1 FROM boq_entries e WHERE e.item_id=i.id)
                            AND NOT EXISTS (SELECT 1 FROM dcba_costs d WHERE d.item_id=i.id)""", items)
                 elif kind == "pay":
                     for t in ("fm_cert", "boq_payments"):
@@ -8684,7 +8735,7 @@ def _build_xls():
                 for k in {"take": ("take",), "boq": ("take", "dcba"), "dcba": ("dcba",), "cash": ("cash",)}.get(kind, ()):
                     run("INSERT INTO app_flags VALUES (%s) ON CONFLICT DO NOTHING", f"wipe|{k}|{pid}|{time.time()}")
                 B["audit"](cur, uid, "project_change", None,
-                           f"ተሰርዟል፦ {PARTS[kind][0]}{'' if boq is None else ' BOQ ' + boq} (ፕሮጀክት {pid})")
+                           f"ተሰርዟል፦ {PARTS.get(kind, ('መነሻ',))[0]}{'' if boq is None else ' BOQ ' + boq} (ፕሮጀክት {pid})")
         except B["BizError"]:
             raise
         except Exception as e:
@@ -8759,7 +8810,7 @@ def _build_xls():
                 elif act == "ask":
                     ctx.user_data["xdel"] = pid
                     await q.edit_message_text(
-                        f"⚠️ መመለስ አይቻልም። ለማረጋገጥ ስሙን በትክክል ይጻፉ:\n<code>{html.escape(p['name'])}</code>",
+                        f"⚠️ የፕሮጀክቱ መረጃና ስቶሩ (እንቅስቃሴዎቹን ጨምሮ) ይጠፋሉ። ለማረጋገጥ ስሙን በትክክል ይጻፉ:\n<code>{html.escape(p['name'])}</code>",
                         parse_mode="HTML", reply_markup=Kb([back]))
                 elif act in ("hide", "restore"):
                     change(uid, act, pid)
@@ -8790,6 +8841,11 @@ def _build_xls():
                 await asyncio.to_thread(wipe, uid, pid, part[1], part[2])
                 msg = "✅ ተሰርዟል"
             else:
+                try:
+                    await B["send_backup"](ctx.bot)     # ከመሰረዙ በፊት ባክአፕ
+                except Exception:
+                    B["log"].exception("ባክአፕ")
+                    raise B["BizError"]("ባክአፕ መላክ ስላልተቻለ አልተሰረዘም")
                 change(uid, "delete", pid)
                 msg = "✅ ሙሉ በሙሉ ተሰርዟል"
         except B["BizError"] as e:
@@ -8808,6 +8864,7 @@ def _build_xls():
 
 
     def register(app_globals, app):
+        app_globals["xls_wipe"] = wipe
         B.update(app_globals)
         with B["db"]() as c:
             c.cursor().execute("CREATE TABLE IF NOT EXISTS xls_imports (key TEXT PRIMARY KEY)")

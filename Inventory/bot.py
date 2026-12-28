@@ -8724,7 +8724,7 @@ def _build_xls():
                     B["audit"](cur, uid, "import", None, f"{KINDS[kind]}: {msg}")
                 return f"✅ {KINDS[kind]} ገብቷል: {msg}"
         if kind == "take" and rows is None:
-            rows, form = read_take(wb), True
+            rows, form = add_bars(wb, read_take(wb)), True
         if rows is None:
             need = ("item no፣ previous qty (ወይም መነሻ)" if kind == "pay"
                     else "Item No እና L (Length) ወይም Qty" if kind == "take"
@@ -8734,7 +8734,7 @@ def _build_xls():
         with B["db"]() as c:      # ሁሉም ወይም ምንም
             cur = c.cursor()
             if form:
-                msg = imp_take_form(uid, cur, rows, project_id, extra)
+                msg = imp_take_form(uid, cur, rows, project_id, extra) + "".join(_BAR_NOTE)
                 used = {sh["sheet"] for sh in rows}
                 other = [ws.title.strip() for ws in wb.worksheets
                          if ws.sheet_state == "visible" and ws.title not in used]
@@ -11064,6 +11064,115 @@ def _fix_page(page):
             ('STORES.some(s=>s.role=="manager")', 'STORES.some(s=>(s.perms||[]).includes("team.view"))')):
         t = t.replace(old, new)
     return t.encode()
+
+# ===== UPDATE-BAR: የብረት ስኬጁል (Bar schedule) ወደ ቴክ ኦፍ =====
+# በዋናው ሺት ያለው የብረት ኪሎ መስመር በዝርዝሩ «ይተካል» (ኪሎው ሁለት ጊዜ አይቆጠርም)፦ T=ብዛት፣ L=ርዝመት፣ W=ኪ.ግ/ሜ
+def add_bars(wb, sheets):
+    if not sheets:
+        return sheets
+    isnum = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    low = lambda v: " ".join(str(v or "").lower().split())
+
+    def key(name):
+        m = re.search(r"\d+", name)
+        return (m.group() if m else "", "additional" in name.lower())
+
+    def dia(s):
+        m = re.search(r"(?i)(?:ø|φ|dia(?:meter)?)\s*\.?\s*o?\s*(\d{1,2})|(?<!\d)(\d{1,2})\s*mm", s or "")
+        return int(m.group(1) or m.group(2)) if m else None
+
+    bars = {}
+    for ws in wb.worksheets:
+        if ws.sheet_state != "visible" or not re.search(r"(?i)bar\b", ws.title):
+            continue
+        grid = [[c.value for c in row] for row in ws.iter_rows()]
+        head, cols = None, {}
+        for i, row in enumerate(grid[:30]):
+            found = {k: int(m.group(1)) for k, v in enumerate(row)
+                     if (m := re.fullmatch(r"\s*[ΦφØø]\s*(\d+)\s*", str(v or "")))}
+            if len(found) >= 3:
+                head, cols = i, found
+                break
+        if head is None:
+            continue
+        no_col = len_col = None
+        for row in grid[max(0, head - 3):head + 1]:
+            for k, v in enumerate(row):
+                t = low(v)
+                if t in ("no of bar", "no. of bar"):
+                    no_col = k
+                elif t.startswith(("length", "total length")) and "each" not in t:
+                    len_col = k
+        kgm = next((row for row in grid[head + 1:] if any(low(v) == "kg/m" for v in row[:4])), None)
+        item = ""
+        for row in grid[head + 1:]:
+            if any(low(v).startswith("total length") for v in row[:4]):
+                break
+            if row and row[0] not in (None, ""):
+                item = str(row[0]).strip()
+            note = next((str(v).strip() for v in row[max(cols) + 1:max(cols) + 2]
+                         if isinstance(v, str) and not v.startswith("#")), "")
+            for k, d in cols.items():
+                v = row[k] if k < len(row) else None
+                if not isnum(v) or not v:
+                    continue
+                w = kgm[k] if kgm and isnum(kgm[k]) else FERRO_KG_M.get(d)
+                if not w:
+                    continue
+                no = row[no_col] if no_col is not None and no_col < len(row) else None
+                ln = row[len_col] if len_col is not None and len_col < len(row) else None
+                if not (isnum(no) and isnum(ln) and abs(no * ln - v) < 0.01):
+                    no, ln = 1, v
+                bars.setdefault(key(ws.title), {}).setdefault(d, []).append({
+                    "loc": " · ".join(x for x in (f"Φ{d}", note, item) if x),
+                    "dims": [float(no), float(ln), float(w), None], "qty": round(no * ln * w, 3)})
+
+    used, notes = set(), []
+    for sh in sheets:
+        k = key(sh["sheet"])
+        targets = {}
+        for b in sh["blocks"]:
+            for x in b["lines"]:
+                cell = x["r"].get("unit")
+                unit = low(cell.value if cell is not None else "") or low(b["unit"])
+                d = dia(x["loc"]) or dia(b["desc"])
+                if not d and re.search(r"(?i)bend and fix", f"{x['loc']} {b['desc']}"):
+                    d = next((n for n, v in bars.get(k, {}).items()      # ዲያሜትር ያልተጻፈለት፦ በኪሎው ይለያል
+                              if abs(sum(y["qty"] for y in v) - x["qty"]) < 0.5), None)
+                if d and unit.replace(".", "") in ("kg", ""):
+                    targets.setdefault(d, []).append((b, x))
+        for d, found in targets.items():
+            detail = bars.get(k, {}).get(d)
+            if not detail or (k, d) in used:
+                continue
+            main = sum(x["qty"] for _, x in found)
+            total = sum(x["qty"] for x in detail)
+            if abs(main - total) > max(1, main * 0.005):
+                notes.append(f"{sh['sheet'].strip()} Φ{d}፦ ዋናው {main:,.2f} ኪ.ግ፣ ዝርዝሩ {total:,.2f} ኪ.ግ")
+                continue
+            used.add((k, d))
+            block, first = found[0]
+            at = block["lines"].index(first)
+            for b, x in found:
+                b["lines"].remove(x)
+            block["lines"][at:at] = [{**y, "row": first["row"], "r": first["r"], "merged": {}} for y in detail]
+    notes += [f"BOQ {k[0]} Φ{d}፦ ዋናው ሺት ላይ አልተገኘም" for k, v in bars.items() for d in v if (k, d) not in used
+              and not any(n.startswith(f"BOQ {k[0]}") for n in notes)]
+    _BAR_NOTE[:] = [f"\n🔩 የብረት ዝርዝር የገባላቸው፦ {len(used)}"]
+    if notes:
+        _BAR_NOTE.append("\n⚠️ ያልተተኩ (የዋናው ኪሎ እንዳለ ገብቷል)፦\n" + "\n".join(notes[:15]))
+    return sheets
+
+
+_BAR_NOTE = []
+
+# በእጅ ሲገባ፦ መለኪያው ኪ.ግ ከሆነ ዲያሜትር ሲመረጥ W (ኪ.ግ/ሜ) ይሞላል
+_BAR_JS = ('  if(/^kg$|ኪ\\.?ግ/i.test(it.unit)){const F=' + json.dumps(FERRO_KG_M) + ';'
+           '$("loc").insertAdjacentHTML("beforebegin",`<select id="bd"><option value="">🔩 የብረት ዲያሜትር '
+           '(T = ብዛት፣ ርዝመት = ሜትር)</option>${Object.keys(F).map(d=>`<option value="${d}">Φ${d} · ${F[d]} ኪ.ግ/ሜ</option>`).join("")}</select>`);'
+           'const fill=()=>{if($("bd").value){$("w").value=F[$("bd").value];$("w").dispatchEvent(new Event("input"))}};'
+           '$("bd").onchange=fill;$("t").onfocus=fill;$("l").onfocus=fill}\n')
+FORMS_HTML = FORMS_HTML.replace('  async function pick(){\n    const i=cur();', _BAR_JS + '  async function pick(){\n    const i=cur();', 1)
 
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),

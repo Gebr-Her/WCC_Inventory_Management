@@ -1346,6 +1346,9 @@ async def scheduler(bot):
 
 BACK = [InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]
 
+def _bk():
+    return InlineKeyboardMarkup([BACK])
+
 def _btn(text, data):
     return InlineKeyboardButton(text, callback_data=data)
 
@@ -1455,7 +1458,7 @@ async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("ምን ማድረግ ይፈልጋሉ?:", reply_markup=main_menu(update.effective_user.id))
 
 async def cmd_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(f"🆔 የእርስዎ ቴሌግራም ቁጥር: {update.effective_user.id}")
+    await update.message.reply_text(f"🆔 የእርስዎ ቴሌግራም ቁጥር: {update.effective_user.id}", reply_markup=_bk())
 
 # ---------- አይዲ ማየት እና ለአስተዳዳሪ መላክ ----------
 async def cb_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1539,7 +1542,7 @@ async def mv_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ctx.user_data["store_id"] = int(q.data.split(":")[1])
-    await q.edit_message_text("🔎 የዕቃውን ስም (ወይም የስሙን ከፊል) ይጻፉ:")
+    await q.edit_message_text("🔎 የዕቃውን ስም (ወይም የስሙን ከፊል) ይጻፉ:", reply_markup=_bk())
     return ST_SEARCH
 
 async def mv_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1547,7 +1550,7 @@ async def mv_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sid = ctx.user_data["store_id"]
     found = search_products(sid, text, 60)
     if not found:
-        await update.message.reply_text("ምንም ዕቃ አልተገኘም። ሌላ ስም ይሞክሩ:")
+        await update.message.reply_text("ምንም ዕቃ አልተገኘም። ሌላ ስም ይሞክሩ:", reply_markup=_bk())
         return ST_SEARCH
     btns = [[InlineKeyboardButton(f"{p['name']}  (ቀሪ {fmt(p['bal'])})",
                                   callback_data=f"mvp:{p['id']}")] for p in found]
@@ -1561,11 +1564,11 @@ async def mv_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def cmd_alias(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if not is_admin(uid):
-        await update.message.reply_text("❌ ለአስተዳዳሪ ብቻ")
+        await update.message.reply_text("❌ ለአስተዳዳሪ ብቻ", reply_markup=_bk())
         return
     raw = update.message.text.partition(" ")[2]
     if "=" not in raw:
-        await update.message.reply_text("አጠቃቀም:\n/alias ሲሚንቶ = cement, ሴመንት")
+        await update.message.reply_text("አጠቃቀም:\n/alias ሲሚንቶ = cement, ሴመንት", reply_markup=_bk())
         return
     left, _, right = raw.partition("=")
     aliases = [a.strip() for a in right.split(",") if a.strip()]
@@ -1577,14 +1580,14 @@ async def cmd_alias(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if len(found) != 1:
             names = "\n".join("• " + f["name"] for f in found) or "ምንም አልተገኘም"
             await update.message.reply_text(
-                f"አንድ ዕቃ ብቻ መለየት አልተቻለም፤ ስሙን ይበልጥ ያሳጥሩ/ያብራሩ:\n{names}")
+                f"አንድ ዕቃ ብቻ መለየት አልተቻለም፤ ስሙን ይበልጥ ያሳጥሩ/ያብራሩ:\n{names}", reply_markup=_bk())
             return
         p = found[0]
         for a in aliases:
             cur.execute("""INSERT INTO product_aliases (product_id, alias)
                            VALUES (%s,%s) ON CONFLICT DO NOTHING""", (p["id"], a))
         audit(cur, uid, "product_edit", None, f"{p['name']}: ተለዋጭ ስሞች + {', '.join(aliases)}")
-    await update.message.reply_text(f"✅ «{p['name']}» ላይ ተጨምሯል: {', '.join(aliases)}")
+    await update.message.reply_text(f"✅ «{p['name']}» ላይ ተጨምሯል: {', '.join(aliases)}", reply_markup=_bk())
 
 async def mv_product(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1610,9 +1613,9 @@ async def mv_product(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ctx.user_data.clear()
         return ConversationHandler.END
     if kind == "reorder":
-        await q.edit_message_text("አዲሱን የሪ-ኦርደር ደረጃ ይጻፉ (0 ከጻፉ ማስጠንቀቂያው ይዘጋል):")
+        await q.edit_message_text("አዲሱን የሪ-ኦርደር ደረጃ ይጻፉ (0 ከጻፉ ማስጠንቀቂያው ይዘጋል):", reply_markup=_bk())
     else:
-        await q.edit_message_text("ብዛቱን ይጻፉ (ቁጥር ብቻ):")
+        await q.edit_message_text("ብዛቱን ይጻፉ (ቁጥር ብቻ):", reply_markup=_bk())
     return ST_QTY
 
 async def mv_qty_router(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1629,15 +1632,15 @@ async def mv_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if qty <= 0:
             raise ValueError
     except Exception:
-        await update.message.reply_text("❗ ልክ ያልሆነ ብዛት። ከዜሮ የሚበልጥ ቁጥር ይጻፉ:")
+        await update.message.reply_text("❗ ልክ ያልሆነ ብዛት። ከዜሮ የሚበልጥ ቁጥር ይጻፉ:", reply_markup=_bk())
         return ST_QTY
     ctx.user_data["qty"] = qty
-    await update.message.reply_text("📝 ማስታወሻ ካለ ይጻፉ (ለምሳሌ ለየትኛው ፕሮጀክት)፤ ከሌለ «-» ይላኩ:")
+    await update.message.reply_text("📝 ማስታወሻ ካለ ይጻፉ (ለምሳሌ ለየትኛው ፕሮጀክት)፤ ከሌለ «-» ይላኩ:", reply_markup=_bk())
     return ST_NOTE
 
 async def mv_note(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if "qty" not in ctx.user_data:          # ሚና በመምረጥ ላይ ሳለ ጽሑፍ ከተላከ
-        await update.message.reply_text("ከላይ ካሉት ቁልፎች አንዱን ይጫኑ።")
+        await update.message.reply_text("ከላይ ካሉት ቁልፎች አንዱን ይጫኑ።", reply_markup=_bk())
         return ST_NOTE
     note = update.message.text.strip()
     note = None if note == "-" else note
@@ -1662,7 +1665,7 @@ async def rl_set(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if lvl < 0:
             raise ValueError
     except Exception:
-        await update.message.reply_text("❗ ልክ ያልሆነ ቁጥር። 0 ወይም ከዚያ በላይ ይጻፉ:")
+        await update.message.reply_text("❗ ልክ ያልሆነ ቁጥር። 0 ወይም ከዚያ በላይ ይጻፉ:", reply_markup=_bk())
         return ST_QTY
     d = ctx.user_data
     uid = update.effective_user.id
@@ -1691,7 +1694,7 @@ async def rep_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sid = int(sid)
     uid = q.from_user.id
     if not can(uid, sid, ROLE_VIEWER):
-        await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም")
+        await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም", reply_markup=_bk())
         return
     sname = store_name(sid)
     back = InlineKeyboardMarkup([BACK])
@@ -1740,7 +1743,7 @@ async def hist_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sid = int(q.data.split(":")[1])
     uid = q.from_user.id
     if not can(uid, sid, ROLE_VIEWER):
-        await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም")
+        await q.edit_message_text("❌ ይህን ስቶር ለማየት አይፈቀድልዎትም", reply_markup=_bk())
         return
     rows = recent_movements(sid, 10)
     lines = [f"🧾 የቅርብ ጊዜ እንቅስቃሴዎች — 🏪 {store_name(sid)}", ""]
@@ -1900,7 +1903,7 @@ async def tr_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["to_store"] = int(q.data.split(":")[1])
     hub = get_hub()
     ctx.user_data["store_id"] = hub["id"]     # ዕቃው የሚፈለገው ከቋቱ ዝርዝር ነው
-    await q.edit_message_text("🔎 የሚጠይቁትን ዕቃ ስም ይጻፉ:")
+    await q.edit_message_text("🔎 የሚጠይቁትን ዕቃ ስም ይጻፉ:", reply_markup=_bk())
     return ST_SEARCH
 
 async def tr_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1909,7 +1912,7 @@ async def tr_qty(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if qty <= 0:
             raise ValueError
     except Exception:
-        await update.message.reply_text("❗ ልክ ያልሆነ ብዛት። እንደገና ይጻፉ:")
+        await update.message.reply_text("❗ ልክ ያልሆነ ብዛት። እንደገና ይጻፉ:", reply_markup=_bk())
         return ST_QTY
     d = ctx.user_data
     uid = update.effective_user.id
@@ -1930,10 +1933,10 @@ async def tr_decide(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     tid = int(tid)
     try:
         t, ok = decide_transfer(q.from_user.id, tid, act == "ok")
-        await q.edit_message_text(("✅ ጸድቋል" if ok else "❌ ተከልክሏል") + f" — ጥያቄ #{tid}")
+        await q.edit_message_text(("✅ ጸድቋል" if ok else "❌ ተከልክሏል") + f" — ጥያቄ #{tid}", reply_markup=_bk())
         await notify_transfer_decision(ctx.bot, t, ok)
     except BizError as e:
-        await q.edit_message_text(f"❌ {e}")
+        await q.edit_message_text(f"❌ {e}", reply_markup=_bk())
 
 async def tr_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1943,7 +1946,7 @@ async def tr_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("ለማጽደቅ የሚጠብቅ ጥያቄ የለም።",
                                   reply_markup=InlineKeyboardMarkup([BACK]))
         return
-    await q.edit_message_text(f"📋 {len(rows)} ጥያቄዎች ይጠብቃሉ:")
+    await q.edit_message_text(f"📋 {len(rows)} ጥያቄዎች ይጠብቃሉ:", reply_markup=_bk())
     for t in rows[:10]:
         await ctx.bot.send_message(
             q.message.chat_id,
@@ -1957,7 +1960,7 @@ async def adm_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     if not is_admin(q.from_user.id):
-        await q.edit_message_text("❌ ለአስተዳዳሪ ብቻ")
+        await q.edit_message_text("❌ ለአስተዳዳሪ ብቻ", reply_markup=_bk())
         return
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("🏗 አዲስ ፕሮጀክት", callback_data="adm:newstore"),
@@ -1976,7 +1979,7 @@ async def adm_newstore(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ctx.user_data["is_hub"] = (q.data == "adm:newhub")
-    await q.edit_message_text("የፕሮጀክት ስም ይጻፉ:")
+    await q.edit_message_text("የፕሮጀክት ስም ይጻፉ:", reply_markup=_bk())
     return ST_NEWSTORE_NAME
 
 async def adm_newstore_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1994,7 +1997,7 @@ async def adm_newstore_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def adm_newcat(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    await q.edit_message_text("የምድቡን ስም ይጻፉ (ለምሳሌ: ሲሚንቶ፣ ብረት፣ ቀለም):")
+    await q.edit_message_text("የምድቡን ስም ይጻፉ (ለምሳሌ: ሲሚንቶ፣ ብረት፣ ቀለም):", reply_markup=_bk())
     return ST_NEWCAT_NAME
 
 async def adm_newcat_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -2010,12 +2013,12 @@ async def adm_newcat_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def adm_newsup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    await q.edit_message_text("የአቅራቢውን ስም ይጻፉ:")
+    await q.edit_message_text("የአቅራቢውን ስም ይጻፉ:", reply_markup=_bk())
     return ST_NEWSUP_NAME
 
 async def adm_newsup_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["supname"] = update.message.text.strip()
-    await update.message.reply_text("📞 ስልክ ቁጥር ይጻፉ፤ ከሌለ «-» ይላኩ:")
+    await update.message.reply_text("📞 ስልክ ቁጥር ይጻፉ፤ ከሌለ «-» ይላኩ:", reply_markup=_bk())
     return ST_NEWSUP_PHONE
 
 async def adm_newsup_phone(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -2034,12 +2037,12 @@ async def adm_newsup_phone(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def adm_newprod(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    await q.edit_message_text("የዕቃውን ስም ይጻፉ:")
+    await q.edit_message_text("የዕቃውን ስም ይጻፉ:", reply_markup=_bk())
     return ST_NEWPROD_NAME
 
 async def adm_newprod_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["pname"] = update.message.text.strip()
-    await update.message.reply_text("የአንዱ ዋጋ (Cost Per Unit) በብር ይጻፉ:")
+    await update.message.reply_text("የአንዱ ዋጋ (Cost Per Unit) በብር ይጻፉ:", reply_markup=_bk())
     return ST_NEWPROD_COST
 
 async def adm_newprod_cost(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -2049,9 +2052,9 @@ async def adm_newprod_cost(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             raise ValueError
         ctx.user_data["pcost"] = v
     except Exception:
-        await update.message.reply_text("❗ ቁጥር ይጻፉ:")
+        await update.message.reply_text("❗ ቁጥር ይጻፉ:", reply_markup=_bk())
         return ST_NEWPROD_COST
-    await update.message.reply_text("የመሸጫ ዋጋ (Price Per Unit) ይጻፉ:")
+    await update.message.reply_text("የመሸጫ ዋጋ (Price Per Unit) ይጻፉ:", reply_markup=_bk())
     return ST_NEWPROD_PRICE
 
 async def adm_newprod_price(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -2061,9 +2064,9 @@ async def adm_newprod_price(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             raise ValueError
         ctx.user_data["pprice"] = v
     except Exception:
-        await update.message.reply_text("❗ ልክ ያልሆነ ዋጋ። ቁጥር ይጻፉ:")
+        await update.message.reply_text("❗ ልክ ያልሆነ ዋጋ። ቁጥር ይጻፉ:", reply_markup=_bk())
         return ST_NEWPROD_PRICE
-    btns = [[InlineKeyboardButton(u, callback_data=f"pu:{i}")] for i, u in enumerate(UNITS)]
+    btns = [[InlineKeyboardButton(u, callback_data=f"pu:{i}")] for i, u in enumerate(UNITS)] + [BACK]
     await update.message.reply_text("መለኪያ (ክፍል) ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
     return ST_NEWPROD_UNIT
 
@@ -2074,6 +2077,7 @@ async def adm_np_unit(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     btns = [[InlineKeyboardButton(c["name"], callback_data=f"pc:{c['id']}")]
             for c in list_categories()]
     btns.append([InlineKeyboardButton("— ምድብ የለም —", callback_data="pc:0")])
+    btns.append(BACK)
     await q.edit_message_text("ምድብ ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
     return ST_NEWPROD_CAT
 
@@ -2086,6 +2090,7 @@ async def adm_np_cat(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     btns = [[InlineKeyboardButton(s["name"], callback_data=f"ps:{s['id']}")]
             for s in list_suppliers()]
     btns.append([InlineKeyboardButton("— አቅራቢ የለም —", callback_data="ps:0")])
+    btns.append(BACK)
     await q.edit_message_text("አቅራቢ ይምረጡ:", reply_markup=InlineKeyboardMarkup(btns))
     return ST_NEWPROD_SUP
 
@@ -2115,18 +2120,19 @@ async def adm_grant_store(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ctx.user_data["gstore"] = int(q.data.split(":")[1])
-    await q.edit_message_text("የሰውየውን ቴሌግራም ቁጥር ይጻፉ (ሰውየው «🆔 አይዲ» ተጭኖ ያገኘዋል):")
+    await q.edit_message_text("የሰውየውን ቴሌግራም ቁጥር ይጻፉ (ሰውየው «🆔 አይዲ» ተጭኖ ያገኘዋል):", reply_markup=_bk())
     return ST_GRANT_ID
 
 async def adm_grant_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     try:
         ctx.user_data["gtarget"] = int(update.message.text.strip())
     except Exception:
-        await update.message.reply_text("❗ ቁጥር ብቻ ይጻፉ:")
+        await update.message.reply_text("❗ ቁጥር ብቻ ይጻፉ:", reply_markup=_bk())
         return ST_GRANT_ID
     kb = InlineKeyboardMarkup([
         *[[InlineKeyboardButton(v, callback_data=f"grr:{k}")] for k, v in ROLE_LABEL.items()],
         [InlineKeyboardButton("🚫 ሚና ሰርዝ", callback_data="grr:none")],
+        BACK,
     ])
     await update.message.reply_text("ሚናውን ይምረጡ:", reply_markup=kb)
     return ST_NOTE
@@ -2159,20 +2165,20 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # ሰርቨሩ እንደገና ቢነሳም (ማህደረ ትውስታ ቢጠፋም) የኤክሴል ፋይል ከአስተዳዳሪ ሲላክ ይሰራል
     if not (ctx.user_data.get("await_xlsx") or fname.endswith((".xlsx", ".xlsm"))):
         await update.message.reply_text(
-            "ፋይሉ የኤክሴል (.xlsx ወይም .xlsm) አይደለም። ለማስገባት ኤክሴል ፋይል ይላኩ።")
+            "ፋይሉ የኤክሴል (.xlsx ወይም .xlsm) አይደለም። ለማስገባት ኤክሴል ፋይል ይላኩ።", reply_markup=_bk())
         return
     size = update.message.document.file_size or 0
     if size > 20 * 1024 * 1024:
-        await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። ቴክ ኦፍ ከሆነ ሚኒ አፕ/ዌብሳይት → ቴክ ኦፍ → «ቴክ ኦፍ ኤክሴል ጫን» ይጠቀሙ።".format(size / 1048576))
+        await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። ቴክ ኦፍ ከሆነ ሚኒ አፕ/ዌብሳይት → ቴክ ኦፍ → «ቴክ ኦፍ ኤክሴል ጫን» ይጠቀሙ።".format(size / 1048576), reply_markup=_bk())
         return
     await update.message.reply_text("⏳ ፋይሉ ደርሷል፣ በማስገባት ላይ ነኝ... እባክዎ ይጠብቁ (ደግመው አይላኩ)።")
     try:
         await _do_import(update, ctx, uid)
     except BizError as e:
-        await update.message.reply_text(f"❌ {e}"[:4000])
+        await update.message.reply_text(f"❌ {e}"[:4000], reply_markup=_bk())
     except Exception as e:
         log.exception("ኤክሴል ማስገባት አልተሳካም")
-        await update.message.reply_text(f"❌ ማስገባት አልተሳካም: {type(e).__name__}: {e}"[:500])
+        await update.message.reply_text(f"❌ ማስገባት አልተሳካም: {type(e).__name__}: {e}"[:500], reply_markup=_bk())
 
 async def _do_import(update, ctx, uid):
     f = await update.message.document.get_file()
@@ -2196,7 +2202,7 @@ async def _do_import(update, ctx, uid):
         return
     hub = get_hub()
     if not hub:
-        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (ሚኒ አፕ → ⚙️ አስተዳደር → 🏗 ፕሮጀክት / ቋት)።")
+        await update.message.reply_text("❌ መጀመሪያ ማዕከላዊ ቋት ይፍጠሩ (ሚኒ አፕ → ⚙️ አስተዳደር → 🏗 ፕሮጀክት / ቋት)።", reply_markup=_bk())
         return
     n_prod = n_mv = 0
     skipped_mv = False
@@ -4217,12 +4223,13 @@ async def cb_access(update, ctx):
     who = f"👤 {user_name(target)}"
     try:
         if act == "no":
-            await q.edit_message_text(f"{who}\n❌ ጥያቄው ተከልክሏል")
+            await q.edit_message_text(f"{who}\n❌ ጥያቄው ተከልክሏል", reply_markup=_bk())
             await safe_send(ctx.bot, target, "❌ የፈቃድ ጥያቄዎ አልተቀበለም።")
         elif act == "ok":
             rows = [[_btn(("🏭 " if x["is_hub"] else "🏗 ") + x["name"], f"rq:st:{target}:{x['id']}")]
                     for x in my_stores(uid)[:90]]
             rows.append([_btn("❌ ከልክል", f"rq:no:{target}")])
+            rows.append(BACK)
             await q.edit_message_text(f"{who}\nፕሮጀክት ይምረጡ:", reply_markup=InlineKeyboardMarkup(rows))
         elif act == "st":
             sid = int(parts[3])
@@ -4234,11 +4241,11 @@ async def cb_access(update, ctx):
             sid, role = int(parts[3]), parts[4]
             grant_role(uid, target, sid, role)
             _ACCESS_ASKED.pop(target, None)
-            await q.edit_message_text(f"{who}\n✅ {store_name(sid)}፦ {ROLE_LABEL[role]} ተሰጥቷል")
+            await q.edit_message_text(f"{who}\n✅ {store_name(sid)}፦ {ROLE_LABEL[role]} ተሰጥቷል", reply_markup=_bk())
             await safe_send(ctx.bot, target,
                             f"🎉 ፈቃድ ተሰጥቶዎታል፦ {store_name(sid)} ({ROLE_LABEL[role]})\n/start ይበሉ።")
     except BizError as e:
-        await q.edit_message_text(f"{who}\n❌ {e}")
+        await q.edit_message_text(f"{who}\n❌ {e}", reply_markup=_bk())
 
 # ============================== ሚኒ አፕ ኤፒአይ ==============================
 def verify_init_data(init_data: str):
@@ -4594,7 +4601,7 @@ async function draw(){
   const [title,fn]=STACK[STACK.length-1];$("title").textContent=title;$("bar").style.display="none";
   if(tg&&tg.BackButton){STACK.length>1?tg.BackButton.show():tg.BackButton.hide()}
   $("back")?.remove();
-  if(STACK.length>1){const b=document.createElement("button");b.id="back";b.className="sec";b.textContent="⬅️";b.style.cssText="flex:none;width:auto";b.onclick=back;$("top").prepend(b)}
+  if(STACK.length>1){const b=document.createElement("button");b.id="back";b.className="sec";b.textContent="⬅️ ተመለስ";b.style.cssText="flex:none;width:auto";b.onclick=back;$("top").prepend(b)}
   const v=document.createElement("div");v.id="view";v.textContent="⏳";$("view").replaceWith(v);window.scrollTo(0,0);
   try{await fn(v)}catch(e){v.innerHTML='<div class="card">❌ '+esc(e.message)+"</div>"}}
 function menu(v,list){v.innerHTML='<div class="grid">'+list.map((x,i)=>`<button data-i="${i}">${x[0]}</button>`).join("")+"</div>";
@@ -5400,20 +5407,20 @@ STD_HELP = ("📐 የድርጅቱ ስታንዳርድ\n\n"
 
 async def cmd_norm(update, ctx):
     if not std_allowed(update.effective_user.id):
-        return await update.message.reply_text("❌ ፈቃድ የለዎትም")
+        return await update.message.reply_text("❌ ፈቃድ የለዎትም", reply_markup=_bk())
     text = " ".join(ctx.args)
     if not text:
-        return await update.message.reply_text(STD_HELP)
+        return await update.message.reply_text(STD_HELP, reply_markup=_bk())
     found = std_search(text)
     if not found:
-        return await update.message.reply_text("አልተገኘም። በእንግሊዝኛ ይሞክሩ (ስታንዳርዱ በእንግሊዝኛ ነው)።")
+        return await update.message.reply_text("አልተገኘም። በእንግሊዝኛ ይሞክሩ (ስታንዳርዱ በእንግሊዝኛ ነው)።", reply_markup=_bk())
     await update.message.reply_text("\n\n".join(
         f"<code>{f['code']}</code> ({f['unit']})\n{html.escape(f['name'][:150])}" for f in found)[:4000],
-        parse_mode="HTML")
+        parse_mode="HTML", reply_markup=_bk())
 
 async def cmd_calc(update, ctx):
     if not std_allowed(update.effective_user.id):
-        return await update.message.reply_text("❌ ፈቃድ የለዎትም")
+        return await update.message.reply_text("❌ ፈቃድ የለዎትም", reply_markup=_bk())
     try:
         code = ctx.args[0].upper()
         qty = float(ctx.args[1].replace(",", ""))
@@ -5421,11 +5428,11 @@ async def cmd_calc(update, ctx):
         if not (math.isfinite(qty) and qty > 0) or (days is not None and not days > 0):
             raise ValueError
     except (IndexError, ValueError):
-        return await update.message.reply_text(STD_HELP)
+        return await update.message.reply_text(STD_HELP, reply_markup=_bk())
     item, rows = std_requirement(code, qty)
     if not item:
-        return await update.message.reply_text("ኮዱ አልተገኘም። በ /norm ይፈልጉ።")
-    await update.message.reply_text(std_format(item, rows, qty, days))
+        return await update.message.reply_text("ኮዱ አልተገኘም። በ /norm ይፈልጉ።", reply_markup=_bk())
+    await update.message.reply_text(std_format(item, rows, qty, days), reply_markup=_bk())
 
 async def cb_std_help(update, ctx):
     q = update.callback_query
@@ -5598,7 +5605,7 @@ def register_web(app_globals, web_app, bot_app):
         item = valid(code)
         links.pop(code, None)
         if not item:
-            return page("<p>አገናኙ ጊዜው አልፏል ወይም ተጠቅመውበታል።</p>" + HELP, 401)
+            return page("<p>አገናኙ ጊዜው አልፏል ወይም ተጠቅመውበታል።</p><p><a href='/login'>⬅️ ተመለስ</a></p>" + HELP, 401)
         return start_session(item[0])
 
     def start_session(uid):
@@ -5622,13 +5629,13 @@ def register_web(app_globals, web_app, bot_app):
         now = time.time()
         recent = [x for x in fails.get(email, []) if now - x < 15 * 60]
         if len(recent) >= 5:
-            return page("<p>ብዙ ጊዜ ተሳስተዋል። ከ15 ደቂቃ በኋላ ይሞክሩ።</p>", 429)
+            return page("<p>ብዙ ጊዜ ተሳስተዋል። ከ15 ደቂቃ በኋላ ይሞክሩ።</p><p><a href='/login'>⬅️ ተመለስ</a></p>", 429)
         fails[email] = recent + [now]           # ከማረጋገጡ በፊት ይቆጠራል
         row = find_account(email)
         salt = bytes.fromhex(row["salt"]) if row else b"0" * 16
         digest = (await asyncio.to_thread(hash_password, password, salt)).hex()
         if not row or not hmac.compare_digest(digest, row["pw"]):
-            return page("<p>ኢሜል ወይም የይለፍ ቃል ትክክል አይደለም።</p>" + EMAIL_FORM + HELP, 401)
+            return page("<p>ኢሜል ወይም የይለፍ ቃል ትክክል አይደለም።</p><p><a href='/login'>⬅️ ተመለስ</a></p>" + EMAIL_FORM + HELP, 401)
         fails.pop(email, None)
         return start_session(row["user_id"])
 
@@ -5639,7 +5646,7 @@ def register_web(app_globals, web_app, bot_app):
                     '<input type="password" name="password" placeholder="አዲስ የይለፍ ቃል" '
                     'autocomplete="new-password" minlength="8" required>'
                     '<button>አስቀምጥ</button></form>'
-                    '<p><a href="/home">ወደ ዋና ገጽ</a> · <a href="/logout">ውጣ</a></p>')
+                    '<p><a href="/home">⬅️ ተመለስ</a> · <a href="/logout">ውጣ</a></p>')
 
     async def tg_login(request):
         """ከ«🌐 ዌብ» አዝራር: ማንነቱን ቴሌግራም በፊርማ ያረጋግጣል"""
@@ -5716,7 +5723,7 @@ def register_web(app_globals, web_app, bot_app):
         await update.effective_message.reply_text(
             "🌐 ዌብሳይቱን ለመክፈት ከታች ያለውን ይጫኑ (10 ደቂቃ ይሠራል)። ለሌላ ሰው አያጋሩ።",
             reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🔐 ወደ ዌብሳይት ግባ", url=f"{base}/login?c={code}")]]))
+                [[InlineKeyboardButton("🔐 ወደ ዌብሳይት ግባ", url=f"{base}/login?c={code}")], [InlineKeyboardButton("⬅️ ተመለስ", callback_data="home")]]))
 
     bot_app.add_handler(CommandHandler("web", cmd_web, filters=filters.ChatType.PRIVATE))
     bot_app.add_handler(CallbackQueryHandler(cmd_web, pattern=r"^web:link$"))
@@ -5813,6 +5820,7 @@ label.chk{display:flex;gap:10px;align-items:center;padding:8px 0;color:var(--ink
 #viewer.big #pages{height:75vh}#pages img,#pages canvas{display:block;width:100%;height:auto;margin-bottom:6px}
 #vname{color:var(--mute);font-size:12px;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 </style></head><body>
+<button class="sec" id="gohome">⬅️ ተመለስ</button>
 <select id="proj"></select>
 <div class="row tabs"><button data-t="take">📐 ቴክ ኦፍ</button><button data-t="pay">💳 ፔመንት</button><button data-t="cash">💵 ፔቲ ካሽ</button></div>
 <div id="viewer"><small id="vname"></small><div class="row"><button class="sec" id="zout">➖</button><button class="sec" id="zin">➕</button><button class="sec" id="vbig">↕️</button><button class="sec" id="vclose">✕</button></div><div id="pages"></div></div>
@@ -5857,6 +5865,8 @@ async function openDrawing(id){
     if(pdf.numPages>20)box.append("… የመጀመሪያዎቹ 20 ገጾች ብቻ ታይተዋል")
   }catch(e){if(seq==SEQ)box.textContent="PDF መክፈት አልተቻለም። ኢንተርኔትዎን ያረጋግጡ።"}}
 $("zin").onclick=()=>zoom(ZOOM*1.4);$("zout").onclick=()=>zoom(ZOOM/1.4);
+const goBack=()=>{const b=$("back");if(b)b.click();else location.href="/home"+location.hash};
+$("gohome").onclick=goBack;if(tg&&tg.BackButton){tg.BackButton.show();tg.BackButton.onClick(goBack)}
 $("vbig").onclick=()=>$("viewer").classList.toggle("big");$("vclose").onclick=closeDrawing;
 const b64=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(",")[1]);r.onerror=no;r.readAsDataURL(f)});
 async function drawings(){
@@ -8516,7 +8526,7 @@ def _build_xls():
             raise ApplicationHandlerStop
         size = update.message.document.file_size or 0
         if size > 20 * 1024 * 1024:
-            await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። ቴክ ኦፍ ከሆነ ሚኒ አፕ/ዌብሳይት → ቴክ ኦፍ → «ቴክ ኦፍ ኤክሴል ጫን» ይጠቀሙ።".format(size / 1048576))
+            await update.message.reply_text("❌ ፋይሉ {:.1f} MB ነው። ቦቱ መቀበል የሚችለው እስከ 20 MB ብቻ ነው። ቴክ ኦፍ ከሆነ ሚኒ አፕ/ዌብሳይት → ቴክ ኦፍ → «ቴክ ኦፍ ኤክሴል ጫን» ይጠቀሙ።".format(size / 1048576), reply_markup=_bk())
             raise ApplicationHandlerStop
         absent, content = [], None
         try:
@@ -8539,7 +8549,7 @@ def _build_xls():
             await update.message.reply_text(
                 "\n\n".join(parts)[:3800] + "\n\nይግባ? ገና ምንም አልገባም።",
                 reply_markup=Kb([[Btn("✅ ይግባ", callback_data="xtake:yes")],
-                                 [Btn("❌ አትጨምር", callback_data="xtake:no")]]))
+                                 [Btn("❌ አትጨምር", callback_data="xtake:no")], [Btn("⬅️ ተመለስ", callback_data="home")]]))
             raise ApplicationHandlerStop
         except B["BizError"] as e:
             msg = f"❌ {e}"
@@ -8551,7 +8561,7 @@ def _build_xls():
             ctx.user_data["xadd"] = (pid, absent)
             count = len({(norm(x["bill"]), norm(x["item_no"]), x["nth"]) for x in absent})
             markup = Kb([[Btn(f"➕ የሌሉትን {count} አይተሞች ጨምር", callback_data="xadd:yes")],
-                         [Btn("❌ አትጨምር", callback_data="xadd:no")]])
+                         [Btn("❌ አትጨምር", callback_data="xadd:no")], [Btn("⬅️ ተመለስ", callback_data="home")]])
         if len(msg) > 4000:
             msg = msg[:3990] + "..."
         await update.message.reply_text(msg, reply_markup=markup)
@@ -8753,7 +8763,7 @@ def _build_xls():
                 f"⚠️ ከ «{html.escape(p['name'])}» ውስጥ {html.escape(label)} ይሰረዛል።\n"
                 + ("ስዕሎችና ፎቶዎች ባክአፕ ውስጥ ስለሌሉ መመለስ አይቻልም።\n" if kind in ("take", "draw", "site", "boq") else "")
                 + f"ለማረጋገጥ የፕሮጀክቱን ስም ይጻፉ፦\n<code>{html.escape(p['name'])}</code>",
-                parse_mode="HTML", reply_markup=Kb([[Btn("✕ ተው", callback_data=f"xp:parts:{pid}")]]))
+                parse_mode="HTML", reply_markup=Kb([[Btn("⬅️ ተመለስ", callback_data=f"xp:parts:{pid}")]]))
         back = [Btn("⬅️ ተመለስ", callback_data=f"xp:view:{pid}")]
         if act == "parts":
             with B["db"]() as c:
@@ -9399,6 +9409,7 @@ _SIGNUPS, _SENT = {}, {}
 HELP += '<p><a href="/signup">📝 አካውንት ፍጠር / የይለፍ ቃል ረሳሁ</a></p>'
 
 def _signup_page(body, status=200):
+    body += '<p><a href="/login">⬅️ ተመለስ</a></p>'
     return web.Response(text=PAGE.format(body=body), status=status, content_type="text/html",
                         headers={"Cache-Control": "no-store"})
 
@@ -9773,7 +9784,7 @@ async def cmd_restore(update, ctx):
     ctx.user_data["restore_at"] = time.time()
     await update.message.reply_text(
         "♻️ ከባክአፕ መመለስ\n\nመመለስ የሚፈልጉትን backup_….zip ፋይል አሁን ይላኩ (በ10 ደቂቃ ውስጥ)።\n"
-        "⚠️ ከባክአፑ ቀን በኋላ የተመዘገበው ሁሉ ይጠፋል።")
+        "⚠️ ከባክአፑ ቀን በኋላ የተመዘገበው ሁሉ ይጠፋል።", reply_markup=_bk())
 
 async def restore_file(update, ctx):
     doc = update.message.document
@@ -9794,9 +9805,9 @@ async def restore_file(update, ctx):
             f"📦 {doc.file_name}\nፕሮጀክቶች: {n('hr_projects')}\nስቶሮች: {n('stores')}\n"
             f"BOQ አይተሞች: {n('boq_items')}\nሰራተኞች: {n('hr_employees')}\nየስቶር እንቅስቃሴዎች: {n('movements')}\n\n"
             "⚠️ አሁን ያለው ዳታ በዚህ ይተካል። ይቀጥል?",
-            reply_markup=InlineKeyboardMarkup([[_btn("✅ አዎ መልስ", "rs:yes"), _btn("✕ ተው", "rs:no")]]))
+            reply_markup=InlineKeyboardMarkup([[_btn("✅ አዎ መልስ", "rs:yes"), _btn("✕ ተው", "rs:no")], BACK]))
     except BizError as e:
-        await update.message.reply_text(f"❌ {e}")
+        await update.message.reply_text(f"❌ {e}", reply_markup=_bk())
     raise ApplicationHandlerStop
 
 async def restore_confirm(update, ctx):
@@ -9807,10 +9818,10 @@ async def restore_confirm(update, ctx):
     files = ctx.user_data.pop("restore_files", None)
     at = ctx.user_data.pop("restore_at", 0)
     if query.data != "rs:yes":
-        await query.edit_message_text("ተሰርዟል፤ ምንም አልተቀየረም።")
+        await query.edit_message_text("ተሰርዟል፤ ምንም አልተቀየረም።", reply_markup=_bk())
         return
     if not files or time.time() - at > RESTORE_WAIT:
-        await query.edit_message_text("ጊዜው አልፏል። /restore ብለው እንደገና ይጀምሩ።")
+        await query.edit_message_text("ጊዜው አልፏል። /restore ብለው እንደገና ይጀምሩ።", reply_markup=_bk())
         return
     await query.edit_message_text("⏳ መጀመሪያ የአሁኑን ባክአፕ እየላክሁ፣ ከዚያ እመልሳለሁ…")
     try:
@@ -9818,9 +9829,9 @@ async def restore_confirm(update, ctx):
         await asyncio.to_thread(restore_backup, files)
     except Exception as e:
         log.exception("restore")
-        await query.message.reply_text(f"❌ አልተመለሰም፤ ዳታው እንዳለ ነው።\n{e}"[:1000])
+        await query.message.reply_text(f"❌ አልተመለሰም፤ ዳታው እንዳለ ነው።\n{e}"[:1000], reply_markup=_bk())
         return
-    await query.message.reply_text("✅ ዳታው ተመልሷል። ሚኒ አፑን ዘግተው እንደገና ይክፈቱ።")
+    await query.message.reply_text("✅ ዳታው ተመልሷል። ሚኒ አፑን ዘግተው እንደገና ይክፈቱ።", reply_markup=_bk())
 
 _build_bot_rs = build_bot
 def build_bot():
@@ -9949,6 +9960,8 @@ def site_save(uid, b):
         if _q("SELECT COUNT(*) AS n FROM site_photo WHERE project_id=%s AND day=%s", (pid, day))[0]["n"] >= 6:
             raise HRError("በቀን እስከ 6 ፎቶ ብቻ")
     known = {n for v in _issue_types().values() for n in v}
+    for old in _q("SELECT issues FROM site_report WHERE project_id=%s AND day=%s", (pid, day)):
+        known.update(json.loads(old["issues"] or "[]"))
     issues = [n for n in dict.fromkeys(b.get("issues") or []) if n in known]
     with db() as c:
         cur = c.cursor()
@@ -10007,6 +10020,42 @@ def site_xlsx(uid, b):
     return f"Site report {_et(day).replace('/', '-')}.xlsx", _bytes(wb)
 
 HR_ACTIONS.update({"site_save": site_save, "site_get": site_get, "site_issue_add": site_issue_add})
+
+SITE_DEL_ROLES = ("admin", "manager", "site_eng")
+
+def site_delete(uid, b):
+    """what = photo (የመጨረሻው ፎቶ) ወይም report (የቀኑ ሪፖርት ከነፎቶዎቹ)"""
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, SITE_DEL_ROLES)
+    day = _day(b.get("day"))
+    with db() as c:
+        cur = c.cursor()
+        if b.get("what") == "photo":
+            cur.execute("""DELETE FROM site_photo WHERE id=(SELECT MAX(id) FROM site_photo
+                WHERE project_id=%s AND day=%s)""", (pid, day))
+            n = cur.rowcount
+        elif b.get("what") == "report":
+            cur.execute("DELETE FROM site_photo WHERE project_id=%s AND day=%s", (pid, day))
+            n = cur.rowcount
+            cur.execute("DELETE FROM site_report WHERE project_id=%s AND day=%s", (pid, day))
+            n += cur.rowcount
+        else:
+            raise HRError("ምን እንደሚሰረዝ አልታወቀም")
+    if not n:
+        raise HRError("የሚሰረዝ ነገር የለም")
+    return {"ok": True}
+
+def site_issue_del(uid, b):
+    """በተጠቃሚ የተጨመረ የችግር ዓይነት ከዝርዝሩ ይሰርዛል (የቆዩ ሪፖርቶች አይለወጡም)"""
+    _need(uid, _int(b.get("project_id"), "ፕሮጀክት"), ("admin", "manager"))
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("DELETE FROM site_issue_type WHERE name=%s", (str(b.get("name") or ""),))
+        if not cur.rowcount:
+            raise HRError("ይህ የተጨመረ ችግር አይደለም")
+    return {"types": _issue_types()}
+
+HR_ACTIONS.update({"site_delete": site_delete, "site_issue_del": site_issue_del})
 FILE_ACTIONS = {"material_xlsx": material_xlsx, "site_xlsx": site_xlsx}
 
 _api_hr = api_hr
@@ -10063,8 +10112,14 @@ async function siteView(v){
   const draw=(types,sel)=>{$("iss").innerHTML=Object.entries(types).filter(([g,n])=>n.length).map(([g,n])=>{const c=n.filter(x=>sel.includes(x)).length;return `<details class="card" ${c?"open":""}><summary>${esc(g)}${c?` (${c})`:""}</summary>${n.map(x=>`<label class="li"><input type="checkbox" class="iss" value="${esc(x)}" ${sel.includes(x)?"checked":""}><span class="t">${esc(x)}</span></label>`).join("")}</details>`}).join("")};
   const load=async()=>{const d=await hr("site_get",q());const w=[...d.weathers];if(d.weather&&!w.includes(d.weather))w.push(d.weather);
     $("we").innerHTML='<option value="">— ይምረጡ —</option>'+w.map(x=>`<option ${x==d.weather?"selected":""}>${esc(x)}</option>`).join("");
-    draw(d.types,d.issues);$("pr2").value=d.problem;$("pc").textContent=`ፎቶ: ${d.photos}/6 (አንድ በአንድ ይጨምሩ)`;$("ph").value=""};
-  on($("add"),async()=>{const d=await hr("site_issue_add",{...q(),name:$("ni").value});draw(d.types,[...ticked(),d.name]);$("ni").value="";say("✅ ተጨምሮ ተመርጧል። ሪፖርቱን «💾 አስቀምጥ» ይበሉ")});
+    draw(d.types,d.issues);own(d.types);$("pr2").value=d.problem;$("pc").textContent=`ፎቶ: ${d.photos}/6 (አንድ በአንድ ይጨምሩ)`;$("ph").value=""};
+  $("body").insertAdjacentHTML("beforeend",'<details class="card"><summary>🗑 ሰርዝ</summary><button class="sec" id="dph">የመጨረሻውን ፎቶ ሰርዝ</button><button class="sec" id="drp">የዚህን ቀን ሪፖርት ሰርዝ</button><select id="dn"></select><button class="sec" id="dni">ከዝርዝሩ የተመረጠውን ችግር ሰርዝ</button></details>');
+  const own=types=>{$("dn").innerHTML='<option value="">— የተጨመረ ችግር ይምረጡ —</option>'+(types["የተጨመሩ"]||[]).map(x=>`<option>${esc(x)}</option>`).join("")};
+  const wipeSite=(what,msg)=>async()=>{if(!await ask(msg))return;await hr("site_delete",{...q(),what});await load();say("🗑 ተሰርዟል")};
+  on($("dph"),wipeSite("photo","የመጨረሻው ፎቶ ይሰረዝ?"));
+  on($("drp"),wipeSite("report","የዚህ ቀን ሪፖርት ከነፎቶዎቹ ይሰረዝ?"));
+  on($("dni"),async()=>{const name=$("dn").value;if(!name||!await ask(`«${name}» ከዝርዝሩ ይሰረዝ?`))return;const d=await hr("site_issue_del",{...q(),name});draw(d.types,ticked().filter(x=>x!=name));own(d.types);say("🗑 ተሰርዟል")});
+  on($("add"),async()=>{const d=await hr("site_issue_add",{...q(),name:$("ni").value});draw(d.types,[...ticked(),d.name]);own(d.types);$("ni").value="";say("✅ ተጨምሮ ተመርጧል። ሪፖርቱን «💾 አስቀምጥ» ይበሉ")});
   on($("sv"),async()=>{const f=$("ph").files[0];const photo=f?await new Promise(r=>{const x=new FileReader();x.onload=()=>r(x.result.split(",")[1]);x.readAsDataURL(f)}):null;
     await hr("site_save",{...q(),weather:$("we").value,issues:ticked(),problem:$("pr2").value,photo});await load();say("✅ ተቀምጧል")});
   on($("xl"),async()=>{await hr("site_xlsx",q());say("✅ ወደ ቻቱ ተልኳል")});
@@ -10076,6 +10131,18 @@ async function materialView(v){
 """
 HOME_HTML = HOME_HTML.replace("async function loadBase(){", SITE_JS + "\nasync function loadBase(){", 1)
 HOME_HTML = HOME_HTML.replace('["📐 ስታንዳርድ",stdView]', '["📐 ስታንዳርድ",stdView],["📝 የሳይት ሪፖርት",siteView],["🧱 ማቴሪያል ቁጥጥር",materialView]', 1)
+
+# ===== UPDATE-BACK: /app ገጽ (webapp/index.html) ላይ «ተመለስ» =====
+_fix_page_noback = _fix_page
+def _fix_page(page):
+    t = _fix_page_noback(page).decode()
+    btn = ('<button type="button" onclick="location.href=\'/home\'+location.hash" '
+           'style="display:block;width:auto;margin:6px;padding:8px 14px;border-radius:9px;'
+           'border:1px solid #9aa6b877;background:#fff;color:#17202e;font:600 15px system-ui">⬅️ ተመለስ</button>')
+    t, n = re.subn(r"<body[^>]*>", lambda m: m.group(0) + btn, t, count=1)
+    if not n:
+        log.warning("index.html ውስጥ <body> አልተገኘም፤ «ተመለስ» አልተጨመረም")
+    return t.encode()
 
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),

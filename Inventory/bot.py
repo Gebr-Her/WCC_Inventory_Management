@@ -6193,6 +6193,7 @@ def _build_forms():
         name TEXT NOT NULL, mime TEXT NOT NULL, size INT NOT NULL, data BYTEA NOT NULL,
         by_user BIGINT, created_at TIMESTAMP DEFAULT NOW());
     ALTER TABLE fm_takeoff ADD COLUMN IF NOT EXISTS drawing_id INT REFERENCES fm_drawing(id) ON DELETE SET NULL;
+    ALTER TABLE fm_takeoff ADD COLUMN IF NOT EXISTS merged TEXT;
     """
     SCHEMA += """
     ALTER TABLE boq_entries DROP CONSTRAINT IF EXISTS boq_entries_qty_check;
@@ -6916,11 +6917,34 @@ def _build_forms():
         return out
 
 
+    def merge_marked(ws, marks):
+        """በመጀመሪያው ፋይል ተዋህደው የነበሩ ሴሎችን መልሶ ያዋህዳል፤ የተለየ መጠን ያለው ሴል አይጠፋም"""
+        for (col, _), rows in marks.items():
+            runs = []
+            for r in sorted(rows):
+                value = ws.cell(r, col).value
+                if runs and r == runs[-1][1] + 1 and value in (None, "", ws.cell(runs[-1][0], col).value):
+                    runs[-1][1] = r
+                else:
+                    runs.append([r, r])
+            for a, b in runs:
+                if a == b:
+                    continue
+                text_ = str(ws.cell(a, col).value or "")
+                ws.merge_cells(start_row=a, end_row=b, start_column=col, end_column=col)
+                ws.cell(a, col).alignment = Alignment(wrap_text=True, vertical="top")
+                if col == 2:          # Excel የተዋሃደ ሴል ቁመት በራሱ አያሰፋም
+                    need_h = 15 * (len(text_) // 40 + text_.count("\n") + 1)
+                    have = sum(ws.row_dimensions[i].height or 15 for i in range(a, b + 1))
+                    if need_h > have:
+                        ws.row_dimensions[b].height = min(409, (ws.row_dimensions[b].height or 15) + need_h - have)
+
+
     def takeoff_xlsx(pid, day):
         from openpyxl.drawing.image import Image as XlImage
         name, info = context(pid)
         recs = query("""SELECT i.boq_no, i.boq_name, i.item_no, i.description, i.unit,
-                            t.location, t.t, t.l, t.w, t.h, e.qty, e.day, t.drawing_id, d.name AS drawing
+                            t.location, t.t, t.l, t.w, t.h, e.qty, e.day, t.drawing_id, d.name AS drawing, t.merged
                         FROM fm_takeoff t JOIN boq_entries e ON e.id=t.entry_id
                         LEFT JOIN fm_drawing d ON d.id=t.drawing_id
                         JOIN boq_items i ON i.id=e.item_id
@@ -6959,6 +6983,7 @@ def _build_forms():
             row_out(ws, 8, ["Item No.", "Work Description", "Unit", "Sketch", "T", "L/D/A", "W", "H", "Qty", "Remark"],
                     True, HEAD)
             r = 9
+            marks = {}          # (አምድ፣ መለያ) → ረድፎች
             for item_no, lines in its.items():
                 for i, x in enumerate(lines):
                     dims = [None if x[k] is None else float(x[k]) for k in ("t", "l", "w", "h")]
@@ -6981,12 +7006,18 @@ def _build_forms():
                     if i == 0:
                         for col in (1, 2, 3):
                             ws.cell(r, col).font = BOLD
+                    for f, gid in json.loads(x.get("merged") or "{}").items():
+                        col = {"no": 1, "desc": 2, "unit": 3, "sketch": 4, "t": 5, "l": 6, "w": 7,
+                               "h": 8, "qty": 9}.get(f)
+                        if col:
+                            marks.setdefault((col, gid), []).append(r)
                     sketch(ws, r, x["drawing_id"])
                     # ስዕል ያለበት መስመር ላይ ረጅም ዲስክሪፕሽን እንዳይቆረጥ
                     if i == 0 and ws.row_dimensions[r].height:
                         need_h = 15 * (len(text_) // 40 + text_.count("\n") + 1)
                         ws.row_dimensions[r].height = min(409, max(ws.row_dimensions[r].height, need_h))
                     r += 1
+            merge_marked(ws, marks)
             signatures(ws, r + 1, info)
         return wb
 
@@ -7418,7 +7449,7 @@ def _build_xls():
     def read_pay(wb):
         """ሁሉንም ሺቶች ያነባል (ዋና፣ Exceeding፣ Additional)። ርዕሱ እስከ 60ኛ ረድፍ ድረስ፣ በአንድ ወይም በሁለት ረድፍ ሊሆን ይችላል።
         Additional በአንድ ሺት ተሰብስቦ፣ በየቢሉ ለብቻው ወይም በቢሉ ሺት ውስጥ እንደ ክፍል ሊቀርብ ይችላል።"""
-        out, found = [], False
+        out, found, dropped = [], False, []          # dropped: መጠን እያላቸው ያልተነበቡ ረድፎች
         for ws in wb.worksheets:
             if ws.sheet_state != "visible" or "summ" in ws.title.lower():
                 continue
@@ -7485,12 +7516,22 @@ def _build_xls():
                         m = re.match(r"(?i)\s*(?:bill|boq|ቢል)\s*(?:no|ቁጥር)?\s*[.:፦#-]*\s*(\d+)", v)
                         if m:
                             heading, kind = m.group(1), sheet_kind
-                        elif re.fullmatch(r"(additional|extra|ተጨማሪ)( works?| ሥራ| ሥራዎች)?", spell(v)):
+                        elif re.match(r"(additional|extra|ተጨማሪ)( (works?|items?|ሥራ|ሥራዎች)\b|$)", spell(v)):
                             kind = "extra"
                 try:
                     qty, now = signed(r, "before"), signed(r, "current")
-                except Bad:
+                except Bad as e:
+                    dropped.append(f"{ws.title.strip()} ረድፍ {i} ({e})")
                     continue
+                # በ Additional ላይ በአይተም ትራንስፈር የመጣ፣ ዋጋ ያለው ሥራ (መለኪያ/ቁጥር ባይኖረውም ይወሰዳል)
+                try:
+                    price = signed(r, "rate")
+                except Bad:
+                    price = 0.0
+                moved_in = bool(kind == "extra" and price and (qty or now) and re.search(
+                    r"(?i)transfer", f"{no} {txt(r, 'desc')} {txt(r, 'remark')}"))
+                if moved_in and not any(ch.isdigit() for ch in no):
+                    no = f"R{i}"
                 if not qty and not now and not (no and unit):
                     continue                  # የክፍል ርዕስ፣ ድምርና የፊርማ ረድፎች
                 if no and not any(ch.isdigit() for ch in no) and len(no) > 4:
@@ -7499,13 +7540,15 @@ def _build_xls():
                     continue                  # ድምር ረድፍ
                 if not no:
                     if not unit or not (qty or now):
+                        if qty or now:
+                            dropped.append(f"{ws.title.strip()} ረድፍ {i} (አይተም ቁጥር/መለኪያ የለውም)")
                         continue              # አይተም ያልሆነ (የጎን ስሌት)
                     no = f"R{i}"              # አይተም ቁጥር ያልተጻፈለት እውነተኛ ሥራ
                 key = (heading if kind == "extra" else "", norm(no))
                 nth[key] = nth.get(key, 0) + 1
                 out.append((f"{ws.title} / {i}", {**r, "_ctx": context, "_kind": kind, "_exceed": kind == "exceed",
                                                   "_heading": heading, "_sheet": ws.title, "_row": i,
-                                                  "_nth": nth[key], "_prev": qty, "_cur": now,
+                                                  "_nth": nth[key], "_prev": qty, "_cur": now, "_dropped": dropped,
                                                   "_no": no, "_bill": sheet_bill}))
         return out if found else None
 
@@ -7840,8 +7883,9 @@ def _build_xls():
 
 
     class LightSheet:
-        def __init__(self, ws, images):
+        def __init__(self, ws, images, merges=()):
             self.ws, self.title, self.sheet_state, self._images = ws, ws.title, ws.sheet_state, images
+            self.merges = merges
 
         def iter_rows(self, **kw):
             return self.ws.iter_rows(**kw)
@@ -7886,6 +7930,26 @@ def _build_xls():
         return result
 
 
+    def sheet_merges(archive):
+        """{የሺት ስም: [(min_col, min_row, max_col, max_row)]} — መርጅ የሆኑ ሴሎች (read_only ንባብ አያሳያቸውም)"""
+        import posixpath
+        import xml.etree.ElementTree as ET
+        from openpyxl.utils.cell import range_boundaries
+        rid = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+        links = {}
+        for r in ET.fromstring(archive.read("xl/_rels/workbook.xml.rels")):
+            t = r.get("Target", "")
+            links[r.get("Id")] = t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join("xl", t))
+        result = {}
+        for sh in ET.fromstring(archive.read("xl/workbook.xml")).iter(
+                "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"):
+            part = links.get(sh.get(rid + "id"), "")
+            if part in archive.namelist():
+                result[sh.get("name")] = [range_boundaries(m.group(1).decode()) for m in re.finditer(
+                    rb'<(?:\w+:)?mergeCell\s+ref="([A-Z]+\d+:[A-Z]+\d+)"', archive.read(part))]
+        return result
+
+
     def light_workbook(content):
         import zipfile
         try:
@@ -7899,12 +7963,13 @@ def _build_xls():
                     dst.writestr(name, slim_styles(data) if name == "xl/styles.xml" else data)
             wb = load_workbook(slim, read_only=True, data_only=True, keep_links=False)
             pictures = sheet_pictures(archive)
+            merges = sheet_merges(archive)
         except (zipfile.BadZipFile, KeyError):
             raise B["BizError"]("ፋይሉ አልተነበበም፤ በ Excel ከፍተው .xlsx አድርገው Save ያድርጉ")
         sheets = []
         for ws in wb.worksheets:
             ws.reset_dimensions()
-            sheets.append(LightSheet(ws, pictures.get(ws.title, [])))
+            sheets.append(LightSheet(ws, pictures.get(ws.title, []), merges.get(ws.title, [])))
         return SimpleNamespace(worksheets=sheets)
 
 
@@ -7980,6 +8045,18 @@ def _build_xls():
             for b in blocks:
                 if not b["lines"] and "own" in b:
                     b["lines"].append(b.pop("own"))
+            tall = [m for m in getattr(ws, "merges", ()) if m[3] > m[1] and m[1] > start]
+            for x in (x for b in blocks for x in b["lines"]):
+                x["merged"] = {}
+                for f, k in cols.items():
+                    hit = next((m for m in tall if m[0] <= k + 1 <= m[2] and m[1] <= x["row"] <= m[3]), None)
+                    if not hit:
+                        continue
+                    x["merged"]["no" if f == "item_no" else f] = f"{hit[0]},{hit[1]},{hit[2]},{hit[3]}"
+                    if f == "day" and x["row"] > hit[1]:       # የተዋሃደ ቀን ለሁሉም ረድፎች
+                        top = grid[hit[1] - 1]
+                        if k < len(top):
+                            x["r"]["day"] = top[k]
             sheets.append({"sheet": ws.title, "ws": ws, "start": start, "context": context, "blocks": blocks})
         return sheets or None
 
@@ -8059,6 +8136,7 @@ def _build_xls():
             new += 1
 
         lines = drawings = lost_total = loose = 0
+        groups = {}          # (ሺት፣ የተዋሃደ ቦታ) → መለያ
         for sh, found, images, lost in plan:
             lost_total += lost
             blocks = sh["blocks"]
@@ -8083,8 +8161,10 @@ def _build_xls():
                     cur.execute("UPDATE boq_items SET is_hidden=FALSE WHERE id=%s", (item["id"],))
                 for i, x in enumerate(b["lines"]):
                     eid = add_done(cur, uid, item["id"], x["qty"], day(x["r"]))
-                    cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id)
-                                   VALUES (%s,%s,%s,%s,%s,%s,%s)""", (eid, x["loc"], *x["dims"], linked.get(i)))
+                    merged = {f: groups.setdefault((sh["sheet"], ref), eid) for f, ref in x.get("merged", {}).items()}
+                    cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id, merged)
+                                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                (eid, x["loc"], *x["dims"], linked.get(i), json.dumps(merged) if merged else None))
                     lines += 1
         msg = f"ፕሮጀክት «{project['name']}»፦ {lines} ልኬቶች፣ {drawings} ስኬች"
         if errors:
@@ -8170,7 +8250,9 @@ def _build_xls():
 
         totals, seen, absent, skipped, rates = {}, set(), [], [], []
         sums = {k: [0.0, 0.0] for k in ("main", "exceed", "extra")}
-        moves, added = [], 0
+        system = {k: [0.0, 0.0] for k in ("main", "exceed", "extra")}   # ፔመንት ስክሪኑ የሚያሳየው
+        moves, added, no_rate = [], 0, []
+        used_extra = {}          # በዚህ ፋይል የተወሰደ Additional አይተም → ዋጋው
 
         def put(item_id, kind, prev, now):
             old = totals.setdefault(item_id, [0.0, 0.0])
@@ -8196,13 +8278,23 @@ def _build_xls():
                 lead = re.match(r"\D*?(\d+)", r["_sheet"])
                 bill = (txt(r, "boq_no") or r["_heading"] or r["_ctx"].get("boq_no")
                         or (lead.group(1) if lead else "ተጨማሪ"))
-                label = extra_label(no) + (f" ({r['_nth']})" if r["_nth"] > 1 else "")
-                hit = [i for i in mine if i["is_extra"] and norm(i["boq_no"]) == norm(bill)
-                       and norm(i["item_no"]) == norm(label)]
+                first = extra_label(no) + (f" ({r['_nth']})" if r["_nth"] > 1 else "")
+                label, extra_no = first, 1
+                while True:          # ዋጋው የተለየ ከሆነ ለብቻው ይመዘገባል፤ በሌላ ዋጋ ላይ አይደመርም
+                    hit = [i for i in mine if i["is_extra"] and norm(i["boq_no"]) == norm(bill)
+                           and norm(i["item_no"]) == norm(label)]
+                    if not hit or not (prev or now) or hit[0]["id"] not in used_extra:
+                        break
+                    if not rate or abs(used_extra[hit[0]["id"]] - rate) < 0.005:
+                        break
+                    extra_no += 1
+                    label = f"{first} [{extra_no}]"
                 if hit:
                     item = hit[0]
                     item_id = item["id"]
-                    cur.execute("UPDATE boq_items SET rate=%s WHERE id=%s", (rate, item_id))
+                    if rate:          # ባዶ ዋጋ የተቀመጠውን አያጠፋም
+                        cur.execute("UPDATE boq_items SET rate=%s WHERE id=%s", (rate, item_id))
+                        item["rate"] = rate
                 else:
                     if not prev and not now:
                         continue
@@ -8213,9 +8305,17 @@ def _build_xls():
                                        qty, rate, is_extra) VALUES (%s,%s,%s,%s,%s,%s,0,%s,TRUE) RETURNING id""",
                                 (project["id"], bill, name, label, desc, (txt(r, "unit") or "-")[:30], rate))
                     item_id = cur.fetchone()["id"]
-                    mine.append({"id": item_id, "boq_no": bill, "boq_name": name, "item_no": label,
-                                 "description": desc, "rate": rate, "is_extra": True})
+                    item = {"id": item_id, "boq_no": bill, "boq_name": name, "item_no": label,
+                            "description": desc, "rate": rate, "is_extra": True}
+                    mine.append(item)
                     added += 1
+                if prev or now:
+                    saved_rate = float(item.get("rate") or 0)
+                    used_extra[item_id] = saved_rate
+                    system["extra"][0] += prev * saved_rate
+                    system["extra"][1] += now * saved_rate
+                    if not saved_rate:
+                        no_rate.append(where)
                 source = transfer_source(txt(r, "remark"))
                 if source:
                     moves.append((source, item_id))
@@ -8252,6 +8352,8 @@ def _build_xls():
                 seen.add((item["id"], kind))
                 if rate and abs(rate - float(item["rate"])) > 0.01:
                     rates.append(f"{item['boq_no']}/{item['item_no']}: ፋይል {rate:,.2f} · ሲስተም {float(item['rate']):,.2f}")
+                system[kind][0] += prev * float(item["rate"])
+                system[kind][1] += now * float(item["rate"])
             put(item["id"], kind, prev, now)
 
         if not totals and not absent:
@@ -8288,6 +8390,18 @@ def _build_xls():
         msg += "\n\nየፋይሉ ድምር (መጠን × ዋጋ፣ ያለ ቫት)\n" + "\n".join(
             f"• {label}: Previous {sums[k][0]:,.2f} · Current {sums[k][1]:,.2f}"
             for k, label in (("main", "ዋና"), ("exceed", "Exceeding"), ("extra", "Additional")))
+        msg += "\n\nሲስተሙ የመዘገበው: Previous {:,.2f} · Current {:,.2f}".format(
+            sum(v[0] for v in system.values()), sum(v[1] for v in system.values()))
+        gaps = [f"{label} (Previous {sums[k][0] - system[k][0]:,.2f} · Current {sums[k][1] - system[k][1]:,.2f})"
+                for k, label in (("main", "ዋና"), ("exceed", "Exceeding"), ("extra", "Additional"))
+                if abs(sums[k][0] - system[k][0]) > 1 or abs(sums[k][1] - system[k][1]) > 1]
+        if gaps:
+            msg += "\n⚠️ ከፋይሉ ጋር ያለው ልዩነት: " + "፣ ".join(gaps)
+        if no_rate:
+            msg += f"\n⚠️ ዋጋ ያልተነበበላቸው {len(no_rate)} Additional ረድፎች: " + "፣ ".join(no_rate[:10])
+        dropped = rows[0][1].get("_dropped") or []
+        if dropped:
+            msg += f"\n⚠️ መጠን እያላቸው ያልተወሰዱ {len(dropped)} ረድፎች: " + "፣ ".join(dropped[:10])
         if added:
             msg += f"\n➕ {added} Additional አይተሞች ተመዝግበዋል"
         if moved:

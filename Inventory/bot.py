@@ -4622,7 +4622,7 @@ async function projectNames(v){
 
 function home(v){
   if(!META.is_admin&&!STORES.length)return outsiderHome(v);
-  const list=[["🏬 ስቶር",storeMenu],["🗓 አክሽን ፕላን",apView],["🏗 ፕሮጀክት",projectMenu],["🧾 ሰነዶች<br><small>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</small>","/forms"],["📈 ሪፖርት",reportMenu]];
+  const list=[["🏬 ስቶር",storeMenu],["🗓 አክሽን ፕላን",apView],["🏗 ፕሮጀክት",projectMenu],["🧾 ሰነዶች<br><small>ቴክ ኦፍ · ፔመንት · ፔቲ ካሽ</small>","/forms"],["💼 ፋይናንስ","/finance"],["📈 ሪፖርት",reportMenu]];
   if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
   menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
 const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
@@ -5744,6 +5744,7 @@ async def main():
     web_app = web.Application(middlewares=[perm_mw], client_max_size=12 * 1024 * 1024)   # ድሮይንግ ለመጫን
     register_web(globals(), web_app, bot_app)    # /web — ከ forms.register በፊት መሆን አለበት
     forms.register(globals(), web_app)    # ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ (ሰንጠረዦቹንም ይፈጥራል)
+    finance.register(globals(), web_app)
     xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
     xls.register_upload(web_app)          # ትልቅ ቴክ ኦፍ በዌብ መጫን
     await bot_app.initialize()
@@ -9267,6 +9268,306 @@ def _build_xls():
 
 xls = _build_xls()
 
+# ============================== ፋይናንስ (ሚኒ አፕ: /finance) ==============================
+# ጥያቄ → ኮንትራት አስተዳደር + ኮንስትራክሽን ፊርማ → ፋይናንስ መልቀቅ → ማወራረድ፤ ደመወዝ
+def _build_finance():
+    from types import SimpleNamespace
+    from openpyxl import Workbook
+
+    A = {}
+    SCHEMA = """
+    CREATE TABLE IF NOT EXISTS fin_req (id SERIAL PRIMARY KEY, project_id INT NOT NULL, year INT, month INT,
+      asked NUMERIC(16,2), ca_amt NUMERIC(16,2), ca_by BIGINT, cons_amt NUMERIC(16,2), cons_by BIGINT,
+      returned TEXT, by_user BIGINT, at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS fin_move (id SERIAL PRIMARY KEY, project_id INT NOT NULL, req_id INT,
+      kind TEXT NOT NULL, amount NUMERIC(16,2) NOT NULL, ref TEXT, by_user BIGINT, at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS fin_bank (employee_id INT PRIMARY KEY, account TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS fin_salary (id SERIAL PRIMARY KEY, project_id INT NOT NULL, employee_id INT NOT NULL,
+      year INT, month INT, days INT, amount NUMERIC(14,2), ref TEXT, paid_at TIMESTAMPTZ, UNIQUE (employee_id, year, month));
+    """
+
+    def q(sql, p=()):
+        with A["db"]() as c:
+            cur = c.cursor()
+            cur.execute(sql, p)
+            return cur.fetchall() if cur.description else []
+
+    def bad(msg):
+        raise A["BizError"](msg)
+
+    def can(uid, key):          # የዋና መ/ቤት ፈቃድ
+        return A["is_admin"](uid) or any(A["_tick"](r, key) for r in A["_memberships"](uid).values())
+
+    def can_project(uid, pid, key):
+        role = A["_project_role"](uid, pid)
+        return role == "admin" or bool(role and A["_tick"](getattr(role, "base", role), key))
+
+    def money(v):
+        try:
+            n = round(float(v), 2)
+        except (TypeError, ValueError):
+            bad("ብር ያስገቡ")
+        if not 0 < n < 1e13:
+            bad("ብሩ ከዜሮ መብለጥ አለበት")
+        return n
+
+    def outstanding(pid):
+        return float(q("""SELECT COALESCE(SUM(CASE WHEN kind='rel' THEN amount ELSE -amount END),0) AS n
+                          FROM fin_move WHERE project_id=%s""", (pid,))[0]["n"])
+
+    def projects(uid):
+        central = any(can(uid, k) for k in ("fin_ca.write", "fin_cons.write", "fin_pay.write"))
+        return [p for p in q("SELECT id, name FROM hr_projects WHERE active ORDER BY name")
+                if central or can_project(uid, p["id"], "cash.view")]
+
+    def listing(uid, b):
+        ps = projects(uid)
+        names = {p["id"]: p["name"] for p in ps}
+        rows = q("""SELECT r.*, COALESCE((SELECT SUM(amount) FROM fin_move m WHERE m.req_id=r.id),0) AS released
+                    FROM fin_req r WHERE project_id = ANY(%s) ORDER BY id DESC LIMIT 100""", (list(names),))
+        for r in rows:
+            r["project"] = names[r["project_id"]]
+            r["outstanding"] = outstanding(r["project_id"])
+            r["done"] = q("""SELECT COALESCE(SUM(e.qty*i.rate),0) AS n FROM boq_entries e JOIN boq_items i ON i.id=e.item_id
+                             WHERE i.project_id=%s AND e.kind='done' AND NOT i.is_hidden""", (r["project_id"],))[0]["n"]
+            r["total_released"] = q("SELECT COALESCE(SUM(amount),0) AS n FROM fin_move WHERE project_id=%s AND kind='rel'",
+                                    (r["project_id"],))[0]["n"]
+            r["lines"] = q("""SELECT name, amount FROM fm_cash WHERE project_id=%s AND year=%s AND month=%s
+                              AND kind='req' ORDER BY id""", (r["project_id"], r["year"], r["month"]))
+        for p in ps:
+            p["outstanding"] = outstanding(p["id"])
+        return {"projects": ps, "rows": rows, "can": {k: can(uid, f"fin_{k}.write") for k in ("ca", "cons", "pay")}}
+
+    def submit(uid, b):
+        pid, y, m = int(b["project_id"]), int(b["year"]), int(b["month"])
+        if not can_project(uid, pid, "cash.write"):
+            bad("ፈቃድ የለዎትም")
+        if outstanding(pid) > 0:
+            bad(f"ያልተወራረደ {outstanding(pid):,.2f} ብር አለ። መጀመሪያ ያወራርዱ")
+        if q("SELECT 1 FROM fin_req WHERE project_id=%s AND year=%s AND month=%s AND returned IS NULL", (pid, y, m)):
+            bad("የዚህ ወር ጥያቄ ቀድሞ ተልኳል")
+        total = q("SELECT COALESCE(SUM(amount),0) AS n FROM fm_cash WHERE project_id=%s AND year=%s AND month=%s AND kind='req'",
+                  (pid, y, m))[0]["n"]
+        if total <= 0:
+            bad("በፔቲ ካሽ / ሰራተኛ ክፍያ ፎርም ላይ ለዚህ ወር ጥያቄ አልገባም")
+        q("INSERT INTO fin_req (project_id, year, month, asked, by_user) VALUES (%s,%s,%s,%s,%s)", (pid, y, m, total, uid))
+
+    def request_row(b):
+        r = q("SELECT * FROM fin_req WHERE id=%s AND returned IS NULL", (int(b["id"]),))
+        return r[0] if r else bad("ጥያቄው አልተገኘም")
+
+    def sign(uid, b):
+        who = b.get("who")
+        if who not in ("ca", "cons") or not can(uid, f"fin_{who}.write"):
+            bad("ፈቃድ የለዎትም")
+        r = request_row(b)
+        if q("SELECT 1 FROM fin_move WHERE req_id=%s", (r["id"],)):
+            bad("ገንዘብ ከተለቀቀ በኋላ ፊርማ አይቀየርም")
+        q(f"UPDATE fin_req SET {who}_amt=%s, {who}_by=%s WHERE id=%s", (money(b.get("amount")), uid, r["id"]))
+
+    def send_back(uid, b):
+        if not any(can(uid, f"fin_{k}.write") for k in ("ca", "cons", "pay")):
+            bad("ፈቃድ የለዎትም")
+        r = request_row(b)
+        if q("SELECT 1 FROM fin_move WHERE req_id=%s", (r["id"],)):
+            bad("ገንዘብ የተለቀቀበት ጥያቄ አይመለስም")
+        reason = str(b.get("reason") or "").strip()[:300] or bad("ምክንያት ይጻፉ")
+        q("UPDATE fin_req SET returned=%s WHERE id=%s", (reason, r["id"]))
+
+    def release(uid, b):
+        if not can(uid, "fin_pay.write"):
+            bad("ፈቃድ የለዎትም")
+        r = request_row(b)
+        if not (r["ca_by"] and r["cons_by"]):
+            bad("ሁለቱም የስራ ሂደቶች አልፈረሙም")
+        ref = str(b.get("ref") or "").strip()[:100] or bad("የባንክ ማጣቀሻ ይጻፉ")
+        q("INSERT INTO fin_move (project_id, req_id, kind, amount, ref, by_user) VALUES (%s,%s,'rel',%s,%s,%s)",
+          (r["project_id"], r["id"], money(b.get("amount")), ref, uid))
+
+    def settle(uid, b):
+        if not can(uid, "fin_ca.write"):
+            bad("ማወራረድ የሚያረጋግጠው ኮንትራት አስተዳደር ነው")
+        pid, n = int(b["project_id"]), money(b.get("amount"))
+        if n > outstanding(pid) + 0.001:
+            bad("ካልተወራረደው ይበልጣል")
+        q("INSERT INTO fin_move (project_id, kind, amount, by_user) VALUES (%s,'set',%s,%s)", (pid, n, uid))
+
+    def sal_key(uid, b, write=False):
+        pid, y, m = int(b["project_id"]), int(b["year"]), int(b["month"])
+        if not (can(uid, "fin_pay.write") or can_project(uid, pid, "cash.write")):
+            bad("ፈቃድ የለዎትም")
+        if not (2000 <= y <= 2100 and 1 <= m <= 13):
+            bad("ወሩ ወይም ዓ.ም ልክ አይደለም")
+        return pid, y, m
+
+    def sal_rows(pid, y, m):
+        return q("""SELECT s.employee_id, e.full_name AS name, e.phone, s.days, s.amount, s.paid_at, b.account
+                    FROM fin_salary s JOIN hr_employees e ON e.id=s.employee_id
+                    LEFT JOIN fin_bank b ON b.employee_id=s.employee_id
+                    WHERE s.project_id=%s AND s.year=%s AND s.month=%s ORDER BY e.full_name""", (pid, y, m))
+
+    def sal_prepare(uid, b):
+        pid, y, m = sal_key(uid, b)
+        if not b.get("start") or not b.get("end"):
+            bad("የክትትሉን መጀመሪያ እና መጨረሻ ቀን ይምረጡ")
+        q("""INSERT INTO fin_salary (project_id, employee_id, year, month, days, amount)
+             SELECT e.project_id, e.id, %s, %s, COUNT(a.id),
+                    e.salary + e.per_diem * COUNT(a.id) + e.allowance
+             FROM hr_employees e LEFT JOIN hr_attendance a ON a.employee_id=e.id
+                  AND a.status IN ('present','late') AND a.day BETWEEN %s AND %s
+             WHERE e.project_id=%s AND e.active GROUP BY e.id
+             HAVING e.salary + e.per_diem * COUNT(a.id) + e.allowance > 0
+             ON CONFLICT (employee_id, year, month) DO UPDATE SET days=EXCLUDED.days, amount=EXCLUDED.amount
+             WHERE fin_salary.paid_at IS NULL""", (y, m, b["start"], b["end"], pid))
+        return {"rows": sal_rows(pid, y, m)}
+
+    def sal_list(uid, b):
+        return {"rows": sal_rows(*sal_key(uid, b))}
+
+    def sal_account(uid, b):
+        pid, y, m = sal_key(uid, b)
+        eid = int(b["employee_id"])
+        if not q("SELECT 1 FROM hr_employees WHERE id=%s AND project_id=%s", (eid, pid)):
+            bad("ሰራተኛው አልተገኘም")
+        acc = str(b.get("account") or "").strip()
+        if not (acc.isdigit() and 6 <= len(acc) <= 20):
+            bad("የሂሳብ ቁጥር ከ6 እስከ 20 አሃዝ ይሁን")
+        q("""INSERT INTO fin_bank VALUES (%s,%s) ON CONFLICT (employee_id) DO UPDATE SET account=EXCLUDED.account""", (eid, acc))
+        return {"rows": sal_rows(pid, y, m)}
+
+    def sal_xlsx(uid, b):
+        if not can(uid, "fin_pay.write"):
+            bad("ፈቃድ የለዎትም")
+        rows = [r for r in sal_rows(*sal_key(uid, b)) if r["account"] and not r["paid_at"]]
+        if not rows:
+            bad("የሂሳብ ቁጥር ያለው ያልተከፈለ ሰራተኛ የለም")
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["ስም", "የሂሳብ ቁጥር", "ቀን", "ብር"])
+        for r in rows:
+            n = r["name"]
+            ws.append(["'" + n if n.startswith(("=", "+", "-", "@")) else n, r["account"], r["days"], float(r["amount"])])
+        ws.append(["ድምር", None, None, sum(float(r["amount"]) for r in rows)])
+        for col in "ABCD":
+            ws.column_dimensions[col].width = 26
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()
+
+    async def sal_paid(uid, b, bot):
+        if not can(uid, "fin_pay.write"):
+            bad("ፈቃድ የለዎትም")
+        pid, y, m = sal_key(uid, b)
+        ref = str(b.get("ref") or "").strip()[:100] or bad("የባንክ ማጣቀሻ ይጻፉ")
+        paid = q("""UPDATE fin_salary s SET paid_at=now(), ref=%s FROM hr_employees e, fin_bank k
+                    WHERE e.id=s.employee_id AND k.employee_id=s.employee_id AND s.project_id=%s AND s.year=%s
+                    AND s.month=%s AND s.paid_at IS NULL RETURNING e.phone, s.amount""", (ref, pid, y, m))
+        tail = lambda p: "".join(c for c in str(p or "") if c.isdigit())[-9:]
+        ids = {tail(u["phone"]): u["tg_id"] for u in q("SELECT tg_id, phone FROM users WHERE phone IS NOT NULL")}
+        sent = 0
+        for r in paid:
+            to = ids.get(tail(r["phone"])) if len(tail(r["phone"])) == 9 else None
+            if to:
+                try:
+                    await bot.send_message(to, f"💰 የ{m}/{y} ደመወዝዎ {float(r['amount']):,.2f} ብር ተልኳል።")
+                    sent += 1
+                except Exception:
+                    A["log"].exception("የደመወዝ ማሳወቂያ")
+        return {"paid": len(paid), "sent": sent, "rows": sal_rows(pid, y, m)}
+
+    def report(uid):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Finance"
+        ws.append(["ፕሮጀክት", "የተጠየቀ", "የተለቀቀ", "የተወራረደ", "ያልተወራረደ"])
+        for p in projects(uid):
+            a = q("SELECT COALESCE(SUM(asked),0) AS n FROM fin_req WHERE project_id=%s AND returned IS NULL", (p["id"],))[0]["n"]
+            t = {x["kind"]: float(x["n"]) for x in q("SELECT kind, SUM(amount) AS n FROM fin_move WHERE project_id=%s GROUP BY kind", (p["id"],))}
+            name = p["name"] if not p["name"].startswith(("=", "+", "-", "@")) else "'" + p["name"]
+            ws.append([name, float(a), t.get("rel", 0), t.get("set", 0), t.get("rel", 0) - t.get("set", 0)])
+        for col in "ABCDE":
+            ws.column_dimensions[col].width = 24
+            for c in ws[col][1:]:
+                c.number_format = "#,##0.00"
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()
+
+    HTML = """<!doctype html><html lang="am"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <script src="https://telegram.org/js/telegram-web-app.js"></script><style>
+    body{font:15px system-ui;margin:12px;background:var(--tg-theme-bg-color,#f4f6fa);color:var(--tg-theme-text-color,#17202e)}
+    input,select,button{width:100%;box-sizing:border-box;font:inherit;padding:10px;margin:4px 0;border-radius:8px;border:1px solid #8886}
+    button{background:var(--tg-theme-button-color,#2563eb);color:#fff;border:0}.c{border:1px solid #8886;border-radius:10px;padding:10px;margin:10px 0}</style></head><body>
+    <button onclick="location.href='/home'+location.hash">⬅️ ተመለስ</button>
+    <div class="c"><b>አዲስ ጥያቄ ወደ ፋይናንስ</b><select id="p"></select><input id="y" type="number" placeholder="ዓ.ም"><input id="m" type="number" placeholder="ወር (1-13)">
+    <button onclick="go('submit',{project_id:p.value,year:y.value,month:m.value})">ላክ</button></div>
+    <div class="c"><b>💰 ደመወዝ</b> <small>(ፕሮጀክት፣ ዓ.ም እና ወር ከላይ ይምረጡ)</small><br>ክትትል ከ<input id="d1" type="date">እስከ<input id="d2" type="date">
+    <button onclick="sal('sal_prepare',{start:d1.value,end:d2.value})">ከክትትል አዘጋጅ</button><button onclick="sal('sal_list')">ዝርዝር አሳይ</button>
+    <button onclick="sal('sal_xlsx')">🏦 የባንክ ኤክሴል</button><input id="sref" placeholder="የባንክ ማጣቀሻ">
+    <button onclick="confirm('ባንኩ ከፍሏል?')&&sal('sal_paid',{ref:sref.value})">✅ ተከፍሏል በል</button><div id="slist"></div></div>
+    <button onclick="go('export')">📊 ሪፖርት በኤክሴል</button><div id="list"></div><script>
+    const tg=window.Telegram&&Telegram.WebApp;tg&&tg.expand();
+    const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),f=n=>n==null?"—":(+n).toLocaleString("en-US");
+    async function api(a,b={}){const r=await fetch("/api/fin/"+a,{method:"POST",headers:{"Content-Type":"application/json","X-Init-Data":tg?tg.initData:""},body:JSON.stringify(b)});
+    const j=await r.json().catch(()=>({error:"ከቴሌግራም ቦቱ ውስጥ ይክፈቱ"}));if(!r.ok){alert(j.error);throw 0}return j}
+    async function go(a,b){await api(a,b);if(a=="export")alert("✅ በቴሌግራም ተልኳል");else load()}
+    function ask(a,b,key,label){const v=prompt(label);if(v)go(a,{...b,[key]:v})}
+    const btn=(t,a,b,k,l)=>`<button onclick='ask("${a}",${JSON.stringify(b)},"${k}","${l}")'>${t}</button>`;
+    async function load(){const d=await api("list");const keep=p.value;
+    p.innerHTML=d.projects.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("");if(keep)p.value=keep;
+    list.innerHTML=(d.can.ca?d.projects.filter(x=>x.outstanding>0).map(x=>`<div class="c">${esc(x.name)}<br>ያልተወራረደ፦ <b>${f(x.outstanding)}</b>${btn("ማወራረድ አረጋግጥ","settle",{project_id:x.id},"amount","የተወራረደ ብር")}</div>`).join(""):"")+
+    d.rows.map(r=>{const i={id:r.id},open=!r.returned;return `<div class="c"><b>${esc(r.project)}</b> · ${r.month}/${r.year}<br>የተሰራ ስራ ዋጋ፦ ${f(r.done)}<br>እስካሁን የተለቀቀ፦ ${f(r.total_released)}<br>የተጠየቀ፦ ${f(r.asked)}<br>ኮንትራት አስተዳደር፦ ${f(r.ca_amt)}<br>ኮንስትራክሽን፦ ${f(r.cons_amt)}<br>የተለቀቀ፦ ${f(r.released)}<br>ያልተወራረደ፦ ${f(r.outstanding)}
+    <details><summary>ዝርዝር</summary>${r.lines.map(l=>esc(l.name)+" — "+f(l.amount)).join("<br>")}</details>${r.returned?"↩️ ተመልሷል፦ "+esc(r.returned):""}
+    ${open&&!+r.released&&d.can.ca?btn("ኮንትራት አስተዳደር ፈርም","sign",{...i,who:"ca"},"amount","ይለቀቅለት የሚሉት ብር"):""}
+    ${open&&!+r.released&&d.can.cons?btn("ኮንስትራክሽን ፈርም","sign",{...i,who:"cons"},"amount","ይለቀቅለት የሚሉት ብር"):""}
+    ${open&&r.ca_by&&r.cons_by&&d.can.pay?`<input id="ref${r.id}" placeholder="የባንክ ማጣቀሻ"><button onclick='ask("release",{id:${r.id},ref:document.getElementById("ref${r.id}").value},"amount","የሚለቀቀው ብር")'>💸 ገንዘብ ልቀቅ</button>`:""}
+    ${open&&!+r.released&&(d.can.ca||d.can.cons||d.can.pay)?btn("↩️ መልስ","send_back",i,"reason","ምክንያት"):""}</div>`}).join("")}
+    async function sal(a,x={}){const d=await api(a,{project_id:p.value,year:y.value,month:m.value,...x});
+    if(a=="sal_xlsx")return alert("✅ በቴሌግራም ተልኳል");if(a=="sal_paid")alert("ተከፍሏል፦ "+d.paid+"፤ ማሳወቂያ የደረሳቸው፦ "+d.sent);
+    slist.innerHTML=d.rows.map(r=>`<div class="c">${esc(r.name)} — <b>${f(r.amount)}</b> (${r.days} ቀን) ${r.paid_at?"✅":""}<br>ሂሳብ፦ ${esc(r.account||"የለም")}
+    ${r.paid_at?"":`<button onclick="acc(${r.employee_id})">ሂሳብ ቁጥር አስገባ</button>`}</div>`).join("")||"ዝርዝር የለም"}
+    function acc(id){const v=prompt("የሂሳብ ቁጥር");if(v)sal("sal_account",{employee_id:id,account:v})}
+    load();</script></body></html>"""
+
+    ACTIONS = {"list": listing, "submit": submit, "sign": sign, "send_back": send_back, "release": release, "settle": settle,
+               "sal_prepare": sal_prepare, "sal_list": sal_list, "sal_account": sal_account}
+
+    def register(app_globals, web_app):
+        A.update(app_globals)
+        q(SCHEMA)
+
+        async def page(request):
+            return web.Response(text=HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+        async def call(request):
+            uid = A["auth"](request)
+            action = request.match_info["action"]
+            try:
+                if action == "export":
+                    data = await asyncio.to_thread(report, uid)
+                    await request.app["bot"].send_document(uid, document=io.BytesIO(data), filename="Finance.xlsx")
+                    return web.json_response({"ok": True})
+                if action == "sal_xlsx":
+                    data = sal_xlsx(uid, await request.json())
+                    await request.app["bot"].send_document(uid, document=io.BytesIO(data), filename="Salary bank list.xlsx")
+                    return web.json_response({"ok": True})
+                if action == "sal_paid":
+                    return web.json_response(A["jsonable"](await sal_paid(uid, await request.json(), request.app["bot"])))
+                if action not in ACTIONS:
+                    bad("ያልታወቀ ድርጊት")
+                return web.json_response(A["jsonable"](ACTIONS[action](uid, await request.json()) or {"ok": True}))
+            except A["BizError"] as e:
+                return web.json_response({"error": str(e)}, status=400)
+            except (KeyError, ValueError, TypeError):
+                return web.json_response({"error": "ልክ ያልሆነ ጥያቄ"}, status=400)
+
+        web_app.add_routes([web.get("/finance", page), web.post("/api/fin/{action}", call)])
+
+    return SimpleNamespace(register=register)
+
+
+finance = _build_finance()
+
 # ===== UPDATE-AP: አክሽን ፕላን (ዘመን አቆጣጠር፣ የሙያ ምደባ፣ በዓላት) + ስኬች =====
 AP_NATIONAL = ["እሑድ", "እንቁጣጣሽ", "መስቀል", "ገና", "ጥምቀት", "ዓድዋ", "የሠራተኞች ቀን", "የአርበኞች ቀን",
                "ስቅለት", "ትንሳኤ", "ዒድ አል-ፈጥር", "ዒድ አል-አድሓ", "መውሊድ"]
@@ -10477,7 +10778,8 @@ def _fix_page(page):
 
 # ===== UPDATE-TICKS: ሁሉም ኃላፊነት እኩል፤ የሚለየው በቲክ ብቻ + ዋና / ምክትል ሥራ አስኪያጅ =====
 # ከዋናው አድሚንና ምክትል አድሚን ውጭ ማንም ሚና በራሱ ሥልጣን የለውም፤ ቲክ የተደረገለትን ብቻ ያያል፣ ይመዘግባል፣ ይሰርዛል።
-NEW_MANAGERS = {"gm": "ዋና ሥራ አስኪያጅ", "dgm": "ምክትል ሥራ አስኪያጅ"}
+NEW_MANAGERS = {"gm": "ዋና ሥራ አስኪያጅ", "dgm": "ምክትል ሥራ አስኪያጅ",
+                "ca_head": "ኮንትራት አስተዳደር", "cons_head": "ኮንስትራክሽን የስራ ሂደት", "finance": "ፋይናንስ"}
 STAFF_ROLES.update(NEW_MANAGERS)
 ROLE_RANK.update({k: 1 for k in NEW_MANAGERS})
 _labels = {**NEW_MANAGERS, **ROLE_LABEL}
@@ -10496,6 +10798,8 @@ MODULES = (
     ("std", "📐 ስታንዳርድ", "v"), ("dcba", "📊 DCBA / ማቴሪያል ቁጥጥር", "vwd"),
     ("take", "📐 ቴክ ኦፍ", "vwd"), ("tkok", "✅ ቴክ ኦፍ ማጽደቅ", "w"),
     ("pay", "💳 ፔመንት", "vwd"), ("cash", "💵 ፔቲ ካሽ", "vwd"),
+    ("fin_ca", "📝 ፋይናንስ፦ ኮንትራት አስተዳደር ፊርማ", "w"), ("fin_cons", "🏗 ፋይናንስ፦ ኮንስትራክሽን ፊርማ", "w"),
+    ("fin_pay", "💸 ፋይናንስ፦ ገንዘብ መልቀቅ", "w"),
     ("wipe", "🧹 ቴክ ኦፍ / ፔመንት በሙሉ መሰረዝ", "d"), ("site", "📝 የሳይት ሪፖርት", "vwd"),
     ("plan", "🗓 አክሽን ፕላን", "vwd"), ("team", "👥 ቡድንና ሚና መስጠት", "vwd"),
     ("audit", "📜 የለውጥ ምዝግብ", "v"), ("money", "💰 ደሞዝ፣ አበልና የሥራ ዋጋ", "v"),
@@ -10521,6 +10825,7 @@ def _initial_roles(key):
         "pay.view": money, "cash.view": money, "cash.write": ("manager", "accountant"),
         "cash.delete": ("manager", "accountant"), "site.view": office + ("foreman",),
         "site.write": office + ("foreman",), "site.delete": ("manager", "site_eng"),
+        "fin_ca.write": ("ca_head",), "fin_cons.write": ("cons_head",), "fin_pay.write": ("finance",),
         "money.view": money, "project.write": (), "all.view": ()}
     return table.get(key, ("manager",))
 

@@ -6204,6 +6204,9 @@ def _build_forms():
     ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE fm_opening ADD COLUMN IF NOT EXISTS cur NUMERIC(16,3) NOT NULL DEFAULT 0;
     ALTER TABLE fm_opening ADD COLUMN IF NOT EXISTS base_id BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE fm_opening ADD COLUMN IF NOT EXISTS from_file BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE fm_opening ALTER COLUMN qty TYPE NUMERIC(20,8);
+    ALTER TABLE fm_opening ALTER COLUMN cur TYPE NUMERIC(20,8);
     """
     SCHEMA += """
     CREATE TABLE IF NOT EXISTS fm_ded (project_id INT PRIMARY KEY REFERENCES hr_projects(id) ON DELETE CASCADE,
@@ -6590,7 +6593,7 @@ def _build_forms():
             was = before[key]["total"] if key in before else (0 if prev else opening)
             out.append({"id": r["id"], "bill": r["boq_no"], "bill_name": r["boq_name"] or "",
                         "item": r["item_no"], "desc": r["description"], "unit": r["unit"],
-                        "contract": contract, "rate": rate, "extra": bool(r["is_extra"]), "prev": round(was, 3), "total": round(total, 3)})
+                        "contract": contract, "rate": rate, "extra": bool(r["is_extra"]), "prev": round(was, 6), "total": round(total, 6)})
         return {"no": no, "day": str(day), "items": out}
 
 
@@ -8090,6 +8093,29 @@ def _build_xls():
             self.items, self.skipped = items, skipped
 
 
+    def keep_payment(cur, project_id, item_ids, before_take):
+        """ፔመንት ከፋይል ከገባ (እና ገና ካልተዘጋ) የቴክ ኦፍ ፋይሉ የዚያው ሥራ ዝርዝር ነው፤ ሁለት ጊዜ አይቆጠርም።
+        ከዚህ በፊት በእጅ የገቡ ልኬቶች ግን «አሁን የተሠራ» ላይ እንደነበሩ ይቀራሉ።"""
+        cur.execute("SELECT 1 AS x FROM fm_cert WHERE project_id=%s LIMIT 1", (project_id,))
+        if cur.fetchone():
+            return 0
+        cur.execute("SELECT COALESCE(MAX(id),0) AS m FROM boq_entries")
+        last = cur.fetchone()["m"]
+        covered = 0
+        for item_id in item_ids:
+            cur.execute("SELECT base_id FROM fm_opening WHERE item_id=%s AND from_file", (item_id,))
+            opening = cur.fetchone()
+            if not opening:          # በፔመንት ፋይሉ የሌለ ሥራ፦ እንደተለመደው ይቆጠራል
+                continue
+            cur.execute("""SELECT COALESCE(SUM(qty),0) AS q FROM boq_entries
+                           WHERE item_id=%s AND kind='done' AND id>%s AND id<=%s""",
+                        (item_id, opening["base_id"], before_take))
+            manual = float(cur.fetchone()["q"])
+            cur.execute("UPDATE fm_opening SET cur=cur+%s, base_id=%s WHERE item_id=%s", (manual, last, item_id))
+            covered += 1
+        return covered
+
+
     def imp_take_form(uid, cur, sheets, project_id, extra=False):
         cur.execute("SELECT id, name FROM hr_projects WHERE active")
         projects = cur.fetchall()
@@ -8137,6 +8163,9 @@ def _build_xls():
             x["id"] = cur.fetchone()["id"]
             new += 1
 
+        cur.execute("SELECT COALESCE(MAX(id),0) AS m FROM boq_entries")
+        before_take = cur.fetchone()["m"]
+        touched = set()
         lines = drawings = lost_total = loose = 0
         groups = {}          # (ሺት፣ የተዋሃደ ቦታ) → መለያ
         for sh, found, images, lost in plan:
@@ -8163,12 +8192,17 @@ def _build_xls():
                     cur.execute("UPDATE boq_items SET is_hidden=FALSE WHERE id=%s", (item["id"],))
                 for i, x in enumerate(b["lines"]):
                     eid = add_done(cur, uid, item["id"], x["qty"], day(x["r"]))
+                    touched.add(item["id"])
                     merged = {f: groups.setdefault((sh["sheet"], ref), eid) for f, ref in x.get("merged", {}).items()}
                     cur.execute("""INSERT INTO fm_takeoff (entry_id, location, t, l, w, h, drawing_id, merged)
                                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                                 (eid, x["loc"], *x["dims"], linked.get(i), json.dumps(merged) if merged else None))
                     lines += 1
+        covered = keep_payment(cur, project["id"], touched, before_take)
         msg = f"ፕሮጀክት «{project['name']}»፦ {lines} ልኬቶች፣ {drawings} ስኬች"
+        if covered:
+            msg += (f"\n🔒 የ {covered} አይተሞች ቴክ ኦፍ በፔመንት ፋይሉ ውስጥ ስለተቆጠረ «አሁን የተሠራ» ላይ "
+                    "እንደገና አልተደመረም")
         if errors:
             msg += f"\n⚠️ {len(errors)} ረድፎች ተዘለዋል:\n" + "\n".join(errors[:15]) + (" ..." if len(errors) > 15 else "")
         if new:
@@ -8262,7 +8296,7 @@ def _build_xls():
             old[1] += now
 
         for _, r in rows:
-            kind, prev, now = r["_kind"], round(r["_prev"], 3), round(r["_cur"], 3)
+            kind, prev, now = r["_kind"], round(r["_prev"], 8), round(r["_cur"], 8)
             no, rate = r["_no"], 0.0
             try:
                 rate = signed(r, "rate")
@@ -8382,9 +8416,9 @@ def _build_xls():
             prev, now = totals.get(item_id, (0.0, 0.0))
             if prev or now:
                 cur.execute("UPDATE boq_items SET is_hidden=FALSE WHERE id=%s", (item_id,))
-            cur.execute("""INSERT INTO fm_opening (item_id, qty, cur, base_id) VALUES (%s,%s,%s,%s)
+            cur.execute("""INSERT INTO fm_opening (item_id, qty, cur, base_id, from_file) VALUES (%s,%s,%s,%s,TRUE)
                            ON CONFLICT (item_id) DO UPDATE SET qty=EXCLUDED.qty, cur=EXCLUDED.cur,
-                           base_id=EXCLUDED.base_id""", (item_id, round(prev, 3), round(now, 3), last))
+                           base_id=EXCLUDED.base_id, from_file=TRUE""", (item_id, round(prev, 8), round(now, 8), last))
 
         msg = f"ፕሮጀክት «{project['name']}»፦ {len(totals)} አይተሞች (Previous እና Current)።"
         if in_file:
@@ -8477,8 +8511,9 @@ def _build_xls():
                 if not got:
                     continue
                 added += 1
-                cur.execute("INSERT INTO fm_opening (item_id, qty, cur) VALUES (%s,%s,%s)",
-                            (got["id"], round(x["before"], 3), round(x["current"], 3)))
+                cur.execute("""INSERT INTO fm_opening (item_id, qty, cur, base_id, from_file)
+                               VALUES (%s,%s,%s,(SELECT COALESCE(MAX(id),0) FROM boq_entries),TRUE)""",
+                            (got["id"], round(x["before"], 8), round(x["current"], 8)))
             B["audit"](cur, uid, "import", None, f"ከፔመንት ፋይል BOQ ላይ {added} አይተም ተጨመረ")
         msg = f"✅ {added} አይተሞች ተጨምረዋል፤ መነሻቸውም ገብቷል።"
         no_rate = sum(1 for x in merged.values() if not x["rate"])

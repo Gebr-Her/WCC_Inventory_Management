@@ -9286,6 +9286,12 @@ def _build_finance():
       year INT, month INT, days INT, amount NUMERIC(14,2), ref TEXT, paid_at TIMESTAMPTZ, UNIQUE (employee_id, year, month));
     """
 
+    SCHEMA += """
+    ALTER TABLE fin_move ADD COLUMN IF NOT EXISTS cash_id INT;
+    ALTER TABLE fin_move ADD COLUMN IF NOT EXISTS cash_mark INT;
+    CREATE UNIQUE INDEX IF NOT EXISTS fin_move_cash ON fin_move (cash_id);
+    """
+
     def q(sql, p=()):
         with A["db"]() as c:
             cur = c.cursor()
@@ -9320,6 +9326,12 @@ def _build_finance():
         return [p for p in q("SELECT id, name FROM hr_projects WHERE active ORDER BY name")
                 if central or can_project(uid, p["id"], "cash.view")]
 
+    def waiting(pid):
+        return q("""SELECT c.id, c.name, c.amount, c.year, c.month FROM fm_cash c
+                    WHERE c.project_id=%s AND c.kind='set'
+                    AND c.id > (SELECT MIN(COALESCE(cash_mark,0)) FROM fin_move WHERE project_id=%s AND kind='rel')
+                    AND NOT EXISTS (SELECT 1 FROM fin_move m WHERE m.cash_id=c.id) ORDER BY c.id""", (pid, pid))
+
     def listing(uid, b):
         ps = projects(uid)
         names = {p["id"]: p["name"] for p in ps}
@@ -9336,6 +9348,11 @@ def _build_finance():
                               AND kind='req' ORDER BY id""", (r["project_id"], r["year"], r["month"]))
         for p in ps:
             p["outstanding"] = outstanding(p["id"])
+            p["waiting"] = waiting(p["id"]) if p["outstanding"] > 0 else []
+            p["unsent"] = q("""SELECT c.year, c.month, SUM(c.amount) AS total FROM fm_cash c
+                               WHERE c.project_id=%s AND c.kind='req' AND NOT EXISTS (SELECT 1 FROM fin_req r
+                                 WHERE r.project_id=c.project_id AND r.year=c.year AND r.month=c.month AND r.returned IS NULL)
+                               GROUP BY c.year, c.month ORDER BY c.year DESC, c.month DESC LIMIT 3""", (p["id"],))
         return {"projects": ps, "rows": rows, "can": {k: can(uid, f"fin_{k}.write") for k in ("ca", "cons", "pay")}}
 
     def submit(uid, b):
@@ -9381,16 +9398,25 @@ def _build_finance():
         if not (r["ca_by"] and r["cons_by"]):
             bad("ሁለቱም የስራ ሂደቶች አልፈረሙም")
         ref = str(b.get("ref") or "").strip()[:100] or bad("የባንክ ማጣቀሻ ይጻፉ")
-        q("INSERT INTO fin_move (project_id, req_id, kind, amount, ref, by_user) VALUES (%s,%s,'rel',%s,%s,%s)",
+        q("""INSERT INTO fin_move (project_id, req_id, kind, amount, ref, by_user, cash_mark)
+             VALUES (%s,%s,'rel',%s,%s,%s,(SELECT COALESCE(MAX(id),0) FROM fm_cash))""",
           (r["project_id"], r["id"], money(b.get("amount")), ref, uid))
 
     def settle(uid, b):
         if not can(uid, "fin_ca.write"):
             bad("ማወራረድ የሚያረጋግጠው ኮንትራት አስተዳደር ነው")
-        pid, n = int(b["project_id"]), money(b.get("amount"))
-        if n > outstanding(pid) + 0.001:
-            bad("ካልተወራረደው ይበልጣል")
-        q("INSERT INTO fin_move (project_id, kind, amount, by_user) VALUES (%s,'set',%s,%s)", (pid, n, uid))
+        pid, ids = int(b["project_id"]), {int(x) for x in str(b.get("ids") or "").split(",") if x}
+        left = outstanding(pid)
+        lines = [x for x in waiting(pid) if x["id"] in ids]
+        if not lines or left <= 0:
+            bad("የሚረጋገጥ የሚወራረድ የለም")
+        for x in lines:
+            n = min(float(x["amount"]), left)
+            if n <= 0:
+                break
+            q("""INSERT INTO fin_move (project_id, kind, amount, by_user, cash_id) VALUES (%s,'set',%s,%s,%s)
+                 ON CONFLICT (cash_id) DO NOTHING""", (pid, n, uid, x["id"]))
+            left -= n
 
     def sal_key(uid, b, write=False):
         pid, y, m = int(b["project_id"]), int(b["year"]), int(b["month"])
@@ -9515,7 +9541,10 @@ def _build_finance():
     const btn=(t,a,b,k,l)=>`<button onclick='ask("${a}",${JSON.stringify(b)},"${k}","${l}")'>${t}</button>`;
     async function load(){const d=await api("list");const keep=p.value;
     p.innerHTML=d.projects.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("");if(keep)p.value=keep;
-    list.innerHTML=(d.can.ca?d.projects.filter(x=>x.outstanding>0).map(x=>`<div class="c">${esc(x.name)}<br>ያልተወራረደ፦ <b>${f(x.outstanding)}</b>${btn("ማወራረድ አረጋግጥ","settle",{project_id:x.id},"amount","የተወራረደ ብር")}</div>`).join(""):"")+
+    list.innerHTML=d.projects.filter(x=>x.outstanding>0||x.unsent.length).map(x=>`<div class="c"><b>${esc(x.name)}</b>
+    ${x.unsent.map(u=>`<br>ያልተላከ ጥያቄ ${u.month}/${u.year}፦ ${f(u.total)}<button onclick="go('submit',{project_id:${x.id},year:${u.year},month:${u.month}})">ወደ ፋይናንስ ላክ</button>`).join("")}
+    ${x.outstanding>0?`<br>ያልተወራረደ፦ <b>${f(x.outstanding)}</b><br>${x.waiting.length?"ለማወራረድ የቀረበ፦<br>"+x.waiting.map(w=>esc(w.name)+" — "+f(w.amount)).join("<br>")+"<br>ድምር፦ <b>"+f(x.waiting.reduce((a,w)=>a+w.amount,0))+"</b>":"ለማወራረድ የቀረበ የለም (በፔቲ ካሽ «የሚወራረድ» ያስገቡ)"}`:""}
+    ${d.can.ca&&x.waiting.length?`<button onclick="confirm('ይረጋገጥ?')&&go('settle',{project_id:${x.id},ids:'${x.waiting.map(w=>w.id)}'})">✅ ማወራረዱን አረጋግጥ</button>`:""}</div>`).join("")+
     d.rows.map(r=>{const i={id:r.id},open=!r.returned;return `<div class="c"><b>${esc(r.project)}</b> · ${r.month}/${r.year}<br>የተሰራ ስራ ዋጋ፦ ${f(r.done)}<br>እስካሁን የተለቀቀ፦ ${f(r.total_released)}<br>የተጠየቀ፦ ${f(r.asked)}<br>ኮንትራት አስተዳደር፦ ${f(r.ca_amt)}<br>ኮንስትራክሽን፦ ${f(r.cons_amt)}<br>የተለቀቀ፦ ${f(r.released)}<br>ያልተወራረደ፦ ${f(r.outstanding)}
     <details><summary>ዝርዝር</summary>${r.lines.map(l=>esc(l.name)+" — "+f(l.amount)).join("<br>")}</details>${r.returned?"↩️ ተመልሷል፦ "+esc(r.returned):""}
     ${open&&!+r.released&&d.can.ca?btn("ኮንትራት አስተዳደር ፈርም","sign",{...i,who:"ca"},"amount","ይለቀቅለት የሚሉት ብር"):""}

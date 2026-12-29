@@ -11211,6 +11211,44 @@ _BAR_JS = ('  if(/^kg$|ኪ\\.?ግ/i.test(it.unit)){const F=' + json.dumps(FERRO_
            '$("bd").onchange=fill;$("t").onfocus=fill;$("l").onfocus=fill}\n')
 FORMS_HTML = FORMS_HTML.replace('  async function pick(){\n    const i=cur();', _BAR_JS + '  async function pick(){\n    const i=cur();', 1)
 
+# ===== UPDATE-VIDEO: መመሪያ ቪዲዮ =====
+# ዋናው አድሚን ቪዲዮውን «መመሪያ» በሚል መግለጫ ለቦቱ ይልካል፤ የሚቀመጠው file_id ብቻ ነው (ሰርቨሩ ላይ ፋይል አይቀመጥም)
+HR_SCHEMA += "\nCREATE TABLE IF NOT EXISTS bot_media (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);\n"
+
+async def video_save(update, ctx):
+    msg = update.message
+    if update.effective_user.id != SUPER_ADMIN or "መመሪያ" not in (msg.caption or ""):
+        return
+    with db() as c:
+        c.cursor().execute("""INSERT INTO bot_media VALUES ('help', %s)
+            ON CONFLICT (key) DO UPDATE SET file_id=EXCLUDED.file_id""", (msg.video.file_id,))
+    await msg.reply_text("✅ መመሪያ ቪዲዮው ተቀምጧል።")
+
+async def video_show(update, ctx):
+    if update.callback_query:
+        await update.callback_query.answer()
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT file_id FROM bot_media WHERE key='help'")
+        row = cur.fetchone()
+    if not row:
+        await update.effective_message.reply_text("መመሪያ ቪዲዮ ገና አልተጫነም።")
+        return
+    await ctx.bot.send_video(update.effective_chat.id, row["file_id"], caption="🎬 የአጠቃቀም መመሪያ")
+
+_main_menu_video = main_menu
+def main_menu(uid):
+    rows = list(_main_menu_video(uid).inline_keyboard)
+    return InlineKeyboardMarkup(rows + [[_btn("🎬 መመሪያ ቪዲዮ", "vid:show")]])
+
+_build_bot_video = build_bot
+def build_bot():
+    app = _build_bot_video()
+    app.add_handler(MessageHandler(filters.VIDEO & filters.ChatType.PRIVATE, video_save))
+    app.add_handler(CallbackQueryHandler(video_show, pattern=r"^vid:show$"))
+    app.add_handler(CommandHandler("help", video_show))
+    return app
+
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

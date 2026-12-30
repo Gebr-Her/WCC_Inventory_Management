@@ -11767,11 +11767,17 @@ HR_SCHEMA += "\nCREATE TABLE IF NOT EXISTS bot_media (key TEXT PRIMARY KEY, file
 
 async def video_save(update, ctx):
     msg = update.message
-    if update.effective_user.id != SUPER_ADMIN or "መመሪያ" not in (msg.caption or ""):
+    if not msg:
         return
     doc = msg.document          # ቪዲዮው «እንደ ፋይል» ከተላከ
     if doc and not ((doc.mime_type or "").startswith("video/")
                     or (doc.file_name or "").lower().endswith((".mp4", ".mov", ".mkv", ".webm"))):
+        return
+    uid = update.effective_user.id
+    if uid != SUPER_ADMIN:      # ዝም ከማለት ምክንያቱን ይናገራል
+        await msg.reply_text(f"መመሪያ ቪዲዮ መጫን የሚችለው ዋናው አድሚን ብቻ ነው። የእርስዎ አይዲ: {uid}")
+        if doc:
+            raise ApplicationHandlerStop
         return
     file_id = "doc:" + doc.file_id if doc else msg.video.file_id
     with db() as c:

@@ -11801,6 +11801,16 @@ async def video_show(update, ctx):
     send = ctx.bot.send_document if kind == "doc" else ctx.bot.send_video
     await send(update.effective_chat.id, fid, caption="🎬 የአጠቃቀም መመሪያ")
 
+async def video_delete(update, ctx):
+    if update.effective_user.id != SUPER_ADMIN:
+        await update.message.reply_text("መመሪያ ቪዲዮ መሰረዝ የሚችለው ዋናው አድሚን ብቻ ነው።")
+        return
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("DELETE FROM bot_media WHERE key='help'")
+        found = cur.rowcount
+    await update.message.reply_text("🗑 መመሪያ ቪዲዮው ተሰርዟል።" if found else "የሚሰረዝ መመሪያ ቪዲዮ የለም።")
+
 _main_menu_video = main_menu
 def main_menu(uid):
     rows = list(_main_menu_video(uid).inline_keyboard)
@@ -11813,6 +11823,7 @@ def build_bot():
     app.add_handler(MessageHandler(filters.Document.ALL & filters.ChatType.PRIVATE, video_save), group=-4)
     app.add_handler(CallbackQueryHandler(video_show, pattern=r"^vid:show$"))
     app.add_handler(CommandHandler("help", video_show))
+    app.add_handler(CommandHandler("delvideo", video_delete))
     return app
 
 # ===== UPDATE-CPM: ክሪቲካል ፓዝ አክሽን ፕላን (ማቅረቢያ፣ ኪዩሪንግ፣ ግብዓት) =====

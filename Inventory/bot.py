@@ -12704,6 +12704,115 @@ def _build_costs():
 
 _build_costs()(globals())
 
+# ===== UPDATE-FINSIGN: ስልክ መጠየቅ ቀረ + የፋይናንስ ፊርማ =====
+
+# 1) /start ስልክ ቁጥር አይጠይቅም፤ ፈቃድ የሌለው ሰው «🙋 ፈቃድ ጠይቅ» የሚለውን ያያል
+cmd_start = _cmd_start
+
+# 2) ኮንትራት አስተዳደር + ኮንስትራክሽን → ፋይናንስ ፊርማ → ገንዘብ መልቀቅ
+FINSIGN_SQL = """
+ALTER TABLE fin_req ADD COLUMN IF NOT EXISTS fin_amt NUMERIC(16,2);
+ALTER TABLE fin_req ADD COLUMN IF NOT EXISTS fin_by BIGINT;
+CREATE OR REPLACE FUNCTION fin_unsign() RETURNS trigger AS $$
+BEGIN
+    -- የተጠየቀው ብር ወይም የቀደሙት ፊርማዎች ከተቀየሩ ፋይናንስ እንደገና ይፈርማል
+    IF (NEW.asked, NEW.ca_amt, NEW.ca_by, NEW.cons_amt, NEW.cons_by)
+       IS DISTINCT FROM (OLD.asked, OLD.ca_amt, OLD.ca_by, OLD.cons_amt, OLD.cons_by) THEN
+        NEW.fin_amt := NULL;
+        NEW.fin_by := NULL;
+    END IF;
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS fin_unsign_t ON fin_req;
+CREATE TRIGGER fin_unsign_t BEFORE UPDATE ON fin_req FOR EACH ROW EXECUTE FUNCTION fin_unsign();
+"""
+
+FINSIGN_PAGE = (
+    ('r.ca_by&&r.cons_by?"✅ ጸድቋል"',
+     'r.fin_by?"✅ ጸድቋል":r.ca_by&&r.cons_by?"⏳ ፋይናንስ ፊርማ"'),
+    ('${kv("ኮንስትራክሽን",f(r.cons_amt))}',
+     '${kv("ኮንስትራክሽን",f(r.cons_amt))}${kv("ፋይናንስ",f(r.fin_amt))}'),
+    ('${open&&r.ca_by&&r.cons_by&&D.can.pay?btn("💸 ገንዘብ ልቀቅ","release",{id:r.id}):""}',
+     '${free&&r.ca_by&&r.cons_by&&D.can.pay?btn("✍️ ፋይናንስ ፊርማ","finsign",{id:r.id},"sec"):""}'
+     '${open&&(r.fin_by||+r.released)&&D.can.pay?btn("💸 ገንዘብ ልቀቅ","release",{id:r.id}):""}'),
+    ('  release:async d=>{',
+     '  finsign:async d=>{const a=await ask("ፋይናንስ የሚያጸድቀው ብር",1);'
+     'if(a){await api("fin_sign",{id:d.id,amount:a});await load()}},\n'
+     '  release:async d=>{'),
+)
+
+
+def _finsign_row(rid):
+    rows = _q("""SELECT r.*, (SELECT COALESCE(SUM(amount),0) FROM fin_move m WHERE m.req_id=r.id) AS released
+                 FROM fin_req r WHERE id=%s AND returned IS NULL""", (_int(rid),))
+    if not rows:
+        raise BizError("ጥያቄው አልተገኘም")
+    return rows[0]
+
+
+def _finsign_save(uid, b):
+    if not (is_admin(uid) or any(_tick(r, "fin_pay.write") for r in _memberships(uid).values())):
+        raise BizError("ፈቃድ የለዎትም")
+    r = _finsign_row(b.get("id"))
+    if not (r["ca_by"] and r["cons_by"]):
+        raise BizError("መጀመሪያ ኮንትራት አስተዳደርና ኮንስትራክሽን ይፈርሙ")
+    if r["released"]:
+        raise BizError("ገንዘብ ከተለቀቀ በኋላ ፊርማ አይቀየርም")
+    amount = round(_money(b.get("amount"), "ብር"), 2)
+    if not amount:
+        raise BizError("ብሩ ከዜሮ መብለጥ አለበት")
+    with db() as c:
+        c.cursor().execute("UPDATE fin_req SET fin_amt=%s, fin_by=%s WHERE id=%s", (amount, uid, r["id"]))
+
+
+def _finsign_check_release(b):
+    r = _finsign_row(b.get("id"))
+    if not r["fin_by"]:
+        if r["released"]:               # ከዚህ ማሻሻያ በፊት መለቀቅ የጀመረ
+            return
+        raise BizError("ፋይናንስ ገና አልፈረመም")
+    left = float(r["fin_amt"]) - float(r["released"])
+    if _money(b.get("amount"), "ብር") > left + 0.005:
+        raise BizError(f"ፋይናንስ ከፈረመበት በላይ ነው፤ ቀሪ {max(left, 0):,.2f} ብር")
+
+
+@web.middleware
+async def finsign_mw(request, handler):
+    if request.path == "/finance":
+        resp = await handler(request)
+        page = resp.text
+        for old, new in FINSIGN_PAGE:
+            page = _swap(page, old, new)
+        resp.text = page
+        return resp
+    if request.method == "POST" and request.path in ("/api/fin/fin_sign", "/api/fin/release"):
+        uid = auth(request)
+        try:
+            b = await request.json()
+            if request.path == "/api/fin/fin_sign":
+                _finsign_save(uid, b)
+                return web.json_response({"ok": True})
+            _finsign_check_release(b)
+        except BizError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return web.json_response({"error": "ልክ ያልሆነ ጥያቄ"}, status=400)
+    return await handler(request)
+
+
+_finance_register = finance.register
+
+
+def _finsign_register(app_globals, web_app):
+    _finance_register(app_globals, web_app)
+    with db() as c:
+        c.cursor().execute(FINSIGN_SQL)
+    web_app.middlewares.append(finsign_mw)
+
+
+finance.register = _finsign_register
+
+
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

@@ -1410,7 +1410,7 @@ async function dcbaList() {
   if (!$("dc_day")) return;
   try {
     const x = await dcbaCall("list", { day: $("dc_day").value });
-    $("dc_list").innerHTML = x.rows.map(r => bqRow("", esc(r.category) + " · " + esc(r.name),
+    $("dc_list").innerHTML = x.rows.filter(r => r.item_no).map(r => bqRow("", esc(r.category) + " · " + esc(r.name),
       `${Number(r.qty).toLocaleString("en", { maximumFractionDigits: 3 })}${r.price !== undefined ? " × " + fmt(r.price) + " = " + fmt(r.qty * r.price) + " ብር" : ""}${r.item_no ? " · BOQ " + esc(r.boq_no) + "/" + esc(r.item_no) : ""}`,
       x.can_delete ? `<button class="btn ghost sm" onclick="dcbaDel(${r.id})">🗑</button>` : "")).join("") || '<div class="empty">ምንም አልተመዘገበም</div>';
   } catch (e) { bqFail(e); }
@@ -1777,15 +1777,9 @@ document.head.insertAdjacentHTML("beforeend", `<style>
 #dc_rows input[type=number]{width:100%;height:auto;padding:11px}
 #dc_rows .f label{display:block;padding:0;border:0;margin:0 0 4px;font-size:12px;color:var(--hint)}</style>`);
 const dcKey = (c, n) => c + "|" + n;
-async function dcbaDayKeys(day) {       // በቀኑ ከሥራ ውጭ / ከሥራ ጋር የተመዘገቡ
-  const x = await dcbaCall("list", { day });
-  return { all: new Set(x.rows.map(r => dcKey(r.category, r.name))),
-           loose: new Set(x.rows.filter(r => !r.item_no).map(r => dcKey(r.category, r.name))) };
-}
-const dcAsk = m => new Promise(ok => tg.showConfirm(m.slice(0, 250), ok));
-
+const WORK_CATS = ["ማቴሪያል", "Pipe & Fitting", "ሌበር", "ማሽነሪ", "ነዳጅ"];
 function dcCats() {
-  return bq.meta.cats.filter(c => bq.meta.money || !["አስተዳደራዊ", "ልዩ ልዩ"].includes(c));
+  return bq.meta.cats.filter(c => WORK_CATS.includes(c));
 }
 function dcDraw() {
   const cats = dcCats();
@@ -1798,7 +1792,7 @@ function dcDraw() {
   const cat = bq.cat, q = norm($("dc_find").value);
   const names = [...new Set([...(bq.meta.names[cat] || []),
     ...[...bq.csel.values()].filter(x => x.category === cat).map(x => x.name)])]
-    .filter(n => !q || norm(n).includes(q));
+    .filter(n => (!q || norm(n).includes(q)) && !/light\s*veh|ላይት/i.test(n));
   const field = (k, f, label, v) => `<div class="f"><label>${label}</label>
     <input type="number" inputmode="decimal" min="0" data-k="${esc(k)}" data-f="${f}" value="${esc(v)}"></div>`;
   $("dc_rows").innerHTML = names.map(n => {
@@ -1828,10 +1822,9 @@ async function dcSaveMany() {
   if (!lines.length) return tg.showAlert("ከዝርዝሩ ይምረጡ");
   bqBusy = true;
   try {
-    const day = $("dc_day").value, seen = (await dcbaDayKeys(day)).all;
-    const twice = lines.filter(x => seen.has(dcKey(x.category, x.name))).map(x => x.name);
-    if (twice.length && !await dcAsk(`⚠️ በዚህ ቀን አስቀድሞ ተመዝግቧል: ${twice.join("፣ ")}\nደግሞ ይመዝገብ?`)) return;
-    const x = await dcbaCall("add_many", { day, item_id: $("dc_item").value || null, lines });
+    const day = $("dc_day").value;
+    if (!$("dc_item").value) return tg.showAlert("ሥራ ይምረጡ");
+    const x = await dcbaCall("add_many", { day, item_id: $("dc_item").value, lines });
     bq.item_id = $("dc_item").value; bq.csel = new Map();
     tg.showAlert(`✅ ${x.saved} ተመዝግቧል` + (x.no_price.length ? "\n⚠️ ዋጋ የሌላቸው: " + x.no_price.join("፣ ") : ""));
     bq.meta = await dcbaCall("meta", {}); dcDraw(); await dcbaList();
@@ -1846,10 +1839,9 @@ dcbaOpen = async () => {
   const old = $("dc_cat");
   if (!old) return;
   const itemBox = $("dc_item").closest(".f"), saveBtn = itemBox.nextElementSibling;
-  old.closest(".f").previousElementSibling.textContent = "➕ ሌላ ወጪ (ስቴሽነሪ፣ አስተዳደራዊ፣ ነዳጅ...)";
+  old.closest(".f").previousElementSibling.textContent = "➕ በኖርም ዝርዝር የሌለ ግብአት";
   old.closest(".f").insertAdjacentHTML("beforebegin",
-    `<div class="note">ከላይ «የተሠራ ሥራ» ላይ ያስገቡትን ግብአት እዚህ አይድገሙ።</div>
-     <div class="chips" id="dc_cats" style="padding:0 0 6px;flex-wrap:wrap"></div>
+    `<div class="chips" id="dc_cats" style="padding:0 0 6px;flex-wrap:wrap"></div>
      <input id="dc_find" placeholder="🔎 ፈልግ" autocomplete="off">
      <div class="dw-list" id="dc_rows"></div>
      <button class="btn ghost sm" id="dc_new">➕ ዝርዝሩ ውስጥ የሌለ ጨምር</button>
@@ -1862,6 +1854,9 @@ dcbaOpen = async () => {
   saveBtn.removeAttribute("onclick");
   saveBtn.onclick = dcSaveMany;
   $("dc_find").oninput = dcDraw;
+  itemBox.querySelector("label").textContent = "ሥራ";
+  $("dc_item").options[0].textContent = "— ሥራ ይምረጡ —";
+  $("dc_cats").before(itemBox);
   $("dc_new").onclick = () => {
     const name = (prompt(`አዲስ ስም (${bq.cat})`) || "").trim().slice(0, 60);
     if (!name) return;
@@ -1872,51 +1867,7 @@ dcbaOpen = async () => {
 };
 dcbaCat = () => {};                      // የድሮው ነጠላ ቅጽ አያስፈልግም
 
-// ከሥራ ውጭ አስቀድሞ የተመዘገበ ግብአት ከሥራ ጋር እንደገና እንዳይገባ ማስጠንቀቂያ
-const _dwSaveOne = dwSave;
-dwSave = async () => {
-  try {
-    const twice = new Set(), seen = {};
-    for (const card of document.querySelectorAll(".dw-card")) {
-      const day = card.querySelector(".dw_d").value || $("dc_day").value;
-      seen[day] ||= (await dcbaDayKeys(day)).loose;
-      card.querySelectorAll(".dw_used").forEach(el => {
-        const m = card._rows[+el.dataset.i];
-        if (parseFloat(el.value) > 0 && seen[day].has(dcKey(m.category, m.name))) twice.add(m.name);
-      });
-    }
-    if (twice.size && !await dcAsk(`⚠️ ከሥራ ውጭ አስቀድሞ ተመዝግቧል: ${[...twice].join("፣ ")}\nደግሞ ይመዝገብ?`)) return;
-  } catch (e) { return bqFail(e); }
-  await _dwSaveOne();
-};
-
-// ---------- ከዋናው ገጽ «💰 ወጪ መመዝገብ (DCBA)» በቀጥታ ወደዚህ ----------
-function dcbaPick() {
-  bq.pid = bq.boq = bq.item = null; bq.dcba = false;
-  const list = projects.filter(p => (p.perms || []).some(x => x.startsWith("dcba."))
-    || ["admin", "manager", "site_eng", "office_eng", "cashier"].includes(p.my_role));
-  bqShow("<h2>💰 ወጪ መመዝገብ (DCBA) — ፕሮጀክት ይምረጡ</h2>" + (list.map(p =>
-    bqRow(`dcbaEnter(${p.id})`, "🏗 " + esc(p.name), "")).join("")
-    || '<div class="empty">ለዚህ ፈቃድ ያለዎት ፕሮጀክት የለም።</div>'));
-}
-async function dcbaEnter(id) {
-  try {
-    bq.pid = id; bq.pname = (projects.find(p => p.id === id) || {}).name || ""; bq.q = "";
-    await bqLoad(); await dcbaOpen();
-  } catch (e) { bqFail(e); }
-}
-const DIRECT_COST = new URLSearchParams(location.search).get("go") === "dcba";
-if (DIRECT_COST) {
-  const normalBack = $("boq_back").onclick;
-  $("boq_back").onclick = () => {
-    if (bq.dcba) dcbaPick();
-    else if (!bq.pid) location.href = "/home" + location.hash;
-    else normalBack();
-  };
-}
-
-init().then(() => { if (DIRECT_COST) { $("boqpage").classList.add("show"); dcbaPick(); } })
-  .catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
+init().catch(e => { $("list").innerHTML = '<div class="empty">❌ ' + esc(e.message) + "</div>"; });
 </script>
 <script>
 document.getElementById("hubbtn").onclick = () => { location.href = "/home" + location.hash; };

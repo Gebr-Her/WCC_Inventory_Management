@@ -12336,6 +12336,306 @@ async function tickView(v){
 
 _install_tick(globals())
 
+# ===== UPDATE-COSTS: ቲክ በሰው ኃይል/ማሽነሪ ውስጥ፣ ወጪ በሪፖርት፣ የሠራተኛ ክፍያ ገደብ =====
+def _build_costs():
+    # ወጪያቸው ከ DCBA የሚመጣ (በሥራ ላይ የተመሠረቱ) ማሽኖች፤ ሌሎች ከቲክ
+    WORK_KINDS = re.compile(r"excavator|dozer|loader|backhoe|grader|roller|mixer|batching|vibrator|compactor|jack|compressor|dewatering|ኤክስካቫተር|ዶዘር|ሎደር|ግሬደር|ሮለር|ሚክሰር|ቫይብሬተር|ኮምፓክተር", re.I)
+    NOT_WORK = re.compile(r"truck mixer|crane|dump|ዳምፕ|ዳምትራክ", re.I)
+    STAFF, MACH = "ስታፍ (ደሞዝ፣ አበል)", "ማሽን (ከቲክ)"
+
+    def source(m):
+        if m.get("source"):
+            return m["source"]
+        text = f"{m['kind'] or ''} {m['name']}"
+        return "dcba" if WORK_KINDS.search(text) and not NOT_WORK.search(text) else "tick"
+
+    def install(g):
+        db, HRError, _int = g["db"], g["HRError"], g["_int"]
+        q = lambda sql, a: g["_q"](sql, a)
+
+        def run(sql, a):
+            with db() as c:
+                c.cursor().execute(sql, a)
+
+        g["HR_SCHEMA"] += """
+        CREATE TABLE IF NOT EXISTS hr_mach_source (machine_id INT PRIMARY KEY REFERENCES hr_machinery(id) ON DELETE CASCADE, source TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS hr_mach_work (id SERIAL PRIMARY KEY, machine_id INT NOT NULL REFERENCES hr_machinery(id) ON DELETE CASCADE,
+            day DATE NOT NULL, description TEXT NOT NULL, qty NUMERIC(14,2) NOT NULL, unit TEXT NOT NULL, by_user BIGINT);
+        CREATE TABLE IF NOT EXISTS fm_cash_item (cash_id INT PRIMARY KEY, item_id INT NOT NULL REFERENCES boq_items(id) ON DELETE CASCADE);
+        """
+
+        def machines(pid):
+            return q("""SELECT m.id, m.name, m.kind, m.day_rate, s.source FROM hr_machinery m
+                        LEFT JOIN hr_mach_source s ON s.machine_id=m.id WHERE m.project_id=%s AND m.active ORDER BY m.name""", (pid,))
+
+        # ---------- ማሽን: የወጪ ምንጭ እና የተሠራ ሥራ ----------
+        def need(uid, b, key):
+            pid = _int(b.get("project_id"), "ፕሮጀክት")
+            if not g["_may"](uid, pid, key):
+                raise HRError("ፈቃድ የለዎትም")
+            return pid
+
+        def own(pid, mid):
+            if not q("SELECT 1 AS x FROM hr_machinery WHERE id=%s AND project_id=%s", (_int(mid), pid)):
+                raise HRError("ማሽኑ አልተገኘም")
+            return _int(mid)
+
+        def mach_info(uid, b):
+            pid = need(uid, b, "machine.view")
+            rows = q("""SELECT w.id, w.machine_id, w.day, w.description, w.qty, w.unit FROM hr_mach_work w
+                        JOIN hr_machinery m ON m.id=w.machine_id WHERE m.project_id=%s ORDER BY w.day DESC, w.id DESC LIMIT 100""", (pid,))
+            return {"machines": [{"id": m["id"], "name": m["name"], "source": source(m)} for m in machines(pid)],
+                    "works": [g["_clean"](r) for r in rows]}
+
+        def mach_source(uid, b):
+            pid = need(uid, b, "machine.write")
+            if b.get("source") not in ("dcba", "tick"):
+                raise HRError("ይምረጡ")
+            run("""INSERT INTO hr_mach_source VALUES (%s,%s) ON CONFLICT (machine_id) DO UPDATE SET source=EXCLUDED.source""",
+                (own(pid, b.get("id")), b["source"]))
+            return {"ok": True}
+
+        def work_add(uid, b):
+            pid = need(uid, b, "machine.write")
+            desc, unit = str(b.get("description") or "").strip()[:300], str(b.get("unit") or "ሜ3").strip()[:20]
+            qty = g["_money"](b.get("qty"), "መጠን")
+            if not desc or not qty:
+                raise HRError("የሥራውን መግለጫና መጠን ያስገቡ")
+            run("INSERT INTO hr_mach_work (machine_id, day, description, qty, unit, by_user) VALUES (%s,%s,%s,%s,%s,%s)",
+                (own(pid, b.get("id")), g["_day"](b.get("day")), desc, qty, unit, uid))
+            return {"ok": True}
+
+        def work_del(uid, b):
+            pid = need(uid, b, "machine.delete")
+            run("DELETE FROM hr_mach_work w USING hr_machinery m WHERE m.id=w.machine_id AND m.project_id=%s AND w.id=%s",
+                (pid, _int(b.get("id"))))
+            return {"ok": True}
+
+        g["HR_ACTIONS"].update({"mach_info": mach_info, "mach_source": mach_source,
+                                "mach_work_add": work_add, "mach_work_del": work_del})
+        g["HR_NEED"].update({"mach_info": ("machine.view",), "mach_source": ("machine.write",),
+                             "mach_work_add": ("machine.write",), "mach_work_del": ("machine.delete",)})
+
+        # ---------- ሳምንታዊ / ወርሃዊ ----------
+        def tick_costs(pid, end):
+            """[(ቀን, ዓይነት, ስም, ብዛት, ብር)]"""
+            end = min(end, g["_today"]())
+            out = []
+            begin = q("""SELECT LEAST(
+                (SELECT MIN(e.day) FROM boq_entries e JOIN boq_items i ON i.id=e.item_id WHERE i.project_id=%s),
+                (SELECT MIN(day) FROM dcba_costs WHERE project_id=%s),
+                (SELECT MIN(a.day) FROM hr_attendance a JOIN hr_employees e ON e.id=a.employee_id WHERE e.project_id=%s)) AS d""",
+                (pid, pid, pid))[0]["d"] or end
+            marks = {}
+            for r in q("""SELECT a.employee_id AS id, a.day, a.status FROM hr_attendance a JOIN hr_employees e ON e.id=a.employee_id
+                          WHERE e.project_id=%s AND e.active AND e.emp_type='staff' AND a.day<=%s""", (pid, end)):
+                marks.setdefault(r["id"], {})[r["day"]] = r["status"]
+            for e in q("SELECT id, full_name, salary, allowance, per_diem, hired_on FROM hr_employees WHERE project_id=%s AND active AND emp_type='staff'", (pid,)):
+                mine = marks.get(e["id"], {})
+                d = max(begin, e["hired_on"] or begin)
+                while d <= end:
+                    fixed = 0 if g["ethiopian_date"](d)[1] == 13 else float(e["salary"] + e["allowance"]) / 30
+                    came = mine.get(d) in ("present", "late")
+                    pay = fixed + (float(e["per_diem"]) if came else 0)
+                    if pay or came:
+                        out.append((d, STAFF, e["full_name"], int(came), pay))
+                    d += timedelta(1)
+            ticked = {m["id"]: m for m in machines(pid) if source(m) == "tick"}
+            for r in q("""SELECT l.machine_id AS id, l.day, l.hours FROM hr_mach_log l JOIN hr_machinery m ON m.id=l.machine_id
+                          WHERE m.project_id=%s AND l.day<=%s""", (pid, end)):
+                m = ticked.get(r["id"])
+                if m and r["hours"]:
+                    days = float(r["hours"]) / 8
+                    out.append((r["day"], MACH, m["name"], days, days * float(m["day_rate"])))
+            return out
+
+        old_period = g["dcba_period"]
+
+        def period(uid, b):
+            d = old_period(uid, b)
+            pid, kind = _int(b.get("project_id")), b.get("kind")
+            start, end = g["_period_range"](kind, g["_day"](b.get("day")))
+            ticks = tick_costs(pid, end)
+            spans, day = [], start
+            while day <= end:                     # ከሪፖርቱ ረድፎች ጋር ተመሳሳይ ክፍፍል
+                last = day
+                while kind == "month" and last < end and g["_week_no"](last + timedelta(1)) == g["_week_no"](day):
+                    last += timedelta(1)
+                spans.append((day, last))
+                day = last + timedelta(1)
+
+            def bump(row, amount):
+                row["cost"] = round(row["cost"] + amount, 2)
+                row["profit"] = round(row["income"] - row["cost"], 2)
+
+            for row, (a, z) in zip(d["rows"], spans):
+                bump(row, sum(x[4] for x in ticks if a <= x[0] <= z))
+            inside = [x for x in ticks if x[0] >= start]
+            bump(d["total"], sum(x[4] for x in inside))
+            bump(d["until"], sum(x[4] for x in ticks))
+            for cat in (STAFF, MACH):
+                names = {}
+                for x in inside:
+                    if x[1] == cat:
+                        n = names.setdefault(x[2], [0, 0])
+                        n[0] += x[3]
+                        n[1] += x[4]
+                if names:
+                    d["costs"] += [{"category": cat, "name": k, "qty": round(v[0], 2), "amount": round(v[1], 2)} for k, v in names.items()]
+                    d["categories"].append({"name": cat, "amount": round(sum(v[1] for v in names.values()), 2)})
+            a = (pid, start, end)
+            d["dl"] = {"tick": q("""SELECT COUNT(*) AS n FROM hr_attendance a JOIN hr_employees e ON e.id=a.employee_id
+                           WHERE e.project_id=%s AND e.emp_type='daily' AND a.status IN ('present','late') AND a.day BETWEEN %s AND %s""", a)[0]["n"],
+                       "dcba": float(q("SELECT COALESCE(SUM(qty),0) AS n FROM dcba_costs WHERE project_id=%s AND category='ሌበር' AND day BETWEEN %s AND %s", a)[0]["n"])}
+            d["warn"] = []
+            if any(c["category"] == "ሠራተኛ" for c in d["costs"]) and any(x[1] == STAFF for x in inside):
+                d["warn"].append("DCBA «ሠራተኛ» ላይም ወጪ አለ፤ ስታፍ ሁለት ጊዜ እንዳይቆጠር ያረጋግጡ")
+            ticked_names = {x[2].lower() for x in inside if x[1] == MACH}
+            twice = [c["name"] for c in d["costs"] if c["category"] == "ማሽነሪ" and
+                     (c["name"].lower() in ticked_names or re.search(r"(?i)dump|light veh|ዳምፕ|ዳምትራክ", c["name"]) and ticked_names)]
+            if twice:
+                d["warn"].append("ከቲክም ከ DCBAም ሊቆጠር ይችላል፦ " + "፣ ".join(twice))
+            d["machine_works"] = [g["_clean"](r) for r in q("""SELECT m.name, w.day, w.description, w.qty, w.unit FROM hr_mach_work w
+                JOIN hr_machinery m ON m.id=w.machine_id WHERE m.project_id=%s AND w.day BETWEEN %s AND %s ORDER BY w.day""", a)]
+            return d
+
+        old_xlsx = g["period_xlsx"]
+
+        def period_xlsx(uid, b):
+            from openpyxl import load_workbook
+            name, data = old_xlsx(uid, b)
+            d = period(uid, b)
+            wb = load_workbook(io.BytesIO(data))
+            ws = wb.create_sheet("ዲኤልና ማሽን ሥራ")
+            g["_xl_fill"](ws, ["ማሽን / መረጃ", "ቀን", "የተሠራ ሥራ", "መጠን", "መለኪያ"],
+                          [["DL በቲክ (ሰው-ቀን)", "", "", d["dl"]["tick"], ""], ["ሌበር በ DCBA (ሰው-ቀን)", "", "", d["dl"]["dcba"], ""]]
+                          + [[w["name"], w["day"], w["description"], w["qty"], w["unit"]] for w in d["machine_works"]], [28, 14, 50, 12, 10])
+            out = io.BytesIO()
+            wb.save(out)
+            return name, out.getvalue()
+
+        g["dcba_period"] = g["HR_ACTIONS"]["dcba_period"] = period
+        g["period_xlsx"] = period_xlsx
+
+        # ---------- የሠራተኛ ክፍያ ከተሠራ ሥራ አይበልጥም ----------
+        def works(pid):
+            rows = q("""SELECT i.id, i.boq_no, i.item_no, i.description, i.unit,
+              COALESCE((SELECT SUM(qty) FROM boq_entries e WHERE e.item_id=i.id AND e.kind='done'),0) AS done,
+              COALESCE((SELECT SUM(qty*price) FROM dcba_costs d WHERE d.item_id=i.id AND d.category='ሌበር'),0) AS labor,
+              COALESCE((SELECT SUM(c.amount) FROM fm_cash c JOIN fm_cash_item x ON x.cash_id=c.id WHERE x.item_id=i.id),0) AS asked,
+              COALESCE((SELECT SUM(c.qty) FROM fm_cash c JOIN fm_cash_item x ON x.cash_id=c.id WHERE x.item_id=i.id AND c.section='piece'),0) AS asked_qty
+              FROM boq_items i WHERE i.project_id=%s ORDER BY i.id""", (pid,))
+            return {r["id"]: r for r in rows if r["done"] > 0}
+
+        add = g["forms"].ACTIONS["cash_add"]
+
+        def cash_add(uid, b):
+            pid = need(uid, b, "cash.write")
+            lines = b.get("lines") or []
+            linked = b.get("kind") == "req"
+            if linked:
+                left = {k: [float(r["labor"] - r["asked"]), float(r["done"] - r["asked_qty"])] for k, r in works(pid).items()}
+                for x in lines:
+                    if x.get("section") not in ("daily", "piece"):
+                        continue
+                    item = left.get(_int(x.get("item_id") or 0))
+                    if not item:
+                        raise HRError("ለሠራተኛ ክፍያ የተሠራ ሥራ (BOQ) ይምረጡ")
+                    qty = g["_money"](x.get("qty"), "መጠን")
+                    amount = qty * g["_money"](x.get("price"), "ዋጋ")
+                    if amount > item[0] + 0.01:
+                        raise HRError(f"ከተሠራው ሥራ የሌበር ዋጋ በላይ ነው፤ ቀሪ {max(item[0], 0):,.2f} ብር")
+                    if x["section"] == "piece":
+                        if qty > item[1] + 0.001:
+                            raise HRError(f"ከተሠራው መጠን በላይ ነው፤ ቀሪ {max(item[1], 0):,.2f}")
+                        item[1] -= qty
+                    item[0] -= amount
+            result = add(uid, b)
+            if linked:
+                ids = q("SELECT id FROM fm_cash WHERE project_id=%s AND by_user=%s ORDER BY id DESC LIMIT %s", (pid, uid, len(lines)))
+                for x, r in zip(lines, reversed(ids)):
+                    if x.get("section") in ("daily", "piece"):
+                        run("INSERT INTO fm_cash_item VALUES (%s,%s) ON CONFLICT DO NOTHING", (r["id"], _int(x["item_id"])))
+            return result
+
+        def cash_works(uid, b):
+            pid = need(uid, b, "cash.write")
+            return [{"id": k, "label": f"{r['boq_no']}/{r['item_no']} {r['description'][-40:]} (ቀሪ {max(float(r['labor'] - r['asked']), 0):,.0f} ብር)"}
+                    for k, r in works(pid).items()]
+
+        g["forms"].ACTIONS.update({"cash_add": cash_add, "cash_works": cash_works})
+        g["FM_NEED"]["cash_works"] = ("cash.write",)
+
+        # ---------- ገጾች ----------
+        swap = g["_swap"]
+        g["HOME_HTML"] = g["HOME_HTML"].replace(',["🗓 ወርሃዊ ቲክ",tickView]', "")
+        g["HOME_HTML"] = swap(g["HOME_HTML"], "<h3>ወጪ በዓይነት</h3>",
+            '${d.warn.map(w=>`<div class="card neg">⚠️ ${esc(w)}</div>`).join("")}<div class="card">DL በቲክ፦ <b>${fmt(d.dl.tick)}</b> ሰው-ቀን · ሌበር በ DCBA፦ <b>${fmt(d.dl.dcba)}</b> ሰው-ቀን</div>'
+            '${d.machine_works.length?`<h3>የማሽን ሥራ</h3><div class="card">${d.machine_works.map(w=>`<div class="li"><span class="t">${esc(w.name)}: ${esc(w.description)}<br><small>${esc(w.day)}</small></span><b>${fmt(w.qty)} ${esc(w.unit)}</b></div>`).join("")}</div>`:""}<h3>ወጪ በዓይነት</h3>')
+        f = g["FORMS_HTML"]
+        f = swap(f, 'all_=await api("cash_list",period);', 'all_=await api("cash_list",period);M.works=part=="lab"?await api("cash_works").catch(()=>[]):[];')
+        f = swap(f, '${CK=="set"?inp(k,n,"amount","ብር","number"):',
+            '${CK=="req"&&(k=="daily"||k=="piece")?`<label>የተሠራ ሥራ</label><select data-work="${k}" data-n="${n}"><option value="">— ይምረጡ —</option>${(M.works||[]).map(w=>`<option value="${w.id}" ${w.id==x.item_id?"selected":""}>${esc(w.label)}</option>`).join("")}</select>`:""}${CK=="set"?inp(k,n,"amount","ብር","number"):')
+        f = swap(f, '$("form").querySelectorAll("[data-more]")',
+            '$("form").querySelectorAll("select[data-work]").forEach(e=>e.onchange=()=>DRAFT[e.dataset.work][e.dataset.n].item_id=e.value);\n  $("form").querySelectorAll("[data-more]")')
+        g["FORMS_HTML"] = f
+
+        fix = g["_fix_page"]
+
+        def fix_page(page):
+            head, mark, tail = fix(page).decode().rpartition("</body>")
+            return (head + "<script>" + APP_JS + "</script>" + mark + tail).encode()
+        g["_fix_page"] = fix_page
+
+    APP_JS = r"""
+    HR_TABS.push(["tick","🗓","ወር ቲክ"]); MACH_TABS.push(["tick","🗓","ወር ቲክ"]);
+    let tkY=null,tkM=null,tkMark="";
+    const TK={present:"✅",absent:"❌",late:"⏰",leave:"🅿️",full:"✅",half:"🌓",none:"❌",clear:"⬜","":"·"};
+    async function tickDraw(el,kind){
+      const q={project_id:hrP,kind,year:tkY,month:tkM};
+      const d=await hr("tick_view",q); tkY=d.year; tkM=d.month;
+      const mach=kind==="machine",keys=mach?["full","half","none","clear"]:["present","absent","late","leave","clear"];
+      if(!keys.includes(tkMark))tkMark=keys[0];
+      const info=mach?await hr("mach_info",{project_id:hrP}):null;
+      const box=document.createElement("div");
+      box.innerHTML=`<div style="display:flex;gap:8px"><select id="tkm">${d.months.map((n,i)=>`<option value="${i+1}" ${i+1===d.month?"selected":""}>${n}</option>`).join("")}</select><input id="tky" type="number" value="${d.year}"></div>
+      <div class="note">ከ ${d.from} እስከ ${d.to}</div>
+      ${d.can_mark?`<div class="seg">${keys.map(k=>`<div data-m="${k}" class="${k===tkMark?"on":""}">${TK[k]}</div>`).join("")}</div>`:""}
+      <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:13px"><tr><th style="position:sticky;left:0;background:var(--bg)">ስም</th>${d.days.map(x=>`<th>${x.n}</th>`).join("")}<th>ቀን</th></tr>
+      ${d.rows.map(r=>`<tr><td style="position:sticky;left:0;background:var(--bg);min-width:100px">${esc(r.name)}</td>${r.marks.map((m,i)=>`<td data-id="${r.id}" data-i="${i}" style="min-width:32px;height:36px;text-align:center;border:1px solid #c9ced6">${TK[m]}</td>`).join("")}<td>${fmt(r.days)}</td></tr>`).join("")}</table></div>
+      <button class="btn ghost" id="tkx" style="width:100%;margin-top:10px">📑 ኤክሴል ላክ</button>
+      ${mach?`<div class="hrsec">ወጪው ከየት ይቆጠር?</div>${info.machines.map(m=>`<div class="row"><div class="nm">${esc(m.name)}</div><select class="rsel" data-src="${m.id}"><option value="dcba" ${m.source==="dcba"?"selected":""}>ከ DCBA (በሥራ)</option><option value="tick" ${m.source==="tick"?"selected":""}>ከቲክ (ውጭ)</option></select></div>`).join("")}
+      <div class="hrsec">ማሽኑ የሠራው ሥራ</div><select id="wm">${info.machines.filter(m=>m.source==="dcba").map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join("")}</select>
+      <input id="wd" type="date" value="${todayStr()}" max="${todayStr()}"><input id="wt" placeholder="የሥራው መግለጫ"><div style="display:flex;gap:8px"><input id="wq" type="number" placeholder="መጠን"><input id="wu" value="ሜ3"></div>
+      <button class="btn" style="width:100%;margin:8px 0" id="wadd">➕ ሥራ ጨምር</button>
+      ${info.works.map(w=>`<div class="row"><div><div class="nm">${esc((info.machines.find(m=>m.id===w.machine_id)||{}).name)} · ${fmt(w.qty)} ${esc(w.unit)}</div><div class="sub">${esc(w.day)} · ${esc(w.description)}</div></div><button class="btn ghost sm" data-wdel="${w.id}">🗑</button></div>`).join("")}`:""}`;
+      el.appendChild(box);
+      const act=async(a,b)=>{try{await hr(a,{...q,...b});if(a!=="tick_xlsx")render();else tg.showAlert("✅ ተልኳል")}catch(e){tg.showAlert("❌ "+e.message)}};
+      const g=s=>box.querySelector(s);
+      g("#tkm").onchange=e=>{tkM=+e.target.value;render()}; g("#tky").onchange=e=>{tkY=+e.target.value;render()};
+      box.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{tkMark=b.dataset.m;box.querySelectorAll("[data-m]").forEach(x=>x.classList.toggle("on",x===b))});
+      box.querySelectorAll("[data-i]").forEach(c=>c.onclick=()=>d.can_mark&&act("tick_set",{ids:[+c.dataset.id],from:+c.dataset.i,mark:tkMark}));
+      g("#tkx").onclick=()=>act("tick_xlsx",{});
+      if(!mach)return;
+      box.querySelectorAll("[data-src]").forEach(s=>s.onchange=()=>act("mach_source",{id:+s.dataset.src,source:s.value}));
+      g("#wadd").onclick=()=>act("mach_work_add",{id:+g("#wm").value,day:g("#wd").value,description:g("#wt").value,qty:g("#wq").value,unit:g("#wu").value});
+      box.querySelectorAll("[data-wdel]").forEach(b=>b.onclick=()=>tg.showConfirm("ይሰረዝ?",ok=>ok&&act("mach_work_del",{id:+b.dataset.wdel})));
+    }
+    const _hrTick=renderHR;
+    renderHR=async el=>{
+      if(!hrP||hrView!=="tick")return _hrTick(el);
+      el.innerHTML=`<div class="seg">${[["staff","ስታፍ"],["daily","የቀን ሠራተኛ (DL)"]].map(([k,l])=>`<div class="${hrType===k?"on":""}" onclick="hrType='${k}';render()">${l}</div>`).join("")}</div>`;
+      await tickDraw(el,hrType);
+    };
+    const _machTick=renderMach;
+    renderMach=async el=>{ if(!hrP||machView!=="tick")return _machTick(el); el.innerHTML=""; await tickDraw(el,"machine"); };
+    """
+
+    return install
+
+
+_build_costs()(globals())
+
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

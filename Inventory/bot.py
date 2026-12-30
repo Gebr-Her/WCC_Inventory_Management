@@ -4626,7 +4626,7 @@ function home(v){
   if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
   menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
 const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
-const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView]]);
+const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)","/app?v=9&go=dcba"],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView]]);
 const reportMenu=v=>menu(v,[["📈 ዕለታዊ ማጠቃለያ",daily],["🧾 ታሪክ",history],["📑 ኤክሴል · ምዝገባ",excel]]);
 
 function storeSelect(v,onChange,list=STORES){
@@ -12129,7 +12129,14 @@ def _install_tick(g):
             f"SELECT id FROM {table} WHERE project_id=%s AND active AND id = ANY(%s)", (pid, wanted))]
         if not ids:
             raise HRError("የሚመዘገብ የለም")
-        chosen = days[first:] if b.get("fill") else days[first:first + 1]
+        if b.get("to") not in (None, ""):                 # ከ–እስከ
+            last = _int(b["to"], "ቀን")
+            if not 0 <= last < len(days):
+                raise HRError("ቀኑ ልክ አይደለም")
+            first, last = sorted((first, last))
+            chosen = days[first:last + 1]
+        else:
+            chosen = days[first:] if b.get("fill") else days[first:first + 1]
         empty_only = bool(b.get("empty_only"))
         with db() as c:
             cur = c.cursor()
@@ -12341,7 +12348,7 @@ def _build_costs():
     # ወጪያቸው ከ DCBA የሚመጣ (በሥራ ላይ የተመሠረቱ) ማሽኖች፤ ሌሎች ከቲክ
     WORK_KINDS = re.compile(r"excavator|dozer|loader|backhoe|grader|roller|mixer|batching|vibrator|compactor|jack|compressor|dewatering|ኤክስካቫተር|ዶዘር|ሎደር|ግሬደር|ሮለር|ሚክሰር|ቫይብሬተር|ኮምፓክተር", re.I)
     NOT_WORK = re.compile(r"truck mixer|crane|dump|ዳምፕ|ዳምትራክ", re.I)
-    STAFF, MACH = "ስታፍ (ደሞዝ፣ አበል)", "ማሽን (ከቲክ)"
+    STAFF, MACH = "ስታፍ (ደሞዝ፣ አበል)", "ማሽነሪ"
 
     def source(m):
         if m.get("source"):
@@ -12397,13 +12404,22 @@ def _build_costs():
 
         def work_add(uid, b):
             pid = need(uid, b, "machine.write")
-            desc, unit = str(b.get("description") or "").strip()[:300], str(b.get("unit") or "ሜ3").strip()[:20]
-            qty = g["_money"](b.get("qty"), "መጠን")
-            if not desc or not qty:
-                raise HRError("የሥራውን መግለጫና መጠን ያስገቡ")
-            run("INSERT INTO hr_mach_work (machine_id, day, description, qty, unit, by_user) VALUES (%s,%s,%s,%s,%s,%s)",
-                (own(pid, b.get("id")), g["_day"](b.get("day")), desc, qty, unit, uid))
-            return {"ok": True}
+            items = b.get("items")
+            if not isinstance(items, list) or not 0 < len(items) <= 50:
+                raise HRError("ሥራ ይምረጡ")
+            mid, day, rows = own(pid, b.get("id")), g["_day"](b.get("day")), []
+            for x in items:                               # መጀመሪያ ሁሉም ይፈተሻሉ
+                desc = str(x.get("description") or "").strip()[:300]
+                unit = str(x.get("unit") or "ጉዞ").strip()[:20]
+                qty = g["_money"](x.get("qty"), "መጠን")
+                if not desc or not qty:
+                    raise HRError(f"{desc or 'ሥራ'}: መጠን ያስገቡ")
+                rows.append((mid, day, desc, qty, unit, uid))
+            with db() as c:
+                cur = c.cursor()
+                for r in rows:
+                    cur.execute("INSERT INTO hr_mach_work (machine_id, day, description, qty, unit, by_user) VALUES (%s,%s,%s,%s,%s,%s)", r)
+            return {"ok": True, "saved": len(rows)}
 
         def work_del(uid, b):
             pid = need(uid, b, "machine.delete")
@@ -12482,21 +12498,29 @@ def _build_costs():
                         n[1] += x[4]
                 if names:
                     d["costs"] += [{"category": cat, "name": k, "qty": round(v[0], 2), "amount": round(v[1], 2)} for k, v in names.items()]
-                    d["categories"].append({"name": cat, "amount": round(sum(v[1] for v in names.values()), 2)})
+                    total = sum(v[1] for v in names.values())
+                    same = next((c for c in d["categories"] if c["name"] == cat), None)
+                    if same:
+                        same["amount"] = round(same["amount"] + total, 2)
+                    else:
+                        d["categories"].append({"name": cat, "amount": round(total, 2)})
             a = (pid, start, end)
             d["dl"] = {"tick": q("""SELECT COUNT(*) AS n FROM hr_attendance a JOIN hr_employees e ON e.id=a.employee_id
                            WHERE e.project_id=%s AND e.emp_type='daily' AND a.status IN ('present','late') AND a.day BETWEEN %s AND %s""", a)[0]["n"],
                        "dcba": float(q("SELECT COALESCE(SUM(qty),0) AS n FROM dcba_costs WHERE project_id=%s AND category='ሌበር' AND day BETWEEN %s AND %s", a)[0]["n"])}
             d["warn"] = []
             if any(c["category"] == "ሠራተኛ" for c in d["costs"]) and any(x[1] == STAFF for x in inside):
-                d["warn"].append("DCBA «ሠራተኛ» ላይም ወጪ አለ፤ ስታፍ ሁለት ጊዜ እንዳይቆጠር ያረጋግጡ")
+                d["warn"].append("የስታፍ ወጪ ሁለት ጊዜ እንዳይቆጠር ያረጋግጡ")
             ticked_names = {x[2].lower() for x in inside if x[1] == MACH}
-            twice = [c["name"] for c in d["costs"] if c["category"] == "ማሽነሪ" and
-                     (c["name"].lower() in ticked_names or re.search(r"(?i)dump|light veh|ዳምፕ|ዳምትራክ", c["name"]) and ticked_names)]
+            entered = q("SELECT DISTINCT name FROM dcba_costs WHERE project_id=%s AND category='ማሽነሪ' AND day BETWEEN %s AND %s", a)
+            twice = [r["name"] for r in entered if ticked_names and
+                     (r["name"].lower() in ticked_names or re.search(r"(?i)dump|light veh|ዳምፕ|ዳምትራክ", r["name"]))]
             if twice:
-                d["warn"].append("ከቲክም ከ DCBAም ሊቆጠር ይችላል፦ " + "፣ ".join(twice))
-            d["machine_works"] = [g["_clean"](r) for r in q("""SELECT m.name, w.day, w.description, w.qty, w.unit FROM hr_mach_work w
-                JOIN hr_machinery m ON m.id=w.machine_id WHERE m.project_id=%s AND w.day BETWEEN %s AND %s ORDER BY w.day""", a)]
+                d["warn"].append("ሁለት ጊዜ እንዳይቆጠር ያረጋግጡ፦ " + "፣ ".join(twice))
+            d["machine_works"] = [g["_clean"](r) for r in q("""SELECT m.name, w.description, w.unit, SUM(w.qty) AS qty,
+                COUNT(DISTINCT w.day) AS days FROM hr_mach_work w JOIN hr_machinery m ON m.id=w.machine_id
+                WHERE m.project_id=%s AND w.day BETWEEN %s AND %s GROUP BY m.name, w.description, w.unit
+                ORDER BY m.name, w.description""", a)]
             return d
 
         old_xlsx = g["period_xlsx"]
@@ -12506,10 +12530,10 @@ def _build_costs():
             name, data = old_xlsx(uid, b)
             d = period(uid, b)
             wb = load_workbook(io.BytesIO(data))
-            ws = wb.create_sheet("ዲኤልና ማሽን ሥራ")
-            g["_xl_fill"](ws, ["ማሽን / መረጃ", "ቀን", "የተሠራ ሥራ", "መጠን", "መለኪያ"],
-                          [["DL በቲክ (ሰው-ቀን)", "", "", d["dl"]["tick"], ""], ["ሌበር በ DCBA (ሰው-ቀን)", "", "", d["dl"]["dcba"], ""]]
-                          + [[w["name"], w["day"], w["description"], w["qty"], w["unit"]] for w in d["machine_works"]], [28, 14, 50, 12, 10])
+            ws = wb.create_sheet("የማሽን ሥራ")
+            g["_xl_fill"](ws, ["ማሽን", "የተሠራ ሥራ", "መጠን", "መለኪያ", "የተሠራበት ቀን"],
+                          [[w["name"], w["description"], w["qty"], w["unit"], w["days"]] for w in d["machine_works"]]
+                          + [["የቀን ሠራተኛ (DL)", "", d["dl"]["tick"], "ሰው-ቀን", ""]], [28, 40, 12, 10, 14])
             out = io.BytesIO()
             wb.save(out)
             return name, out.getvalue()
@@ -12570,8 +12594,8 @@ def _build_costs():
         swap = g["_swap"]
         g["HOME_HTML"] = g["HOME_HTML"].replace(',["🗓 ወርሃዊ ቲክ",tickView]', "")
         g["HOME_HTML"] = swap(g["HOME_HTML"], "<h3>ወጪ በዓይነት</h3>",
-            '${d.warn.map(w=>`<div class="card neg">⚠️ ${esc(w)}</div>`).join("")}<div class="card">DL በቲክ፦ <b>${fmt(d.dl.tick)}</b> ሰው-ቀን · ሌበር በ DCBA፦ <b>${fmt(d.dl.dcba)}</b> ሰው-ቀን</div>'
-            '${d.machine_works.length?`<h3>የማሽን ሥራ</h3><div class="card">${d.machine_works.map(w=>`<div class="li"><span class="t">${esc(w.name)}: ${esc(w.description)}<br><small>${esc(w.day)}</small></span><b>${fmt(w.qty)} ${esc(w.unit)}</b></div>`).join("")}</div>`:""}<h3>ወጪ በዓይነት</h3>')
+            '${d.warn.map(w=>`<div class="card neg">⚠️ ${esc(w)}</div>`).join("")}<div class="card">የቀን ሠራተኛ (DL)፦ <b>${fmt(d.dl.tick)}</b> ሰው-ቀን</div>'
+            '${d.machine_works.length?`<h3>የማሽን ሥራ</h3><div class="card">${d.machine_works.map(w=>`<div class="li"><span class="t">${esc(w.name)}: ${esc(w.description)}<br><small>${fmt(w.days)} ቀን</small></span><b>${fmt(w.qty)} ${esc(w.unit)}</b></div>`).join("")}</div>`:""}<h3>ወጪ በዓይነት</h3>')
         f = g["FORMS_HTML"]
         f = swap(f, 'all_=await api("cash_list",period);', 'all_=await api("cash_list",period);M.works=part=="lab"?await api("cash_works").catch(()=>[]):[];')
         f = swap(f, '${CK=="set"?inp(k,n,"amount","ብር","number"):',
@@ -12589,7 +12613,12 @@ def _build_costs():
 
     APP_JS = r"""
     HR_TABS.push(["tick","🗓","ወር ቲክ"]); MACH_TABS.push(["tick","🗓","ወር ቲክ"]);
-    let tkY=null,tkM=null,tkMark="";
+    let tkY=null,tkM=null,tkMark="",tkFrom=0,tkTo=0,tkTap=false,tkStart=null,wkM=0,wkD="";
+    const wkSel=new Map();
+    const UNITS=["ጉዞ","ሜ3","ኩንታል","ኪ.ግ","ቶን","ሊትር","ቁጥር","ኪ.ሜ","ሰዓት","ቀን"];
+    const WORKS=[["ሲሚንቶ ማምጣት","ኩንታል"],["ብረት ማምጣት","ኪ.ግ"],["እንጨት ማምጣት","ጉዞ"],["አሸዋ ማምጣት","ሜ3"],["ጠጠር ማምጣት","ሜ3"],["ድንጋይ ማምጣት","ሜ3"],
+      ["ብሎኬት ማምጣት","ቁጥር"],["ፓይፕና ፊቲንግ ማጓጓዝ","ጉዞ"],["ሌላ ማቴሪያል ማጓጓዝ","ጉዞ"],["ውሃ መቅዳት","ሊትር"],["ነዳጅ ማምጣት","ሊትር"],
+      ["ትርፍ አፈር ማስወገድ","ሜ3"],["የተመረጠ አፈር ማጓጓዝ","ሜ3"],["ሠራተኛ ማመላለስ","ጉዞ"],["ሰርቪስ አገልግሎት","ቀን"],["ለግዥና ለመልእክት","ጉዞ"]];
     const TK={present:"✅",absent:"❌",late:"⏰",leave:"🅿️",full:"✅",half:"🌓",none:"❌",clear:"⬜","":"·"};
     async function tickDraw(el,kind){
       const q={project_id:hrP,kind,year:tkY,month:tkM};
@@ -12600,25 +12629,59 @@ def _build_costs():
       const box=document.createElement("div");
       box.innerHTML=`<div style="display:flex;gap:8px"><select id="tkm">${d.months.map((n,i)=>`<option value="${i+1}" ${i+1===d.month?"selected":""}>${n}</option>`).join("")}</select><input id="tky" type="number" value="${d.year}"></div>
       <div class="note">ከ ${d.from} እስከ ${d.to}</div>
-      ${d.can_mark?`<div class="seg">${keys.map(k=>`<div data-m="${k}" class="${k===tkMark?"on":""}">${TK[k]}</div>`).join("")}</div>`:""}
+      ${d.can_mark?`<div class="seg">${keys.map(k=>`<div data-m="${k}" class="${k===tkMark?"on":""}">${TK[k]}</div>`).join("")}</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">ከ<select id="tkf">${d.days.map((x,i)=>`<option value="${i}" ${i===tkFrom?"selected":""}>${x.n}</option>`).join("")}</select>እስከ<select id="tkt">${d.days.map((x,i)=>`<option value="${i}" ${i===tkTo?"selected":""}>${x.n}</option>`).join("")}</select></div>
+      <button class="btn" style="width:100%;margin-bottom:8px" id="tkr">✅ ከ–እስከ ለሁሉም ቲክ አድርግ</button>
+      <label style="display:flex;gap:10px;align-items:center;margin-bottom:8px"><input type="checkbox" id="tktap" style="width:20px;height:20px;flex:none" ${tkTap?"checked":""}><span>ለአንድ ሰው/ማሽን፦ መጀመሪያውንና መጨረሻውን ቀን ንካ</span></label>`:""}
       <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:13px"><tr><th style="position:sticky;left:0;background:var(--bg)">ስም</th>${d.days.map(x=>`<th>${x.n}</th>`).join("")}<th>ቀን</th></tr>
       ${d.rows.map(r=>`<tr><td style="position:sticky;left:0;background:var(--bg);min-width:100px">${esc(r.name)}</td>${r.marks.map((m,i)=>`<td data-id="${r.id}" data-i="${i}" style="min-width:32px;height:36px;text-align:center;border:1px solid #c9ced6">${TK[m]}</td>`).join("")}<td>${fmt(r.days)}</td></tr>`).join("")}</table></div>
       <button class="btn ghost" id="tkx" style="width:100%;margin-top:10px">📑 ኤክሴል ላክ</button>
       ${mach?`<div class="hrsec">ወጪው ከየት ይቆጠር?</div>${info.machines.map(m=>`<div class="row"><div class="nm">${esc(m.name)}</div><select class="rsel" data-src="${m.id}"><option value="dcba" ${m.source==="dcba"?"selected":""}>ከ DCBA (በሥራ)</option><option value="tick" ${m.source==="tick"?"selected":""}>ከቲክ (ውጭ)</option></select></div>`).join("")}
-      <div class="hrsec">ማሽኑ የሠራው ሥራ</div><select id="wm">${info.machines.filter(m=>m.source==="dcba").map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join("")}</select>
-      <input id="wd" type="date" value="${todayStr()}" max="${todayStr()}"><input id="wt" placeholder="የሥራው መግለጫ"><div style="display:flex;gap:8px"><input id="wq" type="number" placeholder="መጠን"><input id="wu" value="ሜ3"></div>
-      <button class="btn" style="width:100%;margin:8px 0" id="wadd">➕ ሥራ ጨምር</button>
+      <div class="hrsec">ማሽኑ የሠራው ሥራ</div><select id="wm">${info.machines.filter(m=>m.source==="tick").map(m=>`<option value="${m.id}" ${m.id===wkM?"selected":""}>${esc(m.name)}</option>`).join("")}</select>
+      <input id="wd" type="date" value="${wkD||todayStr()}" max="${todayStr()}"><div id="wl"></div>
+      <button class="btn ghost sm" id="wnew">➕ ሌላ ሥራ ጨምር</button>
+      <button class="btn" style="width:100%;margin:8px 0" id="wadd">➕ የተመረጡትን ሥራዎች መዝግብ</button>
       ${info.works.map(w=>`<div class="row"><div><div class="nm">${esc((info.machines.find(m=>m.id===w.machine_id)||{}).name)} · ${fmt(w.qty)} ${esc(w.unit)}</div><div class="sub">${esc(w.day)} · ${esc(w.description)}</div></div><button class="btn ghost sm" data-wdel="${w.id}">🗑</button></div>`).join("")}`:""}`;
       el.appendChild(box);
       const act=async(a,b)=>{try{await hr(a,{...q,...b});if(a!=="tick_xlsx")render();else tg.showAlert("✅ ተልኳል")}catch(e){tg.showAlert("❌ "+e.message)}};
       const g=s=>box.querySelector(s);
-      g("#tkm").onchange=e=>{tkM=+e.target.value;render()}; g("#tky").onchange=e=>{tkY=+e.target.value;render()};
+      g("#tkm").onchange=e=>{tkM=+e.target.value;tkStart=null;tkFrom=tkTo=0;render()}; g("#tky").onchange=e=>{tkY=+e.target.value;tkStart=null;render()};
       box.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{tkMark=b.dataset.m;box.querySelectorAll("[data-m]").forEach(x=>x.classList.toggle("on",x===b))});
-      box.querySelectorAll("[data-i]").forEach(c=>c.onclick=()=>d.can_mark&&act("tick_set",{ids:[+c.dataset.id],from:+c.dataset.i,mark:tkMark}));
+      if(d.can_mark){
+        g("#tkf").onchange=e=>tkFrom=+e.target.value; g("#tkt").onchange=e=>tkTo=+e.target.value;
+        g("#tktap").onchange=e=>{tkTap=e.target.checked;tkStart=null;box.querySelectorAll("[data-i]").forEach(c=>c.style.background="")};
+        g("#tkr").onclick=()=>{if(!d.rows.length)return;tg.showConfirm(`ከ ${d.days[tkFrom].n} እስከ ${d.days[tkTo].n} ለሁሉም ${TK[tkMark]} ይደረግ? (እሑድ ይዘለላል)`,ok=>ok&&act("tick_set",{ids:d.rows.map(r=>r.id),from:tkFrom,to:tkTo,mark:tkMark}))};
+      }
+      box.querySelectorAll("[data-i]").forEach(c=>c.onclick=()=>{
+        if(!d.can_mark)return;
+        const id=+c.dataset.id,i=+c.dataset.i;
+        if(!tkTap)return act("tick_set",{ids:[id],from:i,mark:tkMark});
+        if(!tkStart||tkStart.id!==id){box.querySelectorAll("[data-i]").forEach(x=>x.style.background="");tkStart={id,i};c.style.background="#2a7de155";return}
+        const from=tkStart.i;tkStart=null;act("tick_set",{ids:[id],from,to:i,mark:tkMark});
+      });
       g("#tkx").onclick=()=>act("tick_xlsx",{});
       if(!mach)return;
       box.querySelectorAll("[data-src]").forEach(s=>s.onchange=()=>act("mach_source",{id:+s.dataset.src,source:s.value}));
-      g("#wadd").onclick=()=>act("mach_work_add",{id:+g("#wm").value,day:g("#wd").value,description:g("#wt").value,qty:g("#wq").value,unit:g("#wu").value});
+      const names=[...new Map([...WORKS,...info.works.map(w=>[w.description,w.unit]),...wkSel.entries()].map(([n,u])=>[n,u.unit||u])).entries()];
+      const drawW=()=>{
+        g("#wl").innerHTML=names.map(([n,u],i)=>{const s=wkSel.get(n);return `<div class="row" style="display:block;margin-bottom:6px">
+          <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" data-w="${i}" style="width:20px;height:20px;flex:none" ${s?"checked":""}><span>${esc(n)}</span></label>
+          ${s?`<div style="display:flex;gap:8px;margin-top:8px"><input type="number" inputmode="decimal" min="0" placeholder="መጠን" data-q="${i}" value="${esc(s.qty)}"><select data-u="${i}">${[...new Set([s.unit,...UNITS])].map(x=>`<option ${x===s.unit?"selected":""}>${esc(x)}</option>`).join("")}</select></div>`:""}</div>`}).join("");
+        box.querySelectorAll("[data-w]").forEach(e=>e.onchange=()=>{const [n,u]=names[e.dataset.w];e.checked?wkSel.set(n,{qty:"",unit:u}):wkSel.delete(n);drawW()});
+        box.querySelectorAll("[data-q]").forEach(e=>e.oninput=()=>wkSel.get(names[e.dataset.q][0]).qty=e.value);
+        box.querySelectorAll("[data-u]").forEach(e=>e.onchange=()=>wkSel.get(names[e.dataset.u][0]).unit=e.value);
+      };
+      drawW();
+      g("#wm").onchange=e=>wkM=+e.target.value; g("#wd").onchange=e=>wkD=e.target.value;
+      g("#wnew").onclick=()=>{const n=(prompt("የሥራው ስም")||"").trim().slice(0,100);if(!n)return;
+        if(!names.some(x=>x[0]===n))names.push([n,"ጉዞ"]);wkSel.set(n,{qty:"",unit:"ጉዞ"});drawW()};
+      g("#wadd").onclick=async()=>{
+        if(!+g("#wm").value)return tg.showAlert("ማሽን ይምረጡ");
+        const items=[...wkSel].map(([description,s])=>({description,qty:s.qty,unit:s.unit}));
+        if(!items.length||items.some(x=>!(x.qty>0)))return tg.showAlert("ሥራ መርጠው መጠን ይጻፉ");
+        const e=g("#wadd");e.disabled=true;
+        try{await hr("mach_work_add",{...q,id:+g("#wm").value,day:g("#wd").value,items});wkSel.clear();tg.showAlert("✅ ተመዝግቧል");render()}
+        catch(x){tg.showAlert("❌ "+x.message);e.disabled=false}};
       box.querySelectorAll("[data-wdel]").forEach(b=>b.onclick=()=>tg.showConfirm("ይሰረዝ?",ok=>ok&&act("mach_work_del",{id:+b.dataset.wdel})));
     }
     const _hrTick=renderHR;

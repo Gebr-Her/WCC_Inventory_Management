@@ -11775,10 +11775,17 @@ async def video_save(update, ctx):
     msg = update.message
     if update.effective_user.id != SUPER_ADMIN or "መመሪያ" not in (msg.caption or ""):
         return
+    doc = msg.document          # ቪዲዮው «እንደ ፋይል» ከተላከ
+    if doc and not ((doc.mime_type or "").startswith("video/")
+                    or (doc.file_name or "").lower().endswith((".mp4", ".mov", ".mkv", ".webm"))):
+        return
+    file_id = "doc:" + doc.file_id if doc else msg.video.file_id
     with db() as c:
         c.cursor().execute("""INSERT INTO bot_media VALUES ('help', %s)
-            ON CONFLICT (key) DO UPDATE SET file_id=EXCLUDED.file_id""", (msg.video.file_id,))
+            ON CONFLICT (key) DO UPDATE SET file_id=EXCLUDED.file_id""", (file_id,))
     await msg.reply_text("✅ መመሪያ ቪዲዮው ተቀምጧል።")
+    if doc:
+        raise ApplicationHandlerStop      # «ኤክሴል አይደለም» እንዳይል
 
 async def video_show(update, ctx):
     if update.callback_query:
@@ -11790,7 +11797,9 @@ async def video_show(update, ctx):
     if not row:
         await update.effective_message.reply_text("መመሪያ ቪዲዮ ገና አልተጫነም።")
         return
-    await ctx.bot.send_video(update.effective_chat.id, row["file_id"], caption="🎬 የአጠቃቀም መመሪያ")
+    kind, _, fid = row["file_id"].rpartition(":")
+    send = ctx.bot.send_document if kind == "doc" else ctx.bot.send_video
+    await send(update.effective_chat.id, fid, caption="🎬 የአጠቃቀም መመሪያ")
 
 _main_menu_video = main_menu
 def main_menu(uid):
@@ -11801,6 +11810,7 @@ _build_bot_video = build_bot
 def build_bot():
     app = _build_bot_video()
     app.add_handler(MessageHandler(filters.VIDEO & filters.ChatType.PRIVATE, video_save))
+    app.add_handler(MessageHandler(filters.Document.ALL & filters.ChatType.PRIVATE, video_save), group=-4)
     app.add_handler(CallbackQueryHandler(video_show, pattern=r"^vid:show$"))
     app.add_handler(CommandHandler("help", video_show))
     return app

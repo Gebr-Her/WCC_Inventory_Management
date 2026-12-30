@@ -4626,7 +4626,7 @@ function home(v){
   if(META.is_admin||STORES.some(s=>s.role=="manager"))list.push(["⚙️ አስተዳደር",adminMenu]);
   menu(v,list);v.insertAdjacentHTML("beforeend",`<p><small>🆔 የእርስዎ አይዲ: ${esc(ME||"—")}</small></p>`)}
 const storeMenu=v=>menu(v,[["📥 ገቢ",moveView("in")],["📤 ወጪ",moveView("out")],["📦 ዕቃዎች",items],["🔄 ከቋት",hubView]]);
-const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)","/app?v=9&go=dcba"],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView]]);
+const projectMenu=v=>menu(v,[["💰 ወጪ መመዝገብ (DCBA)",costView],["📅 ሳምንታዊ / ወርሃዊ",periodView],["📋 BOQ · ሰራተኛ · ማሽነሪ","/app?v=8"],["📐 ስታንዳርድ",stdView]]);
 const reportMenu=v=>menu(v,[["📈 ዕለታዊ ማጠቃለያ",daily],["🧾 ታሪክ",history],["📑 ኤክሴል · ምዝገባ",excel]]);
 
 function storeSelect(v,onChange,list=STORES){
@@ -4724,41 +4724,35 @@ async function costView(v){
   const s=await projectSelect(v,["admin","manager","site_eng","office_eng","cashier"]);if(!s)return;
   const load=async()=>{
     localStorageSet("project",s.value);const pid=+s.value,box=$("body");box.textContent="⏳";$("bar").style.display="none";
-    const [meta,boq]=await Promise.all([hr("dcba_meta",{project_id:pid}),hr("boq_list",{project_id:pid})]);if(+s.value!=pid)return;
+    const meta=await hr("dcba_meta",{project_id:pid});if(+s.value!=pid)return;
+    meta.cats=meta.cats.filter(c=>!["ማቴሪያል","Pipe & Fitting","ሌበር","ማሽነሪ"].includes(c));   // ሥራ ያላቸው በ DCBA ውስጥ ይመዘገባሉ
     box.innerHTML=`<small>ቀን</small><input type="date" id="day" value="${meta.today}" max="${meta.today}">
-      <small>ሥራ (ካለ)</small><input id="wq" placeholder="🔎 ሥራ ለማጥበብ"><select id="work"></select>
       <div class="row" id="cats">${""}</div><div id="pick"></div><button class="sec" id="new">➕ ዝርዝሩ ውስጥ የሌለ ጨምር</button>
       <h3>በዚህ ቀን የተመዘገቡ</h3><div class="card" id="done"></div>`;
-    const works=()=>{const q=$("wq").value.trim().toLowerCase(),cur=$("work").value;
-      $("work").innerHTML='<option value="">— ከሥራ ጋር አይያያዝ —</option>'+boq.items.filter(i=>String(i.id)==cur||!q||(i.boq_no+" "+i.item_no+" "+i.description).toLowerCase().includes(q))
-        .map(i=>`<option value="${i.id}">${esc(i.boq_no)}/${esc(i.item_no)} · ${esc(i.description.slice(-60))}</option>`).join("");$("work").value=cur};
-    works();$("wq").oninput=works;
-    const sel=new Map();let cat=meta.cats[0],suggest=[],rows=[];
+    const sel=new Map();let cat=meta.cats[0],rows=[];
     const build=()=>{
-      const all=[];for(const c of meta.cats){const names=new Set(meta.names[c]||[]);suggest.filter(x=>x.category==c).forEach(x=>names.add(x.name));
-        for(const name of names){const sg=suggest.find(x=>x.category==c&&x.name==name),price=meta.prices[c]?.[name];
-          all.push({key:c+"|"+name,category:c,name,sg,info:(sg?`⭐ ለዚህ ሥራ (ኖርም ${sg.norm} ${sg.unit})`:"")+(price?` ዋጋ ${fmt(price)}`:""),defaults:{qty:"",price:price||"",req_qty:""}})}}
+      const all=[];for(const c of meta.cats)for(const name of meta.names[c]||[]){const price=meta.prices[c]?.[name];
+        all.push({key:c+"|"+name,category:c,name,info:price?`ዋጋ ${fmt(price)}`:"",defaults:{qty:"",price:price||"",req_qty:""}})}
       rows=all};
     const total=()=>{let sum=0;for(const x of sel.values())sum+=(num(x.qty)||0)*num(x.price);
       footer(`የተመረጡ: ${sel.size}`+(meta.money?` · ጠቅላላ: ${fmt(sum)} ብር`:""),save)};
     const tabs=()=>{$("cats").innerHTML="";$("cats").style.flexWrap="wrap";
       meta.cats.forEach(c=>{const b=document.createElement("button");b.className="sec"+(c==cat?" on":"");b.style.flex="1 0 30%";b.textContent=c;b.onclick=()=>{cat=c;tabs();list()};$("cats").append(b)})};
-    const list=()=>picker($("pick"),rows.filter(r=>r.category==cat).sort((a,b)=>!!b.sg-!!a.sg),sel,
-      ()=>[["qty","ብዛት"],...(meta.money?[["price","ዋጋ"]]:[]),...(cat=="Pipe & Fitting"?[["req_qty","የሚያስፈልግ"]]:[])],total);
+    const list=()=>picker($("pick"),rows.filter(r=>r.category==cat),sel,
+      ()=>[["qty","ብዛት"],...(meta.money?[["price","ዋጋ"]]:[]),],total);
     const save=async()=>{
       const lines=[];
       for(const [k,x] of sel){const i=k.indexOf("|"),category=k.slice(0,i),name=k.slice(i+1);
         lines.push({category,name,qty:x.qty,price:x.price,req_qty:x.req_qty})}
       if(!lines.length)return say("ከዝርዝሩ ይምረጡ");
       if(!await ask(lines.length+" የወጪ መስመር ይመዝገብ?"))return;
-      const res=await hr("dcba_add_many",{project_id:pid,item_id:$("work").value||null,day:$("day").value,lines});
+      const res=await hr("dcba_add_many",{project_id:pid,item_id:null,day:$("day").value,lines});
       sel.clear();list();await done();
       say(`✅ ${res.saved} ተመዝግቧል`+(res.no_price.length?"\n⚠️ ዋጋ የሌላቸው: "+res.no_price.join(", "):""))};
     const done=async()=>{const d=await hr("dcba_list",{project_id:pid,day:$("day").value});
-      $("done").innerHTML=d.rows.map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>${esc(r.category)}${r.item_no?" · "+esc(r.boq_no+"/"+r.item_no):""}</small></span><span>${fmt(r.qty)}${r.price!=null?" × "+fmt(r.price):""}</span>${d.can_delete?`<button class="sec" data-d="${r.id}">🗑</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
+      $("done").innerHTML=d.rows.filter(r=>!r.item_no).map(r=>`<div class="li"><span class="t">${esc(r.name)}<br><small>${esc(r.category)}${r.item_no?" · "+esc(r.boq_no+"/"+r.item_no):""}</small></span><span>${fmt(r.qty)}${r.price!=null?" × "+fmt(r.price):""}</span>${d.can_delete?`<button class="sec" data-d="${r.id}">🗑</button>`:""}</div>`).join("")||"<small>ምንም የለም</small>";
       $("done").querySelectorAll("[data-d]").forEach(b=>on(b,async()=>{if(!await ask("ይሰረዝ?"))return;await hr("dcba_delete",{project_id:pid,id:+b.dataset.d});await done()}))};
     $("day").onchange=done;
-    $("work").onchange=async()=>{suggest=$("work").value?await hr("dcba_suggest",{item_id:+$("work").value}):[];build();list()};
     $("new").onclick=()=>{const name=(prompt(`አዲስ ስም (${cat})`)||"").trim().slice(0,60);if(!name)return;
       meta.names[cat]=[...new Set([...(meta.names[cat]||[]),name])];build();sel.set(cat+"|"+name,{qty:"",price:"",req_qty:""});list()};
     build();tabs();list();await done()};
@@ -12511,12 +12505,6 @@ def _build_costs():
             d["warn"] = []
             if any(c["category"] == "ሠራተኛ" for c in d["costs"]) and any(x[1] == STAFF for x in inside):
                 d["warn"].append("የስታፍ ወጪ ሁለት ጊዜ እንዳይቆጠር ያረጋግጡ")
-            ticked_names = {x[2].lower() for x in inside if x[1] == MACH}
-            entered = q("SELECT DISTINCT name FROM dcba_costs WHERE project_id=%s AND category='ማሽነሪ' AND day BETWEEN %s AND %s", a)
-            twice = [r["name"] for r in entered if ticked_names and
-                     (r["name"].lower() in ticked_names or re.search(r"(?i)dump|light veh|ዳምፕ|ዳምትራክ", r["name"]))]
-            if twice:
-                d["warn"].append("ሁለት ጊዜ እንዳይቆጠር ያረጋግጡ፦ " + "፣ ".join(twice))
             d["machine_works"] = [g["_clean"](r) for r in q("""SELECT m.name, w.description, w.unit, SUM(w.qty) AS qty,
                 COUNT(DISTINCT w.day) AS days FROM hr_mach_work w JOIN hr_machinery m ON m.id=w.machine_id
                 WHERE m.project_id=%s AND w.day BETWEEN %s AND %s GROUP BY m.name, w.description, w.unit

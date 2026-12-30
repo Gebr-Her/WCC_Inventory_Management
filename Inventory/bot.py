@@ -9525,47 +9525,219 @@ def _build_finance():
         wb.save(out)
         return out.getvalue()
 
-    HTML = """<!doctype html><html lang="am"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <script src="https://telegram.org/js/telegram-web-app.js"></script><style>
-    body{font:15px system-ui;margin:12px;background:var(--tg-theme-bg-color,#f4f6fa);color:var(--tg-theme-text-color,#17202e)}
-    input,select,button{width:100%;box-sizing:border-box;font:inherit;padding:10px;margin:4px 0;border-radius:8px;border:1px solid #8886}
-    button{background:var(--tg-theme-button-color,#2563eb);color:#fff;border:0}.c{border:1px solid #8886;border-radius:10px;padding:10px;margin:10px 0}</style></head><body>
-    <button onclick="location.href='/home'+location.hash">⬅️ ተመለስ</button>
-    <div class="c"><b>አዲስ ጥያቄ ወደ ፋይናንስ</b><select id="p"></select><input id="y" type="number" placeholder="ዓ.ም"><input id="m" type="number" placeholder="ወር (1-13)">
-    <button onclick="go('submit',{project_id:p.value,year:y.value,month:m.value})">ላክ</button></div>
-    <div class="c"><b>💰 ደመወዝ</b> <small>(ፕሮጀክት፣ ዓ.ም እና ወር ከላይ ይምረጡ)</small><br>ክትትል ከ<input id="d1" type="date">እስከ<input id="d2" type="date">
-    <button onclick="sal('sal_prepare',{start:d1.value,end:d2.value})">ከክትትል አዘጋጅ</button><button onclick="sal('sal_list')">ዝርዝር አሳይ</button>
-    <button onclick="sal('sal_xlsx')">🏦 የባንክ ኤክሴል</button><input id="sref" placeholder="የባንክ ማጣቀሻ">
-    <button onclick="confirm('ባንኩ ከፍሏል?')&&sal('sal_paid',{ref:sref.value})">✅ ተከፍሏል በል</button><div id="slist"></div></div>
-    <button onclick="go('export')">📊 ሪፖርት በኤክሴል</button><div id="list"></div><script>
-    const tg=window.Telegram&&Telegram.WebApp;tg&&tg.expand();
-    const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),f=n=>n==null?"—":(+n).toLocaleString("en-US");
-    async function api(a,b={}){const r=await fetch("/api/fin/"+a,{method:"POST",headers:{"Content-Type":"application/json","X-Init-Data":tg?tg.initData:""},body:JSON.stringify(b)});
-    const j=await r.json().catch(()=>({error:"ከቴሌግራም ቦቱ ውስጥ ይክፈቱ"}));if(!r.ok){alert(j.error);throw 0}return j}
-    async function go(a,b){await api(a,b);if(a=="export")alert("✅ በቴሌግራም ተልኳል");else load()}
-    function ask(a,b,key,label){const v=prompt(label);if(v)go(a,{...b,[key]:v})}
-    const btn=(t,a,b,k,l)=>`<button onclick='ask("${a}",${JSON.stringify(b)},"${k}","${l}")'>${t}</button>`;
-    async function load(){const d=await api("list");const keep=p.value;
-    p.innerHTML=d.projects.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("");if(keep)p.value=keep;
-    list.innerHTML=d.projects.filter(x=>x.outstanding>0||x.unsent.length).map(x=>`<div class="c"><b>${esc(x.name)}</b>
-    ${x.unsent.map(u=>`<br>ያልተላከ ጥያቄ ${u.month}/${u.year}፦ ${f(u.total)}<button onclick="go('submit',{project_id:${x.id},year:${u.year},month:${u.month}})">ወደ ፋይናንስ ላክ</button>`).join("")}
-    ${x.outstanding>0?`<br>ያልተወራረደ፦ <b>${f(x.outstanding)}</b><br>${x.waiting.length?"ለማወራረድ የቀረበ፦<br>"+x.waiting.map(w=>esc(w.name)+" — "+f(w.amount)).join("<br>")+"<br>ድምር፦ <b>"+f(x.waiting.reduce((a,w)=>a+w.amount,0))+"</b>":"ለማወራረድ የቀረበ የለም (በፔቲ ካሽ «የሚወራረድ» ያስገቡ)"}`:""}
-    ${d.can.ca&&x.waiting.length?`<button onclick="confirm('ይረጋገጥ?')&&go('settle',{project_id:${x.id},ids:'${x.waiting.map(w=>w.id)}'})">✅ ማወራረዱን አረጋግጥ</button>`:""}</div>`).join("")+
-    d.rows.map(r=>{const i={id:r.id},open=!r.returned;return `<div class="c"><b>${esc(r.project)}</b> · ${r.month}/${r.year}<br>የተሰራ ስራ ዋጋ፦ ${f(r.done)}<br>እስካሁን የተለቀቀ፦ ${f(r.total_released)}<br>የተጠየቀ፦ ${f(r.asked)}<br>ኮንትራት አስተዳደር፦ ${f(r.ca_amt)}<br>ኮንስትራክሽን፦ ${f(r.cons_amt)}<br>የተለቀቀ፦ ${f(r.released)}<br>ያልተወራረደ፦ ${f(r.outstanding)}
-    <details><summary>ዝርዝር</summary>${r.lines.map(l=>esc(l.name)+" — "+f(l.amount)).join("<br>")}</details>${r.returned?"↩️ ተመልሷል፦ "+esc(r.returned):""}
-    ${open&&!+r.released&&d.can.ca?btn("ኮንትራት አስተዳደር ፈርም","sign",{...i,who:"ca"},"amount","ይለቀቅለት የሚሉት ብር"):""}
-    ${open&&!+r.released&&d.can.cons?btn("ኮንስትራክሽን ፈርም","sign",{...i,who:"cons"},"amount","ይለቀቅለት የሚሉት ብር"):""}
-    ${open&&r.ca_by&&r.cons_by&&d.can.pay?`<input id="ref${r.id}" placeholder="የባንክ ማጣቀሻ"><button onclick='ask("release",{id:${r.id},ref:document.getElementById("ref${r.id}").value},"amount","የሚለቀቀው ብር")'>💸 ገንዘብ ልቀቅ</button>`:""}
-    ${open&&!+r.released&&(d.can.ca||d.can.cons||d.can.pay)?btn("↩️ መልስ","send_back",i,"reason","ምክንያት"):""}</div>`}).join("")}
-    async function sal(a,x={}){const d=await api(a,{project_id:p.value,year:y.value,month:m.value,...x});
-    if(a=="sal_xlsx")return alert("✅ በቴሌግራም ተልኳል");if(a=="sal_paid")alert("ተከፍሏል፦ "+d.paid+"፤ ማሳወቂያ የደረሳቸው፦ "+d.sent);
-    slist.innerHTML=d.rows.map(r=>`<div class="c">${esc(r.name)} — <b>${f(r.amount)}</b> (${r.days} ቀን) ${r.paid_at?"✅":""}<br>ሂሳብ፦ ${esc(r.account||"የለም")}
-    ${r.paid_at?"":`<button onclick="acc(${r.employee_id})">ሂሳብ ቁጥር አስገባ</button>`}</div>`).join("")||"ዝርዝር የለም"}
-    function acc(id){const v=prompt("የሂሳብ ቁጥር");if(v)sal("sal_account",{employee_id:id,account:v})}
-    load();</script></body></html>"""
+    def central(uid):
+        return any(can(uid, f"fin_{k}.write") for k in ("ca", "cons", "pay"))
+
+
+    def history(uid, b=None):
+        """የተለቀቁና የተወራረዱ ገንዘቦች"""
+        with A["db"]() as c:
+            cur = c.cursor()
+            cur.execute("SELECT id, name FROM hr_projects WHERE active")
+            names = {p["id"]: p["name"] for p in cur.fetchall()
+                     if central(uid) or can_project(uid, p["id"], "cash.view")}
+            cur.execute("""SELECT m.id, m.project_id, m.kind, m.amount, m.ref, m.at, c.name AS line
+                           FROM fin_move m LEFT JOIN fm_cash c ON c.id=m.cash_id
+                           WHERE m.project_id = ANY(%s) ORDER BY m.id DESC LIMIT 100""", (list(names),))
+            rows = cur.fetchall()
+        allowed = {"rel": can(uid, "fin_pay.write"), "set": can(uid, "fin_ca.write")}
+        return {"moves": [{"id": r["id"], "project": names[r["project_id"]], "kind": r["kind"],
+                           "amount": float(r["amount"]), "ref": r["ref"] or r["line"] or "",
+                           "when": local_ts(r["at"]), "del": allowed[r["kind"]]} for r in rows]}
+
+
+    def delete(uid, b):
+        """what = req | move | salary | unpay"""
+        what = b.get("what")
+        with A["db"]() as c:
+            cur = c.cursor()
+            if what == "req":
+                cur.execute("SELECT * FROM fin_req WHERE id=%s FOR UPDATE", (_int(b.get("id")),))
+                r = cur.fetchone()
+                if not r:
+                    raise BizError("ጥያቄው አልተገኘም")
+                own = (not r["ca_by"] and not r["cons_by"]
+                       and can_project(uid, r["project_id"], "cash.write"))
+                if not (central(uid) or own):
+                    raise BizError("ይህን ጥያቄ ለመሰረዝ ፈቃድ የለዎትም")
+                cur.execute("SELECT 1 FROM fin_move WHERE req_id=%s", (r["id"],))
+                if cur.fetchone():
+                    raise BizError("ገንዘብ ተለቆበታል። መጀመሪያ «ታሪክ» ውስጥ የተለቀቀውን ይሰርዙ")
+                cur.execute("DELETE FROM fin_req WHERE id=%s", (r["id"],))
+                note = f"ጥያቄ {r['month']}/{r['year']}፣ {float(r['asked'] or 0):,.2f} ብር (ፕሮጀክት {r['project_id']})"
+            elif what == "move":
+                cur.execute("SELECT * FROM fin_move WHERE id=%s FOR UPDATE", (_int(b.get("id")),))
+                m = cur.fetchone()
+                if not m:
+                    raise BizError("ምዝገባው አልተገኘም")
+                if not can(uid, "fin_pay.write" if m["kind"] == "rel" else "fin_ca.write"):
+                    raise BizError("ለመሰረዝ ፈቃድ የለዎትም")
+                if m["kind"] == "rel":
+                    cur.execute("""SELECT COALESCE(SUM(CASE WHEN kind='rel' THEN amount ELSE -amount END),0) AS n
+                                   FROM fin_move WHERE project_id=%s""", (m["project_id"],))
+                    if float(cur.fetchone()["n"]) - float(m["amount"]) < -0.005:
+                        raise BizError("በዚህ ገንዘብ ላይ ማወራረድ ተረጋግጧል። መጀመሪያ ማወራረዱን ይሰርዙ")
+                cur.execute("DELETE FROM fin_move WHERE id=%s", (m["id"],))
+                kind = "የተለቀቀ" if m["kind"] == "rel" else "የተወራረደ"
+                note = f"{kind} {float(m['amount']):,.2f} ብር {m['ref'] or ''} (ፕሮጀክት {m['project_id']})"
+            elif what in ("salary", "unpay"):
+                pid = _int(b.get("project_id"), "ፕሮጀክት")
+                y, m = _int(b.get("year"), "ዓ.ም"), _int(b.get("month"), "ወር")
+                eid = _int(b["employee_id"], "ሰራተኛ") if b.get("employee_id") else None
+                payer = can(uid, "fin_pay.write")
+                if not (payer or (what == "salary" and can_project(uid, pid, "cash.write"))):
+                    raise BizError("ለመሰረዝ ፈቃድ የለዎትም")
+                where = "project_id=%s AND year=%s AND month=%s" + (" AND employee_id=%s" if eid else "")
+                args = (pid, y, m) + ((eid,) if eid else ())
+                if what == "salary":
+                    cur.execute(f"DELETE FROM fin_salary WHERE {where} AND paid_at IS NULL", args)
+                else:
+                    cur.execute(f"UPDATE fin_salary SET paid_at=NULL, ref=NULL WHERE {where} AND paid_at IS NOT NULL",
+                                args)
+                if not cur.rowcount:
+                    raise BizError("የሚሰረዝ የለም (የተከፈለ ከሆነ መጀመሪያ «ክፍያ ሰርዝ» ይበሉ)")
+                note = (f"{'ደመወዝ ዝርዝር' if what == 'salary' else 'የደመወዝ ክፍያ ምልክት'} {m}/{y}፣ "
+                        f"{cur.rowcount} ሰው (ፕሮጀክት {pid})")
+            else:
+                raise BizError("ምን እንደሚሰረዝ አልታወቀም")
+            audit(cur, uid, "project_change", None, "ፋይናንስ ተሰርዟል፦ " + note)
+        return {"ok": True}
+
+    HTML = r"""<!doctype html><html lang="am"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>ፋይናንስ</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#f4f6fa);--card:var(--tg-theme-secondary-bg-color,#fff);--ink:var(--tg-theme-text-color,#17202e);--mute:var(--tg-theme-hint-color,#6b7688);--blue:var(--tg-theme-button-color,#2563eb);--line:#9aa6b844}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;padding:12px}
+select,input,button{width:100%;font:inherit;padding:10px;margin:3px 0;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);min-width:0}
+button{background:var(--blue);color:#fff;border:0;font-weight:600}button.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+button.del{background:transparent;color:#d33;border:1px solid #d335;width:auto;padding:6px 12px;font-size:13px}
+.head{display:flex;gap:8px;align-items:center}.head h2{flex:1;margin:0;font-size:18px}.head button{width:auto}
+.row{display:flex;gap:6px;align-items:center}.row>*{flex:1}.row>.fit{flex:none;width:auto}
+.tabs button{background:var(--card);color:var(--ink);border:1px solid var(--line)}.tabs button.on{background:var(--blue);color:#fff}
+.card{background:var(--card);border-radius:14px;padding:12px;margin:10px 0}
+.kv{display:flex;justify-content:space-between;gap:8px;padding:3px 0}.kv span{color:var(--mute)}
+.tag{font-size:12px;border-radius:20px;padding:2px 10px;border:1px solid var(--line);white-space:nowrap}
+small,summary{color:var(--mute);font-size:12px}h3{font-size:14px;margin:16px 0 4px}
+#modal{display:none;position:fixed;inset:0;background:#0008;padding:25vh 24px 0;z-index:9}#modal .card{max-width:360px;margin:auto}
+</style></head><body>
+<div class="head"><button class="sec" id="home">⬅️</button><h2>💼 ፋይናንስ</h2><button class="sec" data-a="export">📊 ሪፖርት</button></div>
+<div class="card"><select id="p"></select><div class="row"><select id="m"></select><select id="y"></select></div></div>
+<div class="row tabs"><button data-tab="req" class="on">ጥያቄዎች</button><button data-tab="sal">ደመወዝ</button><button data-tab="his">ታሪክ</button></div>
+<div id="view">⏳</div>
+<div id="modal"><div class="card"><b id="mt"></b><input id="mi"><div class="row"><button class="sec" id="mn">ተወው</button><button id="my">እሺ</button></div></div></div>
+<script>
+const T=__TODAY__,tg=window.Telegram&&Telegram.WebApp;tg&&(tg.ready(),tg.expand());
+const $=id=>document.getElementById(id);
+const M=["መስከረም","ጥቅምት","ኅዳር","ታኅሣሥ","ጥር","የካቲት","መጋቢት","ሚያዝያ","ግንቦት","ሰኔ","ሐምሌ","ነሐሴ","ጳጉሜ"];
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const f=n=>n==null?"—":(+n).toLocaleString("en-US",{maximumFractionDigits:2});
+const say=t=>tg&&tg.showAlert&&tg.isVersionAtLeast("6.2")?tg.showAlert(t):alert(t);
+const ok=t=>new Promise(r=>tg&&tg.showConfirm&&tg.isVersionAtLeast("6.2")?tg.showConfirm(t,r):r(confirm(t)));
+const ask=(label,num)=>new Promise(r=>{$("mt").textContent=label;$("mi").value="";$("mi").inputMode=num?"decimal":"text";
+  $("modal").style.display="block";$("mi").focus();
+  const end=v=>{$("modal").style.display="none";r(v)};$("my").onclick=()=>end($("mi").value.trim().replace(num?/,/g:/^$/,""));$("mn").onclick=()=>end("")});
+const opts=(list,cur)=>list.map(([v,l])=>`<option value="${v}" ${v==cur?"selected":""}>${esc(l)}</option>`).join("");
+const months=cur=>opts(M.map((n,i)=>[i+1,n]),cur);
+const lastDay=(y,m)=>m==13?(y%4==3?6:5):30;
+const greg=(y,m,d)=>new Date((1723856+365+365*(y-1)+Math.floor(y/4)+30*m+Math.min(d,lastDay(y,m))-31-2440588)*864e5).toISOString().slice(0,10);
+const kv=(k,v)=>`<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+const btn=(label,a,data={},cls="")=>`<button class="${cls}" data-a="${a}" ${Object.entries(data).map(([k,v])=>`data-${k}="${esc(v)}"`).join(" ")}>${label}</button>`;
+let D=null,TAB="req",SAL=null,SEQ=0;
+
+async function api(a,b={}){
+  const r=await fetch("/api/fin/"+a,{method:"POST",headers:{"Content-Type":"application/json","X-Init-Data":tg?tg.initData:""},body:JSON.stringify(b)});
+  const j=await r.json().catch(()=>({error:r.status==401?"ከቴሌግራም ቦቱ ውስጥ ይክፈቱ":"ስህተት "+r.status}));
+  if(!r.ok){say(j.error||"ስህተት");throw 0}return j}
+const period=()=>({project_id:+$("p").value,year:+$("y").value,month:+$("m").value});
+
+async function load(){
+  D=await api("list");const cur=$("p").value;
+  $("p").innerHTML=opts(D.projects.map(x=>[x.id,"🏗 "+x.name]),cur)||"<option value=''>ፕሮጀክት የለም</option>";
+  await show()}
+
+async function show(){
+  const me=++SEQ,v=$("view");
+  if(TAB=="req")return reqView(v);
+  if(TAB=="sal")return salView(v);
+  v.innerHTML="⏳";const h=await api("history");if(me!=SEQ)return;
+  v.innerHTML=h.moves.map(x=>`<div class="card">${kv(esc(x.project),f(x.amount)+" ብር")}
+    <div class="row"><small>${x.kind=="rel"?"💸 የተለቀቀ":"✅ የተወራረደ"} · ${esc(x.when)}${x.ref?" · "+esc(x.ref):""}</small>
+    ${x.del?btn("🗑 ሰርዝ","delmove",{id:x.id},"del fit"):""}</div></div>`).join("")||'<div class="card"><small>እስካሁን ምንም የለም</small></div>'}
+
+function reqView(v){
+  const pid=+$("p").value;
+  const todo=D.projects.filter(x=>x.outstanding>0||x.unsent.length);
+  v.innerHTML=(pid?btn("📤 የተመረጠውን ወር ጥያቄ ላክ","submit"):"")+
+  todo.map(x=>`<div class="card"><b>${esc(x.name)}</b>
+    ${x.unsent.map(u=>`${kv("ያልተላከ · "+M[u.month-1]+" "+u.year,f(u.total))}${btn("ወደ ፋይናንስ ላክ","send",{id:x.id,y:u.year,m:u.month},"sec")}`).join("")}
+    ${x.outstanding>0?kv("ያልተወራረደ",f(x.outstanding))+(x.waiting.length?`<details><summary>ለማወራረድ የቀረበ (${x.waiting.length})</summary>${x.waiting.map(w=>kv(esc(w.name),f(w.amount))).join("")}</details>`+(D.can.ca?btn("✅ ማወራረዱን አረጋግጥ","settle",{id:x.id,ids:x.waiting.map(w=>w.id)}):""):"<small>ለማወራረድ የቀረበ የለም</small>"):""}</div>`).join("")+
+  (D.rows.length?"<h3>የተላኩ ጥያቄዎች</h3>":"")+
+  D.rows.map(r=>{const open=!r.returned,free=open&&!+r.released;
+    const tag=r.returned?"↩️ ተመልሷል":+r.released?"💸 ተለቋል":r.ca_by&&r.cons_by?"✅ ጸድቋል":"⏳ ፊርማ ይጠብቃል";
+    return `<div class="card"><div class="row"><b>${esc(r.project)}</b><span class="tag fit">${tag}</span></div>
+    <small>${M[r.month-1]} ${r.year}</small>${kv("የተጠየቀ",f(r.asked))}${kv("ኮንትራት አስተዳደር",f(r.ca_amt))}${kv("ኮንስትራክሽን",f(r.cons_amt))}${kv("የተለቀቀ",f(r.released))}
+    <details><summary>ዝርዝር</summary>${r.lines.map(l=>kv(esc(l.name),f(l.amount))).join("")}${kv("የተሠራ ሥራ ዋጋ",f(r.done))}${kv("እስካሁን የተለቀቀ",f(r.total_released))}${kv("ያልተወራረደ",f(r.outstanding))}</details>
+    ${r.returned?`<small>ምክንያት፦ ${esc(r.returned)}</small>`:""}
+    <div class="row">${free&&D.can.ca?btn("✍️ ኮንትራት","sign",{id:r.id,who:"ca"},"sec"):""}${free&&D.can.cons?btn("✍️ ኮንስትራክሽን","sign",{id:r.id,who:"cons"},"sec"):""}</div>
+    ${open&&r.ca_by&&r.cons_by&&D.can.pay?btn("💸 ገንዘብ ልቀቅ","release",{id:r.id}):""}
+    <div class="row">${free&&(D.can.ca||D.can.cons||D.can.pay)?btn("↩️ መልስ","back",{id:r.id},"sec"):""}${!+r.released?btn("🗑 ሰርዝ","delreq",{id:r.id},"del fit"):""}</div></div>`}).join("")}
+
+function dayBox(id,label,day){
+  const m=+$("m").value;
+  return `<div class="row"><small class="fit">${label}</small><select id="${id}d">${opts(Array.from({length:30},(_,i)=>[i+1,i+1]),day)}</select><select id="${id}m">${months(m)}</select></div>`}
+
+function salView(v){
+  const m=+$("m").value,y=+$("y").value;
+  v.innerHTML=`<div class="card"><b>የክትትል ጊዜ</b> <small>${y} ዓ.ም</small>${dayBox("a","ከ",1)}${dayBox("b","እስከ",lastDay(y,m))}
+    <div class="row">${btn("⚙️ ከክትትል አዘጋጅ","prepare")}${btn("📋 ዝርዝር አሳይ","salist",{},"sec")}</div></div><div id="sl"></div>`;
+  SAL=null}
+
+function salDraw(rows){
+  SAL=rows;const unpaid=rows.filter(r=>!r.paid_at),paid=rows.length-unpaid.length;
+  $("sl").innerHTML=rows.length?`<div class="card">${kv("ሠራተኞች",rows.length)}${kv("ጠቅላላ ብር",f(rows.reduce((a,r)=>a+ +r.amount,0)))}${kv("ያልተከፈለ",unpaid.length)}
+    <div class="row">${btn("🏦 የባንክ ኤክሴል","bank",{},"sec")}${D.can.pay&&unpaid.length?btn("✅ ተከፍሏል በል","paid"):""}</div>
+    <div class="row">${unpaid.length?btn("🗑 ያልተከፈለውን ሁሉ ሰርዝ","delsal",{},"del"):""}${D.can.pay&&paid?btn("↩️ የክፍያ ምልክት ሁሉ ሰርዝ","unpay",{},"del"):""}</div></div>`+
+    rows.map(r=>`<div class="card">${kv(esc(r.name),f(r.amount))}<small>${r.days} ቀን · ሂሳብ ${esc(r.account||"የለም")} ${r.paid_at?"· ✅ ተከፍሏል":""}</small>
+    <div class="row">${r.paid_at?(D.can.pay?btn("↩️ ክፍያ ሰርዝ","unpay",{id:r.employee_id},"del"):""):btn("✏️ ሂሳብ ቁጥር","account",{id:r.employee_id},"sec")+btn("🗑 ሰርዝ","delsal",{id:r.employee_id},"del fit")}</div></div>`).join("")
+    :'<div class="card"><small>ዝርዝር የለም</small></div>'}
+
+const sal=async(a,x={})=>{const d=await api(a,{...period(),...x});if(d.rows&&$("sl"))salDraw(d.rows);return d};
+const del=async(what,extra,msg)=>{if(!await ok(msg))return false;await api("delete",{what,...extra});say("🗑 ተሰርዟል");return true};
+
+const ACT={
+  export:async()=>{await api("export");say("✅ በቴሌግራም ተልኳል")},
+  submit:async()=>{await api("submit",period());say("✅ ተልኳል");await load()},
+  send:async d=>{await api("submit",{project_id:d.id,year:d.y,month:d.m});await load()},
+  settle:async d=>{if(await ok("ማወራረዱ ይረጋገጥ?")){await api("settle",{project_id:d.id,ids:d.ids});await load()}},
+  sign:async d=>{const a=await ask("ይለቀቅለት የሚሉት ብር",1);if(a){await api("sign",{id:d.id,who:d.who,amount:a});await load()}},
+  release:async d=>{const a=await ask("የሚለቀቀው ብር",1);if(!a)return;const ref=await ask("የባንክ ማጣቀሻ");if(ref){await api("release",{id:d.id,amount:a,ref});await load()}},
+  back:async d=>{const reason=await ask("የሚመለስበት ምክንያት");if(reason){await api("send_back",{id:d.id,reason});await load()}},
+  delreq:async d=>{if(await del("req",{id:d.id},"ይህ ጥያቄ ይሰረዝ?"))await load()},
+  delmove:async d=>{if(await del("move",{id:d.id},"ይህ የገንዘብ ምዝገባ ይሰረዝ?"))await load()},
+  prepare:async()=>{const y=+$("y").value,start=greg(y,+$("am").value,+$("ad").value),end=greg(y,+$("bm").value,+$("bd").value);
+    if(start>end)return say("የመጀመሪያው ቀን ከመጨረሻው መብለጥ የለበትም");await sal("sal_prepare",{start,end})},
+  salist:()=>sal("sal_list"),
+  account:async d=>{const account=await ask("የባንክ ሂሳብ ቁጥር",1);if(account)await sal("sal_account",{employee_id:d.id,account})},
+  bank:async()=>{await api("sal_xlsx",period());say("✅ በቴሌግራም ተልኳል")},
+  paid:async()=>{const ref=await ask("የባንክ ማጣቀሻ");if(ref&&await ok("ባንኩ ከፍሏል?")){const d=await sal("sal_paid",{ref});say(`ተከፍሏል፦ ${d.paid}፤ ማሳወቂያ የደረሳቸው፦ ${d.sent}`)}},
+  delsal:async d=>{if(await del("salary",{...period(),employee_id:d.id},d.id?"የዚህ ሰው ደመወዝ ይሰረዝ?":"ያልተከፈለው ዝርዝር ሁሉ ይሰረዝ?"))await sal("sal_list")},
+  unpay:async d=>{if(await del("unpay",{...period(),employee_id:d.id},"«ተከፍሏል» የሚለው ምልክት ይሰረዝ? (የባንኩን ገንዘብ አይመልስም)"))await sal("sal_list")}};
+
+document.addEventListener("click",async e=>{
+  const t=e.target.closest("[data-tab]");
+  if(t){TAB=t.dataset.tab;document.querySelectorAll("[data-tab]").forEach(x=>x.classList.toggle("on",x==t));return show()}
+  const b=e.target.closest("[data-a]");if(!b||b.disabled)return;
+  b.disabled=true;try{await ACT[b.dataset.a](b.dataset)}catch(x){}b.disabled=false});
+$("home").onclick=()=>location.href="/home"+location.hash;
+$("m").innerHTML=months(T.m);$("y").innerHTML=opts([-3,-2,-1,0,1].map(i=>[T.y+i,T.y+i+" ዓ.ም"]),T.y);
+$("p").onchange=$("m").onchange=$("y").onchange=()=>show();
+load().catch(()=>{$("view").textContent="❌ መጫን አልተቻለም"});
+</script></body></html>"""
 
     ACTIONS = {"list": listing, "submit": submit, "sign": sign, "send_back": send_back, "release": release, "settle": settle,
-               "sal_prepare": sal_prepare, "sal_list": sal_list, "sal_account": sal_account}
+               "sal_prepare": sal_prepare, "sal_list": sal_list, "sal_account": sal_account,
+               "history": history, "delete": delete}
 
     def sync(uid, pid, y, m):
         """ፔቲ ካሽ ሲቀየር የወሩ ጥያቄ በራሱ ወደ ፋይናንስ ይሄዳል / ይታደሳል"""
@@ -9614,7 +9786,9 @@ def _build_finance():
         connect_cash(app_globals["forms"].ACTIONS)
 
         async def page(request):
-            return web.Response(text=HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+            _, m, y = ethiopian_date(_today())
+            return web.Response(text=HTML.replace("__TODAY__", json.dumps({"y": y, "m": m})),
+                                content_type="text/html", headers={"Cache-Control": "no-store"})
 
         async def call(request):
             uid = A["auth"](request)

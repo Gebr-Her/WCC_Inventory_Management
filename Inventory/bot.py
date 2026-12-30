@@ -6065,7 +6065,7 @@ async function cash(){
   <div id="form"></div>
   <div class="card"><div>አዲስ መጠየቂያ<b class="num">${fmt(L.filter(x=>x.kind=="req").reduce((a,x)=>a+ +x.amount,0))}</b></div><div>የሚወራረድ<b class="num">${fmt(L.filter(x=>x.kind=="set").reduce((a,x)=>a+ +x.amount,0))}</b></div>
   ${L.map(x=>`<div class="li"><div>${esc(x.name)} — <b>${fmt(x.amount)}</b><br><small>${x.kind=="set"?"የሚወራረድ":"መጠየቂያ"} · ${esc(names[x.section])}${+x.qty?` · ${fmt(x.qty)} ${esc(x.unit||"")} × ${fmt(x.price)}`:""}</small></div><button class="sec" data-del="${x.id}">✕</button></div>`).join("")}</div>
-  <button class="sec" id="x">📥 Pity Cash ኤክሴል (ሁለቱም)</button>`;
+  <button class="sec" id="x">📥 Pity Cash ኤክሴል (ሁለቱም)</button><button onclick="location.href='/finance'+location.hash">💼 ፋይናንስ</button>`;
   $("view").querySelectorAll("[data-part]").forEach(e=>e.onclick=()=>{PART=e.dataset.part;cash().catch(()=>{})});
   $("m").onchange=()=>{CM=+val("m");cash()};$("y").onchange=()=>{CY=+val("y");cash()};
   $("k").onchange=()=>{CK=val("k");cash()};
@@ -9561,9 +9561,51 @@ def _build_finance():
     ACTIONS = {"list": listing, "submit": submit, "sign": sign, "send_back": send_back, "release": release, "settle": settle,
                "sal_prepare": sal_prepare, "sal_list": sal_list, "sal_account": sal_account}
 
+    def sync(uid, pid, y, m):
+        """ፔቲ ካሽ ሲቀየር የወሩ ጥያቄ በራሱ ወደ ፋይናንስ ይሄዳል / ይታደሳል"""
+        total = q("""SELECT COALESCE(SUM(amount),0) AS n FROM fm_cash
+                     WHERE project_id=%s AND year=%s AND month=%s AND kind='req'""", (pid, y, m))[0]["n"]
+        old = q("""SELECT id, asked, EXISTS(SELECT 1 FROM fin_move f WHERE f.req_id=r.id) AS paid FROM fin_req r
+                   WHERE project_id=%s AND year=%s AND month=%s AND returned IS NULL""", (pid, y, m))
+        if not old:
+            if total > 0 and outstanding(pid) <= 0:
+                q("INSERT INTO fin_req (project_id, year, month, asked, by_user) VALUES (%s,%s,%s,%s,%s)",
+                  (pid, y, m, total, uid))
+        elif not old[0]["paid"] and old[0]["asked"] != total:
+            if total > 0:          # መጠኑ ከተቀየረ እንደገና ይፈረማል
+                q("""UPDATE fin_req SET asked=%s, ca_amt=NULL, ca_by=NULL, cons_amt=NULL, cons_by=NULL
+                     WHERE id=%s""", (total, old[0]["id"]))
+            else:
+                q("DELETE FROM fin_req WHERE id=%s", (old[0]["id"],))
+
+    def connect_cash(forms_actions):
+        add, delete = forms_actions["cash_add"], forms_actions["cash_delete"]
+
+        def safe_sync(*args):
+            try:
+                sync(*args)
+            except Exception:
+                A["log"].exception("ፔቲ ካሽ → ፋይናንስ")
+
+        def cash_add(uid, b):
+            result = add(uid, b)
+            if b.get("kind") == "req":
+                safe_sync(uid, int(b["project_id"]), int(b["year"]), int(b["month"]))
+            return result
+
+        def cash_delete(uid, b):
+            line = q("SELECT project_id, year, month, kind FROM fm_cash WHERE id=%s", (int(b["id"]),))
+            result = delete(uid, b)
+            if line and line[0]["kind"] == "req":
+                safe_sync(uid, line[0]["project_id"], line[0]["year"], line[0]["month"])
+            return result
+
+        forms_actions.update(cash_add=cash_add, cash_delete=cash_delete)
+
     def register(app_globals, web_app):
         A.update(app_globals)
         q(SCHEMA)
+        connect_cash(app_globals["forms"].ACTIONS)
 
         async def page(request):
             return web.Response(text=HTML, content_type="text/html", headers={"Cache-Control": "no-store"})

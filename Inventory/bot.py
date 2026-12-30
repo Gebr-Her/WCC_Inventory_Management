@@ -11993,6 +11993,349 @@ for _old, _new in (
 ):
     HOME_HTML = _swap(HOME_HTML, _old, _new)
 
+# ===== UPDATE-TICK26: ወርሃዊ ቲክ (ከ26 እስከ 25) + የስታፍና የማሽነሪ ብር በኤክሴል =====
+TICK_MARKS = ("present", "absent", "late", "leave", "clear")
+TICK_HOURS = {"full": 8, "half": 4, "none": 0, "clear": None}
+TICK_SIGN = {"present": "✓", "absent": "✗", "late": "አር", "leave": "ፈ"}
+TICK_MONTHS = ["መስከረም", "ጥቅምት", "ኅዳር", "ታኅሣሥ", "ጥር", "የካቲት",
+          "መጋቢት", "ሚያዝያ", "ግንቦት", "ሰኔ", "ሐምሌ", "ነሐሴ"]
+
+
+def _install_tick(g):
+    db, HRError, _int = g["db"], g["HRError"], g["_int"]
+
+    def query(sql, args=()):
+        with db() as c:
+            cur = c.cursor()
+            cur.execute(sql, args)
+            return [dict(r) for r in cur.fetchall()]
+
+    # ---------- ጊዜ ----------
+    def current_period():
+        d, m, y = g["ethiopian_date"](g["_today"]())
+        if m == 13:
+            return y + 1, 1
+        if d >= 26:
+            return (y + 1, 1) if m == 12 else (y, m + 1)
+        return y, m
+
+    def period(b):
+        """(ዓ.ም, ወር, የቀኖች ዝርዝር) — ካለፈው ወር 26 እስከ ተመረጠው ወር 25።
+        የመስከረም ጊዜ ጳጉሜን ይጨምራል።"""
+        cy, cm = current_period()
+        y = _int(b.get("year") or cy, "ዓ.ም")
+        m = _int(b.get("month") or cm, "ወር")
+        if not (2000 <= y <= 2100 and 1 <= m <= 12):
+            raise HRError("ወሩ ወይም ዓ.ም ልክ አይደለም")
+        py, pm = (y - 1, 12) if m == 1 else (y, m - 1)
+        start, end = g["_et_to_greg"](py, pm, 26), g["_et_to_greg"](y, m, 25)
+        return y, m, [start + timedelta(n) for n in range((end - start).days + 1)]
+
+    def project(uid, b):
+        pid = _int(b.get("project_id"), "ፕሮጀክት")
+        role = g["_need"](uid, pid, g["ALL_ROLES"])
+        return pid, role in g["PAY_ROLES"]
+
+    def may(uid, pid, key):
+        return g["_may"](uid, pid, key)
+
+    # ---------- ንባብ ----------
+    def people_data(pid, emp_type, days):
+        rows = query("""SELECT id, full_name AS name, job_position AS position,
+                        salary, per_diem, allowance FROM hr_employees
+                        WHERE project_id=%s AND active AND emp_type=%s ORDER BY full_name""",
+                     (pid, emp_type))
+        marks = {}
+        for r in query("""SELECT a.employee_id AS id, a.day, a.status FROM hr_attendance a
+                          JOIN hr_employees e ON e.id=a.employee_id
+                          WHERE e.project_id=%s AND a.day BETWEEN %s AND %s""",
+                       (pid, days[0], days[-1])):
+            marks.setdefault(r["id"], {})[r["day"]] = r["status"]
+        for r in rows:
+            mine = marks.get(r["id"], {})
+            r["marks"] = [mine.get(d, "") for d in days]
+            r["days"] = sum(1 for s in r["marks"] if s in ("present", "late"))
+            for k in ("salary", "per_diem", "allowance"):
+                r[k] = float(r[k] or 0)
+            r["pay"] = round(r["salary"] + r["per_diem"] * r["days"] + r["allowance"], 2)
+        return rows
+
+    def machine_data(pid, days):
+        rows = query("""SELECT id, name, kind, plate_no, operator, status, day_rate
+                        FROM hr_machinery WHERE project_id=%s AND active ORDER BY name""", (pid,))
+        marks = {}
+        for r in query("""SELECT l.machine_id AS id, l.day, l.hours FROM hr_mach_log l
+                          JOIN hr_machinery m ON m.id=l.machine_id
+                          WHERE m.project_id=%s AND l.day BETWEEN %s AND %s""",
+                       (pid, days[0], days[-1])):
+            marks.setdefault(r["id"], {})[r["day"]] = float(r["hours"])
+        for r in rows:
+            mine = marks.get(r["id"], {})
+            r["hours"] = [mine.get(d) for d in days]
+            r["marks"] = ["" if h is None else "full" if h >= 8 else "half" if h > 0 else "none"
+                          for h in r["hours"]]
+            r["days"] = round(sum(h or 0 for h in r["hours"]) / 8, 2)
+            r["day_rate"] = float(r["day_rate"] or 0)
+            r["pay"] = round(r["day_rate"] * r["days"], 2)
+        return rows
+
+    def view(uid, b):
+        kind = b.get("kind")
+        if kind not in ("staff", "daily", "machine"):
+            raise HRError("ዓይነት ይምረጡ")
+        pid, money = project(uid, b)
+        if not may(uid, pid, "machine.view" if kind == "machine" else "hr.view") \
+                and not may(uid, pid, "machine.write" if kind == "machine" else "att.write"):
+            raise HRError("ይህን ለማየት ፈቃድ የለዎትም")
+        y, m, days = period(b)
+        if kind == "machine":
+            rows = machine_data(pid, days)
+            for r in rows:
+                r.pop("hours")
+            hidden = ("day_rate", "pay")
+            mark, rate = may(uid, pid, "machine.write"), may(uid, pid, "machine.write")
+        else:
+            rows = people_data(pid, kind, days)
+            hidden = ("salary", "per_diem", "allowance", "pay")
+            mark, rate = may(uid, pid, "att.write"), may(uid, pid, "hr.write")
+        if not money:
+            for r in rows:
+                for k in hidden:
+                    r.pop(k, None)
+        return {"year": y, "month": m, "months": TICK_MONTHS, "money": money,
+                "can_mark": mark, "can_rate": rate and money,
+                "from": g["_et"](days[0]), "to": g["_et"](days[-1]),
+                "days": [{"n": g["ethiopian_date"](d)[0], "sun": d.weekday() == 6} for d in days],
+                "rows": rows}
+
+    # ---------- ቲክ ማድረግ ----------
+    def set_marks(uid, b):
+        """ids: የተመረጡ ሰዎች / ማሽኖች፤ from: የቀኑ ተራ፤ fill: እስከ 25 ሙላ;
+        empty_only: ባዶ የሆነውን ብቻ (ሁሉንም ሙላ)"""
+        pid, _ = project(uid, b)
+        kind, mark = b.get("kind"), b.get("mark")
+        machine = kind == "machine"
+        if not may(uid, pid, "machine.write" if machine else "att.write"):
+            raise HRError("ለመመዝገብ ፈቃድ የለዎትም")
+        if mark not in (TICK_HOURS if machine else TICK_MARKS):
+            raise HRError("ምልክት ይምረጡ")
+        _, _, days = period(b)
+        first = _int(b.get("from") or 0, "ቀን")
+        if not 0 <= first < len(days):
+            raise HRError("ቀኑ ልክ አይደለም")
+        wanted = [_int(x) for x in b.get("ids") or []]
+        table = "hr_machinery" if machine else "hr_employees"
+        ids = [r["id"] for r in query(
+            f"SELECT id FROM {table} WHERE project_id=%s AND active AND id = ANY(%s)", (pid, wanted))]
+        if not ids:
+            raise HRError("የሚመዘገብ የለም")
+        chosen = days[first:] if b.get("fill") else days[first:first + 1]
+        empty_only = bool(b.get("empty_only"))
+        with db() as c:
+            cur = c.cursor()
+            for eid in ids:
+                for n, d in enumerate(chosen):
+                    value = mark
+                    # ሲሞላ እሑድ ይዘለላል (በቀጥታ የተነካው ቀን ካልሆነ)
+                    if d.weekday() == 6 and (n > 0 or empty_only):
+                        if mark not in ("absent", "none", "clear"):
+                            continue
+                        value = "clear"
+                    if machine:
+                        if value == "clear":
+                            cur.execute("DELETE FROM hr_mach_log WHERE machine_id=%s AND day=%s", (eid, d))
+                        else:
+                            cur.execute(f"""INSERT INTO hr_mach_log (machine_id, day, hours) VALUES (%s,%s,%s)
+                                ON CONFLICT (machine_id, day) {'DO NOTHING' if empty_only
+                                else 'DO UPDATE SET hours=EXCLUDED.hours'}""", (eid, d, TICK_HOURS[value]))
+                    elif value == "clear":
+                        cur.execute("DELETE FROM hr_attendance WHERE employee_id=%s AND day=%s", (eid, d))
+                    else:
+                        cur.execute(f"""INSERT INTO hr_attendance (employee_id, day, status, marked_by)
+                            VALUES (%s,%s,%s,%s) ON CONFLICT (employee_id, day) {'DO NOTHING' if empty_only
+                            else 'DO UPDATE SET status=EXCLUDED.status, marked_by=EXCLUDED.marked_by'}""",
+                                    (eid, d, value, uid))
+        return {"ok": True}
+
+    def set_rate(uid, b):
+        """ደሞዝ / የቀን አበል / ቋሚ አበል / የቀን ኪራይ በቀጥታ በቁጥር"""
+        pid, money = project(uid, b)
+        machine = b.get("kind") == "machine"
+        if not (money and may(uid, pid, "machine.write" if machine else "hr.write")):
+            raise HRError("ክፍያ ለመቀየር ፈቃድ የለዎትም")
+        allowed = ("day_rate",) if machine else ("salary", "per_diem", "allowance")
+        values = {k: g["_money"](b[k], "ብር") for k in allowed if k in b}
+        if not values:
+            raise HRError("ብር ያስገቡ")
+        table = "hr_machinery" if machine else "hr_employees"
+        with db() as c:
+            c.cursor().execute(
+                f"UPDATE {table} SET {', '.join(k + '=%s' for k in values)} WHERE id=%s AND project_id=%s",
+                (*values.values(), _int(b.get("id")), pid))
+        return {"ok": True}
+
+    # ---------- ኤክሴል ----------
+    def write_sheet(wb, title, project_name, days, head, tail, rows, money_columns):
+        """head/tail: [(ርዕስ, ስፋት, ተግባር)]"""
+        from openpyxl.styles import Font, PatternFill, Alignment
+        from openpyxl.utils import get_column_letter
+        ws = wb.create_sheet(title)
+        ws.append([f"{project_name} — ከ {g['_et'](days[0])} እስከ {g['_et'](days[-1])} ዓ.ም"])
+        ws["A1"].font = Font(bold=True)
+        columns = head + [(str(g["ethiopian_date"](d)[0]), 4, None) for d in days] + tail
+        ws.append([c[0] for c in columns])
+        for cell in ws[2]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="2A7DE1")
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        totals = {name: 0.0 for name in money_columns}
+        for i, r in enumerate(rows, 1):
+            marks = []
+            for k, s in enumerate(r["marks"]):
+                if "hours" in r:
+                    marks.append({"full": 1, "half": 0.5, "none": 0, "": None}[s])
+                else:
+                    marks.append(TICK_SIGN.get(s))
+            values = [f(i, r) for _, _, f in head] + marks + [f(i, r) for _, _, f in tail]
+            ws.append(values)
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
+                elif isinstance(cell.value, float):
+                    cell.number_format = "#,##0.00"
+            for name, _, f in head + tail:
+                if name in totals:
+                    totals[name] += f(i, r)
+        if rows and money_columns:
+            ws.append([("ድምር" if k == 1 else totals.get(name)) for k, (name, _, _) in enumerate(columns)])
+            for cell in ws[ws.max_row]:
+                cell.font = Font(bold=True)
+                cell.number_format = "#,##0.00"
+        for i, (_, width, _) in enumerate(columns, 1):
+            ws.column_dimensions[get_column_letter(i)].width = width
+        ws.freeze_panes = "C3"
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+    def add_sheets(wb, pid, uid, b=None):
+        role = g["_project_role"](uid, pid)
+        if role is None:
+            return
+        money = role in g["PAY_ROLES"]
+        _, _, days = period(b or {})
+        name = query("SELECT name FROM hr_projects WHERE id=%s", (pid,))[0]["name"]
+        number = ("No", 5, lambda i, r: i)
+        for emp_type, title in (("staff", "Staff"), ("daily", "Daily Workers")):
+            head = [number, ("ስም", 26, lambda i, r: r["name"]),
+                    ("የሥራ መደብ", 16, lambda i, r: r["position"] or "")]
+            tail = [("የመጣበት ቀን", 10, lambda i, r: r["days"]),
+                    ("የቀረበት", 8, lambda i, r: r["marks"].count("absent")),
+                    ("ፈቃድ", 8, lambda i, r: r["marks"].count("leave"))]
+            money_columns = []
+            if money and emp_type == "staff":
+                tail += [("ደሞዝ", 13, lambda i, r: r["salary"]),
+                         ("የቀን አበል", 11, lambda i, r: r["per_diem"]),
+                         ("አበል በቀን", 13, lambda i, r: round(r["per_diem"] * r["days"], 2)),
+                         ("ቋሚ አበል", 11, lambda i, r: r["allowance"]),
+                         ("ጠቅላላ ብር", 15, lambda i, r: r["pay"])]
+                money_columns = ["ደሞዝ", "አበል በቀን", "ቋሚ አበል", "ጠቅላላ ብር"]
+            elif money:
+                tail += [("የቀን ክፍያ", 12, lambda i, r: r["per_diem"]),
+                         ("ጠቅላላ ብር", 15, lambda i, r: r["pay"])]
+                money_columns = ["ጠቅላላ ብር"]
+            write_sheet(wb, title, name, days, head, tail,
+                        people_data(pid, emp_type, days), money_columns)
+        head = [number, ("ማሽን", 24, lambda i, r: r["name"]),
+                ("ሰሌዳ", 12, lambda i, r: r["plate_no"] or ""),
+                ("ኦፕሬተር", 16, lambda i, r: r["operator"] or "")]
+        tail = [("የሠራበት ቀን", 11, lambda i, r: r["days"])]
+        money_columns = []
+        if money:
+            tail += [("የቀን ኪራይ", 13, lambda i, r: r["day_rate"]),
+                     ("ጠቅላላ ብር", 15, lambda i, r: r["pay"])]
+            money_columns = ["ጠቅላላ ብር"]
+        write_sheet(wb, "Machinery", name, days, head, tail, machine_data(pid, days), money_columns)
+
+    def tick_xlsx(uid, b):
+        from openpyxl import Workbook
+        pid, _ = project(uid, b)
+        y, m, _ = period(b)
+        wb = Workbook()
+        wb.remove(wb.active)
+        add_sheets(wb, pid, uid, b)
+        keep = []
+        if may(uid, pid, "hr.view"):
+            keep += ["Staff", "Daily Workers"]
+        if may(uid, pid, "machine.view"):
+            keep += ["Machinery"]
+        for ws in list(wb.worksheets):
+            if ws.title not in keep:
+                wb.remove(ws)
+        if not wb.worksheets:
+            raise HRError("ይህን ለማየት ፈቃድ የለዎትም")
+        buf = io.BytesIO()
+        wb.save(buf)
+        return f"Attendance {TICK_MONTHS[m - 1]} {y}.xlsx", buf.getvalue()
+
+    # ---------- ከቦቱ ጋር ማገናኘት ----------
+    g["HR_ACTIONS"].update({"tick_view": view, "tick_set": set_marks, "tick_rate": set_rate})
+    g["HR_NEED"].update({
+        "tick_view": ("hr.view", "att.write", "machine.view", "machine.write"),
+        "tick_set": ("att.write", "machine.write"),
+        "tick_rate": ("hr.write", "machine.write"),
+        "tick_xlsx": ("hr.view", "machine.view")})
+    g["FILE_ACTIONS"]["tick_xlsx"] = tick_xlsx
+    # የፕሮጀክት ኤክሴል ሪፖርት ላይ ያሉት HR እና Machinery ሉሆችም በዚሁ ይተካሉ
+    g["_add_sheets_all"] = add_sheets
+
+    home = g["HOME_HTML"]
+    button = '["📐 ስታንዳርድ",stdView]'
+    anchor = "async function loadBase(){"
+    if button not in home or anchor not in home:
+        g["log"].warning("tick፦ ገጹ ላይ ቦታው አልተገኘም፤ «ወርሃዊ ቲክ» አዝራር አልተጨመረም")
+        return
+    home = home.replace(button, button + ',["🗓 ወርሃዊ ቲክ",tickView]', 1)
+    g["HOME_HTML"] = home.replace(anchor, TICK_JS + "\n" + anchor, 1)
+
+
+TICK_JS = r"""
+async function tickView(v){
+  const s=await projectSelect(v,["admin","manager"],"hr.view");if(!s)return;
+  const NAMES={present:"✅ መጥቷል",absent:"❌ ቀርቷል",late:"⏰ አርፍዷል",leave:"🅿️ ፈቃድ",clear:"⬜ አጥፋ",full:"✅ ሙሉ ቀን",half:"🌓 ግማሽ ቀን",none:"❌ አልሠራም"};
+  const ICON={present:"✅",absent:"❌",late:"⏰",leave:"🅿️",full:"✅",half:"🌓",none:"❌","":"·"};
+  if(!$("tkcss"))document.head.insertAdjacentHTML("beforeend",'<style id="tkcss">.tk td,.tk th{padding:0;text-align:center;min-width:34px;height:36px;border:1px solid var(--line)}.tk td:first-child,.tk th:first-child{position:sticky;left:0;background:var(--card);min-width:110px;max-width:130px;text-align:left;padding:2px 6px;white-space:normal;z-index:1}.tk .sun{background:#9aa6b833}</style>');
+  $("body").innerHTML=`<div class="row"><button class="sec on" data-k="staff">ስታፍ</button><button class="sec" data-k="daily">የቀን ሠራተኛ</button><button class="sec" data-k="machine">ማሽነሪ</button></div>
+    <div class="row"><select id="tm"></select><input id="ty" inputmode="numeric"></div><small id="range"></small>
+    <div id="tools"><small>ምልክት መርጠው ሳጥኑን ይንኩ</small><select id="mk"></select>
+    <label class="li"><input type="checkbox" id="fill"><span class="t">ከነካሁት ቀን ጀምሮ እስከ 25 ሙላ</span></label>
+    <button id="all">✅ ባዶውን ሁሉ ሙላ (እሑድ ሳይጨምር)</button></div>
+    <div class="card scroll" id="grid">⏳</div><div id="pay"></div><button class="sec" id="xl">📑 የዚህን ወር ኤክሴል ላክ</button>`;
+  let kind="staff",d=null,seq=0;
+  const q=()=>({project_id:+s.value,kind,year:d?d.year:null,month:d?d.month:null});
+  const load=async()=>{const me=++seq;$("grid").textContent="⏳";const got=await hr("tick_view",q());if(me!=seq)return;d=got;draw()};
+  const send=async extra=>{await hr("tick_set",{...q(),...extra});await load()};
+  const draw=()=>{
+    const machine=kind=="machine",keys=machine?["full","half","none","clear"]:["present","absent","late","leave","clear"];
+    const cur=$("mk").value;$("mk").innerHTML=keys.map(k=>`<option value="${k}">${NAMES[k]}</option>`).join("");if(keys.includes(cur))$("mk").value=cur;
+    $("tm").innerHTML=d.months.map((n,i)=>`<option value="${i+1}" ${i+1==d.month?"selected":""}>${n}</option>`).join("");
+    $("ty").value=d.year;$("range").textContent=`ከ ${d.from} እስከ ${d.to} ዓ.ም`;$("tools").style.display=d.can_mark?"":"none";
+    const left=$("grid").scrollLeft;
+    $("grid").innerHTML=d.rows.length?`<table class="tk"><tr><th>ስም</th>${d.days.map(x=>`<th class="${x.sun?"sun":""}">${x.n}</th>`).join("")}<th>ቀን</th></tr>${d.rows.map(r=>`<tr><td>${esc(r.name)}</td>${r.marks.map((m,i)=>`<td class="${d.days[i].sun?"sun":""}" data-id="${r.id}" data-i="${i}">${ICON[m]}</td>`).join("")}<td><b>${fmt(r.days)}</b></td></tr>`).join("")}</table>`:"<small>የተመዘገበ የለም</small>";
+    $("grid").scrollLeft=left;
+    $("grid").querySelectorAll("[data-i]").forEach(c=>c.onclick=()=>{if(d.can_mark)busy(c,()=>send({ids:[+c.dataset.id],from:+c.dataset.i,mark:$("mk").value,fill:$("fill").checked}))});
+    const F=machine?[["day_rate","የቀን ኪራይ"]]:kind=="staff"?[["salary","ወርሃዊ ደሞዝ"],["per_diem","የቀን አበል"],["allowance","ቋሚ አበል"]]:[["per_diem","የቀን ክፍያ"]];
+    $("pay").innerHTML=d.money&&d.rows.length?`<div class="card"><div class="li"><span class="t"><b>ጠቅላላ</b></span><b>${fmt(d.rows.reduce((a,r)=>a+r.pay,0))} ብር</b></div>${d.rows.map(r=>`<details><summary>${esc(r.name)} · ${fmt(r.days)} ቀን · ${fmt(r.pay)} ብር</summary>${F.map(([k,l])=>`<small>${l}</small><input inputmode="decimal" data-f="${k}" data-r="${r.id}" value="${r[k]||""}" ${d.can_rate?"":"disabled"}>`).join("")}${d.can_rate?`<button class="sec" data-save="${r.id}">💾 አስቀምጥ</button>`:""}</details>`).join("")}</div>`:"";
+    $("pay").querySelectorAll("[data-save]").forEach(b=>on(b,async()=>{const body={...q(),id:+b.dataset.save};$("pay").querySelectorAll(`[data-r="${b.dataset.save}"]`).forEach(e=>body[e.dataset.f]=e.value);await hr("tick_rate",body);await load();say("✅ ተቀምጧል")}))};
+  v.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{kind=b.dataset.k;v.querySelectorAll("[data-k]").forEach(x=>x.classList.toggle("on",x==b));load()});
+  $("tm").onchange=()=>{d.month=+$("tm").value;load()};$("ty").onchange=()=>{d.year=+$("ty").value;load()};
+  on($("all"),async()=>{if(!d.rows.length||!await ask("ባዶ የሆኑት ሳጥኖች ሁሉ ይሞሉ?"))return;await send({ids:d.rows.map(r=>r.id),from:0,fill:true,empty_only:true,mark:kind=="machine"?"full":"present"})});
+  on($("xl"),async()=>{await hr("tick_xlsx",q());say("✅ ወደ ቻቱ ተልኳል")});
+  s.onchange=load;await load()}
+"""
+
+_install_tick(globals())
+
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

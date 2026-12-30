@@ -9417,6 +9417,12 @@ def _build_finance():
             q("""INSERT INTO fin_move (project_id, kind, amount, by_user, cash_id) VALUES (%s,'set',%s,%s,%s)
                  ON CONFLICT (cash_id) DO NOTHING""", (pid, n, uid, x["id"]))
             left -= n
+        if outstanding(pid) <= 0:
+            for x in q("""SELECT DISTINCT c.year, c.month FROM fm_cash c WHERE c.project_id=%s AND c.kind='req'
+                          AND c.id > (SELECT MIN(COALESCE(cash_mark,0)) FROM fin_move WHERE project_id=%s AND kind='rel')
+                          AND NOT EXISTS (SELECT 1 FROM fin_req r WHERE r.project_id=c.project_id
+                                          AND r.year=c.year AND r.month=c.month)""", (pid, pid)):
+                sync(uid, pid, x["year"], x["month"])
 
     def sal_key(uid, b, write=False):
         pid, y, m = int(b["project_id"]), int(b["year"]), int(b["month"])
@@ -11624,6 +11630,184 @@ def build_bot():
     app.add_handler(CallbackQueryHandler(video_show, pattern=r"^vid:show$"))
     app.add_handler(CommandHandler("help", video_show))
     return app
+
+# ===== UPDATE-CPM: ክሪቲካል ፓዝ አክሽን ፕላን (ማቅረቢያ፣ ኪዩሪንግ፣ ግብዓት) =====
+_ap_config_base = _ap_config
+def _ap_config(b):
+    out = _ap_config_base(b)
+    for key, default in (("supply", 15), ("cure", 21)):
+        v = str(b.get(key, "")).strip()
+        out[key] = int(v) if v.isdigit() and int(v) <= 365 else default
+    return out
+
+
+def cpm_export(uid, b):
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill, Font, Alignment
+    from openpyxl.utils import get_column_letter
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    _need(uid, pid, EDIT_ROLES)
+    cfg = _ap_config(b)
+    start, end, hol, _ = _ap_calendar(pid, cfg)
+    ap_save(uid, b)
+    show = _et if cfg["cal"] == "et" else date.isoformat
+    items = _ap_items(pid)
+    total = sum(float(i["qty"] * i["rate"]) for i, _, _ in items)
+    if not total:
+        raise HRError("ዋጋ ያለው BOQ የለም")
+    resources = _ap_resources(items)
+    count = {k: cfg["crews"].get(k, 1 if r["machine"] else cfg["crew"]) for k, r in resources.items()}
+
+    # የሥራ ቀናት (ከመጀመሪያው ጀምሮ ያሉ የቀን ቁጥሮች)
+    work = [n for n in range(AP_MAX_DAYS) if hol(start + timedelta(n))[1]]
+    planned = sum(1 for n in work if start + timedelta(n) <= end)
+
+    tasks, bills = [], {}
+    for it, kind, res in items:
+        value, need = float(it["qty"] * it["rate"]), {}
+        for x in res:
+            k = x["name"] if x["category"] == "labor" else "m:" + x["name"]
+            if k in resources:
+                need[k] = need.get(k, 0) + float(x["need"])
+        days = [math.ceil(v / (resources[k]["per"] * count[k]) - 1e-9) for k, v in need.items()]
+        t = {"it": it, "kind": kind, "res": res, "value": value, "guess": not days,
+             "dur": max(1, max(days) if days else round(value / total * planned)),
+             "rank": AP_ORDER.index(kind) if kind in AP_ORDER else len(AP_ORDER), "pred": [], "succ": []}
+        tasks.append(t)
+        bills.setdefault(it["boq_no"], {}).setdefault(t["rank"], []).append(t)
+
+    # በአንድ BOQ ውስጥ፦ ደረጃ በደረጃ፤ አንድ ደረጃ ውስጥ ያሉና የተለያዩ BOQዎች ጎን ለጎን
+    order = []
+    for ranks in bills.values():
+        prev = []
+        for rank in sorted(ranks):
+            for t in ranks[rank]:
+                for p in prev:
+                    lag = cfg["cure"] if p["kind"] == "concrete" else 0
+                    t["pred"].append((p, lag))
+                    p["succ"].append((t, lag))
+                order.append(t)
+            prev = ranks[rank]
+
+    for t in order:                                   # ወደፊት ስሌት
+        ready = max([cfg["supply"]] + [work[p["ef"]] + lag + 1 for p, lag in t["pred"]])
+        t["es"] = next((i for i, n in enumerate(work) if n >= ready), len(work))
+        t["ef"] = t["es"] + t["dur"] - 1
+        if t["ef"] >= len(work):
+            raise HRError("ፕላኑ በጣም ረዘመ፤ የሰው/ማሽን ቁጥር ይጨምሩ")
+    last = max(work[t["ef"]] + (cfg["cure"] if t["kind"] == "concrete" else 0) for t in order)
+    last_i = max(i for i, n in enumerate(work) if n <= last)
+    for t in reversed(order):                         # ወደኋላ ስሌት
+        limits = [max(i for i, n in enumerate(work) if n <= work[s["ls"]] - lag - 1) for s, lag in t["succ"]]
+        if not t["succ"]:
+            tail = last - (cfg["cure"] if t["kind"] == "concrete" else 0)
+            limits = [max([i for i, n in enumerate(work) if n <= tail] or [last_i])]
+        t["ls"] = min(limits) - t["dur"] + 1
+        t["float"] = max(0, t["ls"] - t["es"])
+
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("SELECT name FROM hr_projects WHERE id=%s", (pid,))
+        project = cur.fetchone()["name"]
+        cur.execute("DELETE FROM ap_plan WHERE project_id=%s", (pid,))
+        for t in order:
+            cur.execute("INSERT INTO ap_plan VALUES (%s,%s,%s)",
+                        (pid, t["it"]["id"], start + timedelta(work[t["ef"]])))
+
+    fill = {k: PatternFill("solid", fgColor=v) for k, v in
+            (("head", "1F4E78"), ("crit", "E53935"), ("norm", "2A7DE1"), ("cure", "FFD54F"), ("supply", "BDBDBD"))}
+
+    def sheet(wb, name, head, rows, widths):
+        ws = wb.create_sheet(name)
+        ws.append(head)
+        for cell in ws[1]:
+            cell.font, cell.fill = Font(bold=True, color="FFFFFF"), fill["head"]
+        for row in rows:
+            ws.append(row)
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
+        for i, w in enumerate(widths, 1):
+            ws.column_dimensions[get_column_letter(i)].width = w
+        ws.freeze_panes = "D2"
+        return ws
+
+    code = lambda t: f"{t['it']['boq_no']}/{t['it']['item_no']}"
+    group = lambda t, cats: "\n".join(f"{x['name']}: {float(x['need']):,.2f} {x.get('unit') or ''}"
+                                      for x in t["res"] if x["category"] in cats)
+    wb = Workbook()
+    wb.remove(wb.active)
+    finish = start + timedelta(last)
+    sheet(wb, "ማጠቃለያ", ["መረጃ", "እሴት"], [
+        ["ፕሮጀክት", project], ["ማሳሰቢያ", "ቀኖቹ ግምታዊ (tentative) ናቸው"], ["መጀመሪያ", show(start)],
+        ["የማቴሪያል ማቅረቢያ (ቀን)", cfg["supply"]], ["ኮንክሪት ኪዩሪንግ (ቀን)", cfg["cure"]],
+        ["የውል ማጠናቀቂያ", show(end)], ["በፕላኑ ማጠናቀቂያ", show(finish)],
+        ["ሁኔታ", "⚠️ ከውል ጊዜ ያልፋል" if finish > end else "✅ በውል ጊዜ ውስጥ"],
+        ["ክሪቲካል ሥራዎች", "፣ ".join(code(t) for t in order if not t["float"])[:30000]],
+        ["ኖርም የሌላቸው (ቀናቸው ግምት)", sum(t["guess"] for t in order)],
+        ["ግምት", "የገባው የሰው/ማሽን ቁጥር ለእያንዳንዱ ሥራ ነው፤ ጎን ለጎን የሚሰሩ ሥራዎች ድልድል አልተስተካከለም"]], [30, 90])
+
+    step = 1 if last < 900 else 7
+    spans = list(range(0, last + 1, step))
+    head = ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት", "የሥራ ቀን", "መጀመሪያ", "መጨረሻ", "ትርፍ ቀን", "ክሪቲካል",
+            "ቀድሞ የሚያልቅ", "የሰው ኃይል", "ማሽነሪና ነዳጅ", "ማቴሪያል"]
+    rows = [[t["it"]["boq_no"], t["it"]["item_no"], t["it"]["description"], t["it"]["unit"], float(t["it"]["qty"]),
+             t["dur"], show(start + timedelta(work[t["es"]])), show(start + timedelta(work[t["ef"]])), t["float"],
+             "አዎ" if not t["float"] else "", "፣ ".join(code(p) for p, _ in t["pred"]) or "ማቴሪያል ማቅረቢያ",
+             group(t, ("labor",)), group(t, ("machine", "fuel")), group(t, ("material",))] for t in order]
+    ws = sheet(wb, "አክሽን ፕላን", head + [show(start + timedelta(n)) for n in spans], rows,
+               [7, 8, 46, 8, 10, 9, 11, 11, 8, 8, 18, 26, 26, 30] + [3 if step == 1 else 5] * len(spans))
+    base = len(head)
+    for n in range(len(spans)):
+        ws.cell(1, base + n + 1).alignment = Alignment(text_rotation=90)
+    ws.row_dimensions[1].height = 62
+    paint = lambda row, n, color: setattr(ws.cell(row, base + n // step + 1), "fill", fill[color])
+    for row, t in enumerate(order, 2):
+        for col in (3, 11, 12, 13, 14):
+            ws.cell(row, col).alignment = Alignment(wrap_text=True, vertical="top")
+        for n in range(min(cfg["supply"], last + 1)):
+            paint(row, n, "supply")
+        if t["kind"] == "concrete":
+            for n in range(work[t["ef"]] + 1, min(work[t["ef"]] + cfg["cure"], last) + 1):
+                paint(row, n, "cure")
+        for i in range(t["es"], t["ef"] + 1):
+            paint(row, work[i], "crit" if not t["float"] else "norm")
+
+    detail, weekly, money = [], {}, {}
+    cats = {"material": "ማቴሪያል", "labor": "የሰው ኃይል", "machine": "ማሽነሪ", "fuel": "ነዳጅ"}
+    for t in order:
+        for x in t["res"]:
+            detail.append([t["it"]["boq_no"], t["it"]["item_no"], cats.get(x["category"], x["category"]),
+                           x["name"], x.get("unit") or "", round(float(x["need"]), 3)])
+            for i in range(t["es"], t["ef"] + 1):
+                k = (work[i] // 7 + 1, cats.get(x["category"], x["category"]), x["name"], x.get("unit") or "")
+                weekly[k] = weekly.get(k, 0) + float(x["need"]) / t["dur"]
+        for i in range(t["es"], t["ef"] + 1):
+            d = start + timedelta(work[i])
+            m = "{2}-{1:02d}".format(*ethiopian_date(d)) if cfg["cal"] == "et" else d.strftime("%Y-%m")
+            money[m] = money.get(m, 0) + t["value"] / t["dur"]
+    sheet(wb, "ግብዓት በሥራ", ["BOQ", "Item", "ዓይነት", "ስም", "መለኪያ", "ብዛት"], detail, [8, 9, 16, 40, 10, 14])
+    sheet(wb, "ግብዓት በሳምንት", ["ሳምንት", "ዓይነት", "ስም", "መለኪያ", "ብዛት"],
+          [[*k, round(v, 3)] for k, v in sorted(weekly.items())], [9, 16, 40, 10, 14])
+    cum, flow = 0, []
+    for m, v in sorted(money.items()):
+        cum += v
+        flow.append([m, round(v, 2), round(cum / total * 100, 2)])
+    sheet(wb, "የገንዘብ ፍሰት", ["ወር", "ዕቅድ ብር", "ድምር %"], flow, [12, 18, 12])
+    buf = io.BytesIO()
+    wb.save(buf)
+    safe = re.sub(r'[\\/:*?"<>|]+', " ", project).strip() or "project"
+    return f"Action Plan {safe}.xlsx", buf.getvalue()
+
+
+ap_export = _plan_perm(cpm_export)
+for _old, _new in (
+    ('<h3>ሰውና ማሽን</h3>', '<small>የማቴሪያል ማቅረቢያ (ቀን)</small><input id="supply" inputmode="numeric" value="15">'
+                        '<small>ኮንክሪት ኪዩሪንግ (ቀን)</small><input id="cure" inputmode="numeric" value="21"><h3>ሰውና ማሽን</h3>'),
+    ('closed:ticked("cl")', 'supply:$("supply").value,cure:$("cure").value,closed:ticked("cl")'),
+    ('$("crew").value=c?c.crew:10;', '$("crew").value=c?c.crew:10;$("supply").value=c?.supply??15;$("cure").value=c?.cure??21;'),
+):
+    HOME_HTML = _swap(HOME_HTML, _old, _new)
 
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),

@@ -11610,21 +11610,50 @@ def _swap(text, old, new):
 
 PERM_JS = r"""
 const has=(x,k)=>!!x&&(x.perms||[]).includes(k);
+const PERM_CATS=[["📦 ስቶርና ዝውውር","store request approve"],["👷 ሰው ኃይልና ማሽነሪ","hr att machine money"],
+  ["📋 BOQ፣ ስታንዳርድና ዕቅድ","boq boqstd std plan"],["📊 DCBA፣ ሳይትና ፔቲ ካሽ","dcba site cash"],
+  ["💳 ቴክ ኦፍና ፔመንት","take tkok pay wipe"],["📝 የፋይናንስ ፊርማ","fin_ca fin_cons fin_pay"],["⚙️ አስተዳደር","team audit project all"]];
+const PERM_CSS=`<style>.pm details{border:1px solid var(--line);border-radius:12px;background:var(--card);margin:8px 0;overflow:hidden}
+.pm summary{display:flex;align-items:center;gap:8px;padding:13px 12px;cursor:pointer;list-style:none;font-size:15px;color:var(--ink)}
+.pm summary::-webkit-details-marker{display:none}.pm summary::before{content:"▸";color:var(--blue);transition:transform .15s}
+.pm details[open]>summary::before{transform:rotate(90deg)}.pm summary .t{flex:1;min-width:0}
+.pm .n{font-size:12px;padding:2px 9px;border-radius:20px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.pm .n.has{background:var(--blue);border-color:var(--blue);color:#fff}
+.pm .rl>summary{font-weight:700}.pm .rl[open]{border-color:var(--blue)}.pm .body{padding:0 8px 8px}
+.pm .cat summary{padding:10px;font-size:14px}.pm .mod{border-top:1px solid var(--line);padding:9px 10px}
+.pm .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.pm .chip{display:flex;align-items:center;gap:6px;margin:0;padding:6px 10px;border:1px solid var(--line);border-radius:20px;font-size:13px;color:var(--ink)}
+.pm .chip input{width:18px;height:18px;margin:0;flex:none}</style>`;
 async function permView(v){
-  let x=await hr("perm_get"),role="gm";
+  let x=await hr("perm_get");
   const box=(label,on,attr)=>`<label class="li"><input type="checkbox" ${on?"checked":""} ${attr}><span class="t">${esc(label)}</span></label>`;
-  v.innerHTML=`<small>ኃላፊነት ይምረጡ</small><select id="rl">${Object.entries(x.roles).map(([k,l])=>`<option value="${k}">${esc(l)}</option>`).join("")}</select>
-  <div class="row"><button class="sec" id="all1">✅ ሁሉንም አብራ</button><button class="sec" id="all0">⬜ ሁሉንም አጥፋ</button></div><div id="pl"></div>
+  const cats=()=>{const used=new Set();
+    const list=PERM_CATS.map(([name,codes])=>[name,codes.split(" ").map(c=>x.groups.find(g=>g[1][0][0].split(".")[0]==c)).filter(g=>g&&used.add(g))]);
+    list.push(["➕ ሌሎች",x.groups.filter(g=>!used.has(g))]);return list.filter(c=>c[1].length)};
+  const badge=(role,keys)=>{const n=keys.filter(k=>x.on[role][k]).length;return `<span class="n ${n?"has":""}">${n}/${keys.length}</span>`};
+  const keysOf=mods=>mods.flatMap(([,keys])=>keys.map(([k])=>k));
+  v.innerHTML=`${PERM_CSS}<div class="pm"><small>ኃላፊነቱን ነክተው ይዘርጉ</small>
+  ${Object.entries(x.roles).map(([r,l])=>`<details class="rl" data-r="${r}"><summary><span class="t">${esc(l)}</span><span data-rn></span></summary><div class="body"></div></details>`).join("")}</div>
   <details class="card"><summary>⭐ ምክትል አድሚን (ሙሉ ኃላፊነት)</summary>${x.users.map(u=>box(u.name,u.deputy,`data-u="${u.id}"`)).join("")||"<small>ተጠቃሚ የለም</small>"}</details>
   <div class="card">${box("ሚና የሌለው ስታፍ እንደ «ተመልካች» ይግባ",x.guest,"data-g")}</div>`;
   const save=async(c,fn)=>{try{await fn()}catch(e){c.checked=!c.checked}};
-  const show=()=>{$("pl").innerHTML=x.groups.map(([label,keys])=>`<div class="card"><b>${esc(label)}</b>${keys.map(([k,l])=>box(l,x.on[role][k],`data-p="${k}"`)).join("")}</div>`).join("");
-    $("pl").querySelectorAll("[data-p]").forEach(c=>c.onchange=()=>save(c,async()=>{await hr("perm_set",{role,perm:c.dataset.p,on:c.checked});x.on[role][c.dataset.p]=c.checked}))};
-  $("rl").value=role;$("rl").onchange=()=>{role=$("rl").value;show()};
-  for(const [id,flag] of [["all1",true],["all0",false]])on($(id),async()=>{if(!await ask(`${x.roles[role]}፦ ሁሉም ${flag?"ይብራ":"ይጥፋ"}?`))return;await hr("perm_bulk",{role,on:flag});x=await hr("perm_get");show()});
+  const roles=[...v.querySelectorAll("details.rl")];
+  const count=d=>{const role=d.dataset.r;d.querySelector("[data-rn]").innerHTML=badge(role,keysOf(x.groups));
+    d.querySelectorAll("details.cat").forEach(c=>c.querySelector("[data-cn]").innerHTML=badge(role,keysOf(cats()[+c.dataset.c][1])))};
+  const fill=d=>{const role=d.dataset.r,body=d.querySelector(".body");
+    const opened=[...body.querySelectorAll("details.cat[open]")].map(c=>c.dataset.c);
+    body.innerHTML=`<div class="row"><button class="sec" data-all="1">✅ ሁሉንም አብራ</button><button class="sec" data-all="">⬜ ሁሉንም አጥፋ</button></div>
+    ${cats().map(([name,mods],i)=>`<details class="cat" data-c="${i}" ${opened.includes(String(i))?"open":""}><summary><span class="t">${esc(name)}</span><span data-cn></span></summary>
+      ${mods.map(([label,keys])=>`<div class="mod"><div>${esc(label)}</div><div class="chips">${keys.map(([k,l])=>`<label class="chip"><input type="checkbox" ${x.on[role][k]?"checked":""} data-p="${k}">${esc(l)}</label>`).join("")}</div></div>`).join("")}</details>`).join("")}`;
+    body.querySelectorAll("[data-p]").forEach(c=>c.onchange=()=>save(c,async()=>{await hr("perm_set",{role,perm:c.dataset.p,on:c.checked});x.on[role][c.dataset.p]=c.checked;count(d)}));
+    body.querySelectorAll("[data-all]").forEach(b=>on(b,async()=>{const flag=!!b.dataset.all;
+      if(!await ask(`${x.roles[role]}፦ ሁሉም ${flag?"ይብራ":"ይጥፋ"}?`))return;
+      await hr("perm_bulk",{role,on:flag});x=await hr("perm_get");fill(d)}));
+    count(d)};
+  roles.forEach(d=>{count(d);d.addEventListener("toggle",()=>{if(!d.open)return;
+    roles.forEach(o=>{if(o!==d)o.open=false});fill(d);d.scrollIntoView({block:"nearest"})})});
   v.querySelectorAll("[data-u]").forEach(c=>c.onchange=()=>save(c,()=>hr("perm_deputy",{id:+c.dataset.u,on:c.checked})));
-  const g=v.querySelector("[data-g]");g.onchange=()=>save(g,()=>hr("perm_set",{role:"guest",perm:"view",on:g.checked}));
-  show()}
+  const g=v.querySelector("[data-g]");g.onchange=()=>save(g,()=>hr("perm_set",{role:"guest",perm:"view",on:g.checked}))}
 """
 HOME_HTML = _swap(HOME_HTML, "async function loadBase(){", PERM_JS + "\nasync function loadBase(){")
 HOME_HTML = _swap(HOME_HTML, "const ROLES={", "const ROLES={" + "".join(f'{k}:"{v}",' for k, v in NEW_MANAGERS.items()))

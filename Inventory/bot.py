@@ -33,6 +33,7 @@ from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 from decimal import Decimal
 import dcba
+import ap8
 
 import psycopg2
 import psycopg2.extras
@@ -471,11 +472,11 @@ def my_stores(uid):
             cur.execute("SELECT id,name,is_hub,%s AS role FROM stores "
                         "WHERE active ORDER BY is_hub DESC, name", (ROLE_MANAGER,))
         else:
-            join = "LEFT JOIN" if guest_on() and is_staff(uid) else "JOIN"
-            cur.execute(f"""SELECT s.id,s.name,s.is_hub,COALESCE(m.role,'viewer') AS role FROM stores s
-                           {join} memberships m ON m.store_id=s.id AND m.user_id=%s
-                           WHERE s.active
-                           ORDER BY s.is_hub DESC, s.name""", (uid,))
+            own = list(_own_stores(uid)) if guest_on() else []
+            cur.execute("""SELECT s.id,s.name,s.is_hub,COALESCE(m.role,'viewer') AS role FROM stores s
+                           LEFT JOIN memberships m ON m.store_id=s.id AND m.user_id=%s
+                           WHERE s.active AND (m.user_id IS NOT NULL OR s.id = ANY(%s))
+                           ORDER BY s.is_hub DESC, s.name""", (uid, own))
         return cur.fetchall()
 
 def get_hub():
@@ -11140,7 +11141,27 @@ def _base_role(uid, store_id):
     for role in mine.values():
         if _tick(role, "all.view"):
             return role
-    return "viewer" if guest_on() and is_staff(uid) else None
+    return "viewer" if guest_on() and store_id in _own_stores(uid) else None
+
+
+def _own_stores(uid):
+    """ስልኩ በስታፍ ዝርዝር የተመዘገበባቸው ፕሮጀክቶች ስቶሮች + ማዕከላዊ ቋት።
+    ስታፍ ካልሆነ ባዶ ይመለሳል።"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("""SELECT DISTINCT p.store_id FROM users u
+            JOIN hr_employees e ON right(regexp_replace(e.phone,'[^0-9]','','g'),9)
+                                 = right(regexp_replace(u.phone,'[^0-9]','','g'),9)
+            JOIN hr_projects p ON p.id=e.project_id AND p.active
+            WHERE u.tg_id=%s AND e.active AND e.emp_type='staff'
+              AND length(regexp_replace(e.phone,'[^0-9]','','g'))>=9
+              AND p.store_id IS NOT NULL""", (uid,))
+        ids = {r["store_id"] for r in cur.fetchall()}
+    if ids:
+        hub = get_hub()
+        if hub:
+            ids.add(hub["id"])
+    return ids
 
 
 def role_in(uid, store_id):
@@ -11909,90 +11930,13 @@ def cpm_export(uid, b):
             cur.execute("INSERT INTO ap_plan VALUES (%s,%s,%s)",
                         (pid, t["it"]["id"], start + timedelta(work[t["ef"]])))
 
-    fill = {k: PatternFill("solid", fgColor=v) for k, v in
-            (("head", "1F4E78"), ("crit", "E53935"), ("norm", "2A7DE1"), ("cure", "FFD54F"), ("supply", "BDBDBD"))}
-
-    def sheet(wb, name, head, rows, widths):
-        ws = wb.create_sheet(name)
-        ws.append(head)
-        for cell in ws[1]:
-            cell.font, cell.fill = Font(bold=True, color="FFFFFF"), fill["head"]
-        for row in rows:
-            ws.append(row)
-            for cell in ws[ws.max_row]:
-                if isinstance(cell.value, str) and cell.value.startswith("="):
-                    cell.data_type = "s"
-        for i, w in enumerate(widths, 1):
-            ws.column_dimensions[get_column_letter(i)].width = w
-        ws.freeze_panes = "D2"
-        return ws
-
-    code = lambda t: f"{t['it']['boq_no']}/{t['it']['item_no']}"
-    group = lambda t, cats: "\n".join(f"{x['name']}: {float(x['need']):,.2f} {x.get('unit') or ''}"
-                                      for x in t["res"] if x["category"] in cats)
-    wb = Workbook()
-    wb.remove(wb.active)
-    finish = start + timedelta(last)
-    sheet(wb, "ማጠቃለያ", ["መረጃ", "እሴት"], [
-        ["ፕሮጀክት", project], ["ማሳሰቢያ", "ቀኖቹ ግምታዊ (tentative) ናቸው"], ["መጀመሪያ", show(start)],
-        ["የማቴሪያል ማቅረቢያ (ቀን)", cfg["supply"]], ["ኮንክሪት ኪዩሪንግ (ቀን)", cfg["cure"]],
-        ["የውል ማጠናቀቂያ", show(end)], ["በፕላኑ ማጠናቀቂያ", show(finish)],
-        ["ሁኔታ", "⚠️ ከውል ጊዜ ያልፋል" if finish > end else "✅ በውል ጊዜ ውስጥ"],
-        ["ክሪቲካል ሥራዎች", "፣ ".join(code(t) for t in order if not t["float"])[:30000]],
-        ["ኖርም የሌላቸው (ቀናቸው ግምት)", sum(t["guess"] for t in order)],
-        ["ግምት", "የገባው የሰው/ማሽን ቁጥር ለእያንዳንዱ ሥራ ነው፤ ጎን ለጎን የሚሰሩ ሥራዎች ድልድል አልተስተካከለም"]], [30, 90])
-
-    step = 1 if last < 900 else 7
-    spans = list(range(0, last + 1, step))
-    head = ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት", "የሥራ ቀን", "መጀመሪያ", "መጨረሻ", "ትርፍ ቀን", "ክሪቲካል",
-            "ቀድሞ የሚያልቅ", "የሰው ኃይል", "ማሽነሪና ነዳጅ", "ማቴሪያል"]
-    rows = [[t["it"]["boq_no"], t["it"]["item_no"], t["it"]["description"], t["it"]["unit"], float(t["it"]["qty"]),
-             t["dur"], show(start + timedelta(work[t["es"]])), show(start + timedelta(work[t["ef"]])), t["float"],
-             "አዎ" if not t["float"] else "", "፣ ".join(code(p) for p, _ in t["pred"]) or "ማቴሪያል ማቅረቢያ",
-             group(t, ("labor",)), group(t, ("machine", "fuel")), group(t, ("material",))] for t in order]
-    ws = sheet(wb, "አክሽን ፕላን", head + [show(start + timedelta(n)) for n in spans], rows,
-               [7, 8, 46, 8, 10, 9, 11, 11, 8, 8, 18, 26, 26, 30] + [3 if step == 1 else 5] * len(spans))
-    base = len(head)
-    for n in range(len(spans)):
-        ws.cell(1, base + n + 1).alignment = Alignment(text_rotation=90)
-    ws.row_dimensions[1].height = 62
-    paint = lambda row, n, color: setattr(ws.cell(row, base + n // step + 1), "fill", fill[color])
-    for row, t in enumerate(order, 2):
-        for col in (3, 11, 12, 13, 14):
-            ws.cell(row, col).alignment = Alignment(wrap_text=True, vertical="top")
-        for n in range(min(cfg["supply"], last + 1)):
-            paint(row, n, "supply")
-        if t["kind"] == "concrete":
-            for n in range(work[t["ef"]] + 1, min(work[t["ef"]] + cfg["cure"], last) + 1):
-                paint(row, n, "cure")
-        for i in range(t["es"], t["ef"] + 1):
-            paint(row, work[i], "crit" if not t["float"] else "norm")
-
-    detail, weekly, money = [], {}, {}
-    cats = {"material": "ማቴሪያል", "labor": "የሰው ኃይል", "machine": "ማሽነሪ", "fuel": "ነዳጅ"}
     for t in order:
-        for x in t["res"]:
-            detail.append([t["it"]["boq_no"], t["it"]["item_no"], cats.get(x["category"], x["category"]),
-                           x["name"], x.get("unit") or "", round(float(x["need"]), 3)])
-            for i in range(t["es"], t["ef"] + 1):
-                k = (work[i] // 7 + 1, cats.get(x["category"], x["category"]), x["name"], x.get("unit") or "")
-                weekly[k] = weekly.get(k, 0) + float(x["need"]) / t["dur"]
-        for i in range(t["es"], t["ef"] + 1):
-            d = start + timedelta(work[i])
-            m = "{2}-{1:02d}".format(*ethiopian_date(d)) if cfg["cal"] == "et" else d.strftime("%Y-%m")
-            money[m] = money.get(m, 0) + t["value"] / t["dur"]
-    sheet(wb, "ግብዓት በሥራ", ["BOQ", "Item", "ዓይነት", "ስም", "መለኪያ", "ብዛት"], detail, [8, 9, 16, 40, 10, 14])
-    sheet(wb, "ግብዓት በሳምንት", ["ሳምንት", "ዓይነት", "ስም", "መለኪያ", "ብዛት"],
-          [[*k, round(v, 3)] for k, v in sorted(weekly.items())], [9, 16, 40, 10, 14])
-    cum, flow = 0, []
-    for m, v in sorted(money.items()):
-        cum += v
-        flow.append([m, round(v, 2), round(cum / total * 100, 2)])
-    sheet(wb, "የገንዘብ ፍሰት", ["ወር", "ዕቅድ ብር", "ድምር %"], flow, [12, 18, 12])
-    buf = io.BytesIO()
-    wb.save(buf)
+        keys = [x["name"] if x["category"] == "labor" else "m:" + x["name"] for x in t["res"]]
+        t["crew"] = ", ".join(f"{k.removeprefix('m:')}: {count[k]}" for k in dict.fromkeys(keys) if k in count)
+    content = ap8.build(project, order, work, start, end, start + timedelta(last), hol, show, _et,
+                        lambda d: "{2}-{1:02d}".format(*ethiopian_date(d)), cfg["cal"])
     safe = re.sub(r'[\\/:*?"<>|]+', " ", project).strip() or "project"
-    return f"Action Plan {safe}.xlsx", buf.getvalue()
+    return f"Action Plan {safe}.xlsx", content
 
 
 ap_export = _plan_perm(cpm_export)

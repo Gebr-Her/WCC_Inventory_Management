@@ -12913,6 +12913,102 @@ def _finsign_register(app_globals, web_app):
 finance.register = _finsign_register
 
 
+# ===== UPDATE-HUB: ከዋናው ስቶር (ማዕከላዊ ቋት) መጠየቅ በቲክ =====
+# «ከቋት ዕቃ መጠየቅ» ቲክ የተደረገለት ብቻ የቋቱን ቀሪ አይቶ ለራሱ ፕሮጀክት ይጠይቃል
+# ማጽደቅ፦ አድሚን / ሱፐር አድሚን ወይም በቋቱ ላይ የማጽደቅ ቲክ ያለው፤ የራሱን ጥያቄ ማጽደቅ አይችልም
+HUB_ROLE = "hub_user"            # በቋቱ ላይ የራሱ ሚና የሌለው፣ የመጠየቅ ቲክ ያለው ሠራተኛ
+
+def _is_hub(store_id):
+    hub = get_hub()
+    return bool(hub and store_id == hub["id"])
+
+def _can_ask_hub(uid):
+    return _has_any(uid, ("request.write",))
+
+_tick_before_hub = _tick
+
+def _tick(role, key):
+    if role == HUB_ROLE:          # ከመጠየቅ ውጭ ምንም አይችልም
+        return key == "request.write"
+    return _tick_before_hub(role, key)
+
+_base_role_before_hub = _base_role
+
+def _base_role(uid, store_id):
+    base = _base_role_before_hub(uid, store_id)
+    if base is None and _is_hub(store_id) and _can_ask_hub(uid):
+        return HUB_ROLE
+    return base
+
+# የቋቱ ተጠቃሚ በቋቱ ስር ያለ ፕሮጀክት (ሰራተኛ፣ ማሽን...) አያይም
+_project_role_before_hub = _project_role
+
+
+def _project_role(uid, project_id):
+    role = _project_role_before_hub(uid, project_id)
+    return None if getattr(role, "base", None) == HUB_ROLE else role
+
+
+_my_stores_before_hub = my_stores
+
+
+def my_stores(uid):
+    rows = _my_stores_before_hub(uid)
+    hub = get_hub()
+    if (hub and not is_admin(uid) and _can_ask_hub(uid)
+            and not any(s["id"] == hub["id"] for s in rows)):
+        rows.insert(0, {"id": hub["id"], "name": hub["name"], "is_hub": True,
+                        "role": "viewer", "perms": ["request.write"]})
+    return rows
+
+
+# አዲስ የተከፈተለት የቋቱን ብዛት ብቻ ያያል (ዋጋ አያይም)
+_api_report_before_hub = api_report
+
+
+async def api_report(request):
+    resp = await _api_report_before_hub(request)
+    if resp.status != 200:
+        return resp
+    uid, sid = auth(request), int(request.match_info["sid"])
+    if is_admin(uid):
+        return resp
+    if not _is_hub(sid) or _base_role(uid, sid) != HUB_ROLE:
+        return resp               # ቀድሞ ቋቱን ያይ የነበረ ምንም አይቀየርበትም
+    data = json.loads(resp.text)
+    for r in data["rows"]:
+        for k in ("cost", "price", "stock_value", "stock_cost", "supplier_phone"):
+            r.pop(k, None)
+    for k in ("stock_value", "stock_cost"):
+        data["summary"].pop(k, None)
+    return web.json_response(data)
+
+
+# ---------- የራስን ጥያቄ ማጽደቅ አይቻልም ----------
+_decide_before_hub = decide_transfer
+
+def decide_transfer(uid, transfer_id, approve):
+    if approve and not is_admin(uid):
+        t = _one("SELECT requested_by FROM transfers WHERE id=%s", transfer_id)
+        if t.get("requested_by") == uid:
+            raise BizError("የራስዎን ጥያቄ ማጽደቅ አይችሉም")
+    return _decide_before_hub(uid, transfer_id, approve)
+
+# ---------- ስክሪኑ ----------
+for _old, _new in (
+    # «ከቋት» ገጽ ላይ ሁሉም የቋቱን ቀሪ ያያል
+    ('"/api/report/"+(hub&&(META.is_admin)?hub.id:sid)', '"/api/report/"+(hub?hub.id:sid)'),
+    ('bar:ferroBar(r.name,r.item_type),info:r.unit,defaults',
+     'bar:ferroBar(r.name,r.item_type),info:`ቋት ላይ ${stockText(r)}`,defaults'),
+    # ታሪክ፣ ሪፖርትና ኤክሴል ላይ ማየት የተፈቀደላቸው ስቶሮች ብቻ ይዘረዘራሉ
+    ('function storeSelect(v,onChange,list=STORES){',
+     'function storeSelect(v,onChange,list=STORES.filter(s=>has(s,"store.view"))){'),
+    # «ዕቃዎች» ገጽ ላይ ቋቱም ይታያል
+    ('$("q").oninput=show;show()})}', '$("q").oninput=show;show()},STORES.filter(s=>has(s,"store.view")||s.is_hub))}'),
+):
+    HOME_HTML = _swap(HOME_HTML, _old, _new)
+
+
 if __name__ == "__main__":
     missing = [n for n, v in (("BOT_TOKEN", BOT_TOKEN), ("DATABASE_URL", DATABASE_URL),
                               ("SUPER_ADMIN", SUPER_ADMIN)) if not v]

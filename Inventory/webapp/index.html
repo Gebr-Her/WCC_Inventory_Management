@@ -104,7 +104,6 @@ body { padding-bottom: 130px; }
     <button class="btn ghost" id="newproj" style="display:none;white-space:nowrap">➕</button>
     <button class="btn ghost" id="stdbtn" style="white-space:nowrap">📐 ስታንዳርድ</button>
     <button class="btn ghost" id="boqbtn" style="white-space:nowrap">📋 DCBA</button>
-    <button class="btn ghost" id="permbtn" style="display:none">🔐 ፈቃድ</button>
   </div>
   <div class="seg" id="secseg" style="display:none;margin:8px 0 0"></div>
 </header>
@@ -311,7 +310,6 @@ async function init() {
   [stores, meta] = await Promise.all([api("/api/stores"), api("/api/meta")]);
   await reloadProjects();
   $("newproj").style.display = "block";
-  $("permbtn").style.display = meta.is_super ? "block" : "none";
   $("newproj").onclick = () => projForm();
   $("store").onchange = e => choose(e.target.value);
   const v = buildSelect();
@@ -1744,33 +1742,6 @@ dwReq = async card => {
     } catch (e) { bqFail(e); }
   }, 300); };
 };
-
-// ===== ፈቃድ (ለዋናው አድሚን) =====
-document.body.insertAdjacentHTML("beforeend", '<div class="stdpage" id="permpage"></div>');
-const sw = (label, on, attrs) => `<label class="row"><span>${esc(label)}</span>
-  <input type="checkbox" style="width:22px;height:22px;flex:none" ${on ? "checked" : ""} ${attrs}></label>`;
-async function permOpen() {
-  try {
-    const x = await hr("perm_get");
-    $("permpage").innerHTML = '<button class="btn ghost sm" id="perm_back">⬅️ ተመለስ</button>'
-      + '<h2>🔐 ፈቃድ</h2>' + sw("ሚና የሌለው ስታፍ ማየት ይችላል", x.guest, 'data-r="guest" data-p="view"')
-      + '<div class="hrsec">⭐ ምክትል አድሚን (ሙሉ ኃላፊነት)</div>'
-      + x.users.map(u => sw(u.name, u.deputy, `data-u="${u.id}"`)).join("")
-      + Object.entries(x.roles).map(([r, name]) => `<div class="hrsec">${esc(name)}</div>`
-        + Object.entries(x.perms).filter(([p]) => p !== "project" || r === "manager")
-          .map(([p, l]) => sw(l, x.on[r][p], `data-r="${r}" data-p="${p}"`)).join("")).join("");
-    $("perm_back").onclick = () => $("permpage").classList.remove("show");
-    $("permpage").querySelectorAll("input").forEach(c => c.onchange = async () => {
-      const d = c.dataset;
-      try {
-        if (d.u) await hr("perm_deputy", { id: +d.u, on: c.checked });
-        else await hr("perm_set", { role: d.r, perm: d.p, on: c.checked });
-      } catch (e) { c.checked = !c.checked; tg.showAlert("❌ " + e.message); }
-    });
-    $("permpage").classList.add("show");
-  } catch (e) { tg.showAlert("❌ " + e.message); }
-}
-$("permbtn").onclick = permOpen;
 
 // ===== UPDATE-ONECOST: ወጪ የሚመዘገበው በዚህ ስክሪን ብቻ ነው =====
 document.head.insertAdjacentHTML("beforeend", `<style>

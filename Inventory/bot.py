@@ -32,6 +32,7 @@ import os, io, re, json, math, hmac, time, base64, hashlib, logging, asyncio, ur
 from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 from decimal import Decimal
+from types import SimpleNamespace
 import dcba
 
 import psycopg2

@@ -33,7 +33,6 @@ from datetime import datetime, date, timedelta, timezone
 from contextlib import contextmanager
 from decimal import Decimal
 import dcba
-import ap8
 
 import psycopg2
 import psycopg2.extras
@@ -11506,6 +11505,8 @@ def _perm_bulk(uid, b):
     with db() as c:
         cur = c.cursor()
         for perm in PERMS:
+            if on and perm == "all.view":       # «ሁሉንም አብራ» በሁሉም ፕሮጀክት ላይ መሥራትን አይሰጥም
+                continue
             cur.execute("""INSERT INTO perm_settings VALUES (%s,%s,%s)
                            ON CONFLICT (role, perm) DO UPDATE SET enabled=EXCLUDED.enabled""", (role, perm, on))
         audit(cur, uid, "role_grant", None, f"ፈቃድ {role}: ሁሉም {'በርቷል' if on else 'ጠፍቷል'}")
@@ -11846,6 +11847,157 @@ def build_bot():
     app.add_handler(CommandHandler("help", video_show))
     app.add_handler(CommandHandler("delvideo", video_delete))
     return app
+
+# ===== አክሽን ፕላን፦ 8 ሺት ኤክሴል (ቀድሞ ap8.py) =====
+def _build_ap8():
+    import io
+    from datetime import timedelta
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill, Font, Alignment
+    from openpyxl.utils import get_column_letter as L
+
+    HEAD, CRIT = PatternFill("solid", fgColor="1F4E78"), PatternFill("solid", fgColor="F4B6B4")
+    NORM, OFF = PatternFill("solid", fgColor="BDD7EE"), PatternFill("solid", fgColor="E7E6E6")
+
+
+    def _sheet(wb, name, head, widths, freeze="D2", top=()):
+        ws = wb.create_sheet(name)
+        for row in top:
+            ws.append(row)
+        ws.append(head)
+        for c in ws[ws.max_row]:
+            c.font, c.fill = Font(bold=True, color="FFFFFF"), HEAD
+            c.alignment = Alignment(wrap_text=True, vertical="center")
+        for i in range(1, len(head) + 1):
+            ws.column_dimensions[L(i)].width = widths[i - 1] if i <= len(widths) else 11
+        ws.freeze_panes = freeze
+        ws.page_setup.orientation, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 1, 0
+        return ws
+
+
+    def _add(ws, row):
+        """ከ BOQ የመጣ ጽሑፍ ፎርሙላ እንዳይሆን"""
+        ws.append(row)
+        for c in ws[ws.max_row]:
+            if isinstance(c.value, str) and c.value.startswith("="):
+                c.data_type = "s"
+
+
+    def build(project, tasks, work, start, end, finish, hol, show, et_date, et_month, cal):
+        wb = Workbook()
+        wb.remove(wb.active)
+        month = (lambda d: et_month(d)) if cal == "et" else (lambda d: d.strftime("%Y-%m"))
+        week = lambda d: (d - start).days // 7 + 1
+        days = [start + timedelta(n) for n in range((max(end, finish) - start).days + 1)]
+        weeks = sorted({week(d) for d in days})
+        months = list(dict.fromkeys(month(d) for d in days))
+
+        # 1. ካላንደር
+        status = "⚠️ ከውል ጊዜ ያልፋል" if finish > end else "✅ በውል ጊዜ ውስጥ"
+        ws = _sheet(wb, "1 Project Calendar", ["Day", "ግሪጎሪያን", "ዓ.ም", "ሳምንት", "ወር", "የሥራ ቀን (1/0)", "ማብራሪያ"],
+                    [12, 14, 14, 9, 11, 12, 30], "A6",
+                    [["ፕሮጀክት", project], ["መጀመሪያ / ውል ማለቂያ", show(start), show(end)],
+                     ["በፕላኑ ማለቂያ", show(finish), status], []])
+        for n, d in enumerate(days, 1):
+            name, w = hol(d)
+            ws.append([n, d.isoformat(), et_date(d), week(d), month(d), w, name or ""])
+            if not w:
+                for c in ws[ws.max_row]:
+                    c.fill = OFF
+
+        # የእያንዳንዱ ሥራ መጠን በሳምንትና በወር
+        for t in tasks:
+            t["code"] = f"{t['it']['boq_no']}/{t['it']['item_no']}"
+            t["days"] = [start + timedelta(work[i]) for i in range(t["es"], t["ef"] + 1)]
+            t["w"], t["m"] = {}, {}
+            for d in t["days"]:
+                t["w"][week(d)] = t["w"].get(week(d), 0) + 1 / t["dur"]
+                t["m"][month(d)] = t["m"].get(month(d), 0) + 1 / t["dur"]
+        last = len(tasks) + 1
+
+        # 2. BOQ
+        ws = _sheet(wb, "2 BOQ", ["BOQ", "Item", "ዝርዝር", "መለኪያ", "ብዛት", "ዋጋ", "ጠቅላላ", "ዌይት %"],
+                    [8, 10, 60, 9, 13, 13, 17, 10])
+        for r, t in enumerate(tasks, 2):
+            it = t["it"]
+            _add(ws, [it["boq_no"], it["item_no"], it["description"], it["unit"], float(it["qty"]), float(it["rate"]), None, None])
+            ws.cell(r, 7, f"=E{r}*F{r}").number_format = "#,##0.00"
+            ws.cell(r, 8, f"=IF($G${last+1}=0,0,G{r}/$G${last+1})").number_format = "0.00%"
+        ws.append([None, None, "ድምር", None, None, None, f"=SUM(G2:G{last})", f"=SUM(H2:H{last})"])
+        ws.cell(last + 1, 7).number_format, ws.cell(last + 1, 8).number_format = "#,##0.00", "0.00%"
+
+        # 3. ምርታማነት
+        ws = _sheet(wb, "3 Productivity", ["BOQ/Item", "ዝርዝር", "መለኪያ", "ብዛት", "የሥራ ቀን", "የቀን ምርት",
+                    "ሰውና ማሽን", "ኖርም"], [11, 55, 9, 13, 10, 12, 45, 20])
+        for r, t in enumerate(tasks, 2):
+            _add(ws, [t["code"], t["it"]["description"], t["it"]["unit"], f"='2 BOQ'!E{r}", t["dur"], None,
+                      t["crew"], "የለም (ቀኑ ግምት)" if t["guess"] else "አለ"])
+            ws.cell(r, 4).data_type = "f"
+            ws.cell(r, 6, f"=D{r}/E{r}").number_format = "#,##0.00"
+
+        # 4 እና 5. ሳምንታዊ / ወርሃዊ ዕቅድ
+        for name, keys, key, label in (("4 Weekly Plan", weeks, "w", "ሳ-"), ("5 Monthly Plan", months, "m", "")):
+            ws = _sheet(wb, name, ["BOQ/Item", "ዝርዝር", "መለኪያ", "ብዛት", "ዋጋ", "መጀመሪያ", "መጨረሻ", "ትርፍ ቀን", "ክሪቲካል"]
+                        + [f"{label}{k}" for k in keys], [11, 45, 8, 12, 11, 11, 11, 8, 9], "J2")
+            for r, t in enumerate(tasks, 2):
+                qty = float(t["it"]["qty"])
+                _add(ws, [t["code"], t["it"]["description"], t["it"]["unit"], qty, float(t["it"]["rate"]),
+                          show(t["days"][0]), show(t["days"][-1]), t["float"], "" if t["float"] else "አዎ"]
+                     + [round(qty * t[key][k], 3) if k in t[key] else None for k in keys])
+                for i, k in enumerate(keys, 10):
+                    if k in t[key]:
+                        ws.cell(r, i).fill = NORM if t["float"] else CRIT
+            ws.append([None, "ዕቅድ ብር"])
+            ws.append([None, "ዕቅድ %"])
+            ws.append([None, "ድምር %"])
+            for i in range(10, 10 + len(keys)):
+                c = L(i)
+                ws.cell(last + 1, i, f"=SUMPRODUCT($E$2:$E${last},{c}2:{c}{last})").number_format = "#,##0"
+                ws.cell(last + 2, i, f"={c}{last+1}/SUMPRODUCT($D$2:$D${last},$E$2:$E${last})").number_format = "0.0%"
+                ws.cell(last + 3, i, f"=SUM($J${last+2}:{c}{last+2})").number_format = "0.0%"
+
+        # 6, 7, 8. ግብዓት
+        workdays = {}
+        for d in days:
+            workdays[week(d)] = workdays.get(week(d), 0) + hol(d)[1]
+
+        def resources(cats, key):
+            out = {}
+            for t in tasks:
+                for x in t["res"]:
+                    if x["category"] in cats:
+                        row = out.setdefault((x["name"], x.get("unit") or ""), {})
+                        for k, share in t[key].items():
+                            row[k] = row.get(k, 0) + float(x["need"]) * share
+            return sorted(out.items())
+
+        for name, cats, key, keys in (("6 Labor Schedule", ("labor",), "w", weeks),
+                                      ("7 Material Schedule", ("material",), "m", months),
+                                      ("8 Machinery Schedule", ("machine", "fuel"), "m", months)):
+            ws = _sheet(wb, name, ["ግብዓት", "መለኪያ", "ጠቅላላ"] + [f"ሳ-{k}" if key == "w" else k for k in keys],
+                        [40, 12, 15], "D2")
+            rows = resources(cats, key)
+            for r, ((res, unit), per) in enumerate(rows, 2):
+                _add(ws, [res, unit, None] + [round(per[k], 2) if k in per else None for k in keys])
+                ws.cell(r, 3, f"=SUM(D{r}:{L(3+len(keys))}{r})").number_format = "#,##0.00"
+            if not rows:
+                ws.append(["ኖርም የተገናኘ ሥራ የለም፤ BOQውን ከስታንዳርድ ጋር ያገናኙ"])
+            elif key == "w":
+                ws.append([])
+                ws.append(["በቀን የሚያስፈልግ ሰው (ሰው-ቀን ÷ የሥራ ቀን)"])
+                for (res, _), per in rows:
+                    _add(ws, [res, "ሰው", None] + [round(per[k] / workdays[k]) if k in per and workdays.get(k) else None
+                                                  for k in keys])
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    return SimpleNamespace(build=build)
+
+
+ap8 = _build_ap8()
+
 
 # ===== UPDATE-CPM: ክሪቲካል ፓዝ አክሽን ፕላን (ማቅረቢያ፣ ኪዩሪንግ፣ ግብዓት) =====
 _ap_config_base = _ap_config

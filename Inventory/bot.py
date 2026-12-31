@@ -9986,8 +9986,11 @@ def _ap_config(b):
 def _ap_calendar(pid, cfg):
     """(መጀመሪያ፣ መጨረሻ፣ የበዓል መለያ፣ የሥራ ቀናት)"""
     start, end = (_ap_date(cfg[k], cfg["cal"]) for k in ("start", "end"))
-    if not 0 < (end - start).days <= 1830:
-        raise HRError("የውል ማጠናቀቂያው ከመጀመሪያው በኋላ (እስከ 5 ዓመት) መሆን አለበት")
+    show = _et if cfg["cal"] == "et" else date.isoformat
+    if end <= start:
+        raise HRError(f"የውል ማጠናቀቂያ ቀን ({show(end)}) ከመጀመሪያ ቀን ({show(start)}) በኋላ መሆን አለበት፤ ቀኖቹን ያስተካክሉ")
+    if (end - start).days > 5480:                      # 15 ዓመት፦ በስህተት የገባ ዓመት ለመያዝ
+        raise HRError(f"ከ {show(start)} እስከ {show(end)} ከ15 ዓመት በላይ ነው፤ ዓመቱን ያረጋግጡ")
     extra = list(_ap_days(pid)) + [
         {"name": n, "kind": "monthly", "day": _et_to_greg(2018, 1, AP_LOCAL[n])} for n in cfg["local"]]
     closed = set(cfg["closed"])

@@ -12112,8 +12112,8 @@ def cpm_export(uid, b):
         project = cur.fetchone()["name"]
         cur.execute("DELETE FROM ap_plan WHERE project_id=%s", (pid,))
         for t in order:
-            cur.execute("INSERT INTO ap_plan VALUES (%s,%s,%s)",
-                        (pid, t["it"]["id"], start + timedelta(work[t["ef"]])))
+            cur.execute("INSERT INTO ap_plan (project_id, item_id, end_day, start_day) VALUES (%s,%s,%s,%s)",
+                        (pid, t["it"]["id"], start + timedelta(work[t["ef"]]), start + timedelta(work[t["es"]])))
 
     for t in order:
         keys = [x["name"] if x["category"] == "labor" else "m:" + x["name"] for x in t["res"]]
@@ -13036,6 +13036,612 @@ for _old, _new in (
     ('$("q").oninput=show;show()})}', '$("q").oninput=show;show()},STORES.filter(s=>has(s,"store.view")||s.is_hub))}'),
 ):
     HOME_HTML = _swap(HOME_HTML, _old, _new)
+
+
+# ===== UPDATE-PM: ጤና መለኪያ (Earned Value)፣ አጠቃላይ ዳሽቦርድ፣ ውል/ደብዳቤ/ክሌም፣ ጥራት/ደህንነት፣ ወርሃዊ ሪፖርት =====
+HR_SCHEMA += """
+ALTER TABLE ap_plan ADD COLUMN IF NOT EXISTS start_day DATE;
+CREATE TABLE IF NOT EXISTS pm_item (
+    id         SERIAL PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES hr_projects(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    sub        TEXT,
+    ref        TEXT,
+    day        DATE,
+    due        DATE,
+    amount     NUMERIC(16,2),
+    num1       NUMERIC(14,2),
+    num2       NUMERIC(14,2),
+    status     TEXT,
+    note       TEXT,
+    by_user    BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS pm_item_idx ON pm_item(project_id, kind);
+"""
+
+_PM_MODULES = (("health", "📈 ጤና መለኪያና አጠቃላይ ዳሽቦርድ", "v"),
+               ("contract", "📑 ውል፣ ደብዳቤ፣ ክሌም", "vwd"),
+               ("quality", "🦺 ጥራትና ደህንነት", "vwd"))
+MODULES += _PM_MODULES
+PERMS.update({f"{m}.{LEVELS[x][0]}": f"{label} — {LEVELS[x][1]}" for m, label, levels in _PM_MODULES for x in levels})
+
+_initial_roles_before_pm = _initial_roles
+
+
+def _initial_roles(key):
+    """ቲክ ገና ያልተነካ ከሆነ፦ ጥራትና ደህንነት ለሳይት ሰዎች፤ ጤናና ውል ለኃላፊዎች"""
+    if key.startswith("quality."):
+        site = ("manager", "site_eng", "office_eng")
+        return site if key == "quality.delete" else site + ("foreman", "safety")
+    return _initial_roles_before_pm(key)
+
+
+# status፦ የመጀመሪያው አዲስ ሲመዘገብ የሚቀመጠው፤ (✓) የተዘጉ ሁኔታዎች በ PM_CLOSED
+PM_KINDS = {
+    "contract": {"group": "contract", "label": "📄 የውል መረጃ", "fields": [
+        ["title", "የውል ቁጥር / ስም"], ["sub", "አሠሪ (Client)"], ["ref", "አማካሪ (Consultant)"],
+        ["day", "ውል የሚጀምርበት ቀን", "date"], ["due", "ውል የሚያልቅበት ቀን", "date"],
+        ["amount", "የውል ዋጋ (ብር)", "money"]]},
+    "letter": {"group": "contract", "label": "✉️ ደብዳቤዎች", "status": ["ምላሽ ይጠብቃል", "ተዘግቷል"], "fields": [
+        ["sub", "አቅጣጫ", ["የገባ", "የወጣ"]], ["title", "ጉዳዩ"], ["ref", "የደብዳቤ ቁጥር"],
+        ["day", "ቀን", "date"], ["due", "ምላሽ የሚያስፈልግበት ቀን (ካለ)", "date"]]},
+    "claim": {"group": "contract", "label": "⚖️ ክሌም / ጊዜ ማራዘሚያ",
+              "status": ["በዝግጅት", "ቀርቧል", "ጸድቋል", "ውድቅ"], "fields": [
+        ["sub", "ዓይነት", ["ጊዜ ማራዘሚያ", "ተጨማሪ ክፍያ", "ጊዜና ክፍያ"]], ["title", "ምክንያት / ርዕስ"], ["ref", "ቁጥር"],
+        ["day", "ችግሩ የተከሰተበት ቀን", "date"],
+        ["due", "ማስታወቂያ የመስጫ ቀነ ገደብ (ባዶ ከሆነ +28 ቀን፤ ውልዎን ያረጋግጡ)", "date"],
+        ["num1", "የተጠየቀ ጊዜ (ቀን)", "number"], ["num2", "የጸደቀ ጊዜ (ቀን)", "number"],
+        ["amount", "የተጠየቀ ገንዘብ (ብር)", "money"]]},
+    "inspect": {"group": "quality", "label": "🔍 የፍተሻ ጥያቄ (IR)",
+                "status": ["ይጠብቃል", "ተቀባይነት አግኝቷል", "አልተቀበለም"], "fields": [
+        ["title", "የሚፈተሸው ሥራ"], ["ref", "IR ቁጥር"], ["sub", "ቦታ"], ["day", "የቀረበበት ቀን", "date"]]},
+    "cube": {"group": "quality", "label": "🧊 የኮንክሪት ኪዩብ", "fields": [
+        ["title", "የተሞላው ክፍል (ለምሳሌ Footing F1)"], ["sub", "ግሬድ", ["C-15", "C-20", "C-25", "C-30", "C-35", "C-40"]],
+        ["ref", "ናሙና ቁጥር"], ["day", "የተሞላበት ቀን", "date"],
+        ["num1", "የ7 ቀን አማካይ ውጤት (MPa)", "number"], ["num2", "የ28 ቀን አማካይ ውጤት (MPa)", "number"]]},
+    "safety": {"group": "quality", "label": "🦺 ደህንነት / አደጋ", "status": ["ክፍት", "ተዘግቷል"], "fields": [
+        ["sub", "ዓይነት", ["አደጋ ሊያደርስ የነበረ (Near miss)", "ቀላል ጉዳት (First aid)", "ከሥራ ያስቀረ ጉዳት", "የሞት አደጋ",
+                          "አደገኛ ሁኔታ"]],
+        ["title", "የተፈጠረው"], ["day", "ቀን", "date"], ["note2", "", "skip"]]},
+}
+PM_KINDS["safety"]["fields"].pop()
+PM_CLOSED = ("ተመልሷል / ተዘግቷል", "ተዘግቷል", "ጸድቋል", "ውድቅ", "ተቀባይነት አግኝቷል")
+PM_COLS = ("title", "sub", "ref", "day", "due", "amount", "num1", "num2")
+
+
+def _pm_may(uid, pid, key):
+    return is_admin(uid) or _may(uid, pid, key)
+
+
+def _pm_projects_for(uid, key):
+    rows = _q("SELECT id, name, store_id FROM hr_projects WHERE active ORDER BY name", ())
+    return [p for p in rows if _pm_may(uid, p["id"], key)]
+
+
+def _pm_need(uid, b, key):
+    pid = _int(b.get("project_id"), "ፕሮጀክት")
+    if not _pm_may(uid, pid, key):
+        raise HRError(ASK_ADMIN)
+    return pid
+
+
+def _pm_grade(sub):
+    m = re.search(r"\d+", sub or "")
+    return int(m.group()) if m else 0
+
+
+def _pm_row(r, money):
+    out = {k: _val(r[k]) for k in ("id", "kind", "status", "note") + PM_COLS}
+    for k in ("day", "due"):
+        out[k + "_et"] = _et(r[k]) if r[k] else ""
+    if not money:
+        out["amount"] = None
+    if r["kind"] == "cube":
+        low = r["num2"] is not None and float(r["num2"]) < _pm_grade(r["sub"])
+        out["flag"] = "⚠️ የ28 ቀን ውጤት ከግሬዱ በታች" if low else ""
+    return out
+
+
+def pm_list(uid, b):
+    group = b.get("group")
+    if group not in ("contract", "quality"):
+        raise HRError("ልክ ያልሆነ ምርጫ")
+    projects = _pm_projects_for(uid, group + ".view")
+    if not projects:
+        raise HRError(ASK_ADMIN)
+    pid = _int(b.get("project_id") or projects[0]["id"], "ፕሮጀክት")
+    if pid not in {p["id"] for p in projects}:
+        raise HRError(ASK_ADMIN)
+    money = _pm_may(uid, pid, "money.view")
+    kinds = {k: v for k, v in PM_KINDS.items() if v["group"] == group}
+    rows = _q("SELECT * FROM pm_item WHERE project_id=%s AND kind=ANY(%s) ORDER BY day DESC NULLS LAST, id DESC",
+              (pid, list(kinds)))
+    return {"projects": [{"id": p["id"], "name": p["name"]} for p in projects], "project_id": pid,
+            "kinds": kinds, "rows": [_pm_row(r, money) for r in rows], "money": money,
+            "can_write": _pm_may(uid, pid, group + ".write"), "can_delete": _pm_may(uid, pid, group + ".delete"),
+            "today": _today().isoformat()}
+
+
+def pm_save(uid, b):
+    kind = b.get("kind")
+    spec = PM_KINDS.get(kind)
+    if not spec:
+        raise HRError("ልክ ያልሆነ ዓይነት")
+    pid = _pm_need(uid, b, spec["group"] + ".write")
+    money = _pm_may(uid, pid, "money.view")
+    vals = {}
+    for f in spec["fields"]:
+        key, label = f[0], f[1]
+        kind_of = f[2] if len(f) > 2 else "text"
+        raw = str(b.get(key) if b.get(key) is not None else "").strip()
+        if kind_of == "money" and not money:
+            continue                                    # ዋጋ የማያይ ሰው የነበረውን አያጠፋም
+        if isinstance(kind_of, list):
+            if raw not in kind_of:
+                raise HRError(f"{label} ይምረጡ")
+            vals[key] = raw
+        elif kind_of == "date":
+            try:
+                vals[key] = date.fromisoformat(raw) if raw else None
+            except ValueError:
+                raise HRError(f"{label}፦ ልክ ያልሆነ ቀን")
+        elif kind_of in ("money", "number"):
+            vals[key] = _money(raw, label) if raw else None
+        else:
+            vals[key] = raw[:300] or None
+    if not vals.get("title"):
+        raise HRError("ርዕሱን / ስሙን ይጻፉ")
+    if kind in ("cube", "safety", "claim") and not vals.get("day"):
+        raise HRError("ቀኑን ያስገቡ")
+    if kind == "claim" and not vals.get("due"):
+        vals["due"] = vals["day"] + timedelta(28)
+    if kind == "contract" and vals.get("day") and vals.get("due") and vals["due"] <= vals["day"]:
+        raise HRError("ማለቂያ ቀን ከመጀመሪያው በኋላ መሆን አለበት")
+    statuses = spec.get("status")
+    status = b.get("status") if statuses and b.get("status") in statuses else (statuses[0] if statuses else None)
+    vals["status"] = status
+    vals["note"] = str(b.get("note") or "").strip()[:1000] or None
+    with db() as c:
+        cur = c.cursor()
+        rid = _int(b["id"]) if b.get("id") else None
+        if kind == "contract" and not rid:               # ለአንድ ፕሮጀክት አንድ የውል መረጃ
+            cur.execute("SELECT id FROM pm_item WHERE project_id=%s AND kind='contract'", (pid,))
+            old = cur.fetchone()
+            rid = old["id"] if old else None
+        cols = list(vals)                                # ስሞቹ ከ PM_KINDS ብቻ ይመጣሉ
+        if rid:
+            cur.execute(f"UPDATE pm_item SET {', '.join(k + '=%s' for k in cols)} "
+                        "WHERE id=%s AND project_id=%s AND kind=%s", [vals[k] for k in cols] + [rid, pid, kind])
+            if not cur.rowcount:
+                raise HRError("መዝገቡ አልተገኘም")
+        else:
+            cur.execute(f"INSERT INTO pm_item (project_id, kind, by_user, {', '.join(cols)}) "
+                        f"VALUES (%s,%s,%s,{', '.join(['%s'] * len(cols))})", [pid, kind, uid] + [vals[k] for k in cols])
+        audit(cur, uid, "pm_save", None, f"{spec['label']}: {vals['title']}")
+    return {"ok": True}
+
+
+def pm_delete(uid, b):
+    r = _one("SELECT id, project_id, kind, title FROM pm_item WHERE id=%s", b.get("id"))
+    if not r:
+        raise HRError("መዝገቡ አልተገኘም")
+    if not _pm_may(uid, r["project_id"], PM_KINDS[r["kind"]]["group"] + ".delete"):
+        raise HRError(ASK_ADMIN)
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("DELETE FROM pm_item WHERE id=%s", (r["id"],))
+        audit(cur, uid, "pm_delete", None, f"{r['kind']}: {r['title']}")
+    return {"ok": True}
+
+
+# ---------- የፕሮጀክት ጤና (Earned Value) ----------
+def _pm_planned(pid, today):
+    """(እስከ ዛሬ የታቀደ ዋጋ PV, በዕቅዱ ውስጥ ካሉት የተሠራ ዋጋ EV, የዕቅድ ሥራ ብዛት, መጀመሪያ ቀን የሌላቸው)"""
+    rows = _q("""SELECT a.start_day, a.end_day, i.qty, i.rate,
+          COALESCE((SELECT SUM(e.qty) FROM boq_entries e WHERE e.item_id=i.id AND e.kind='done' AND e.day<=%s
+              AND e.id>COALESCE((SELECT base_id FROM fm_opening b WHERE b.item_id=i.id),0)
+              AND NOT EXISTS (SELECT 1 FROM fm_takeoff f WHERE f.entry_id=e.id AND NOT f.approved)),0)
+          + COALESCE((SELECT qty+cur FROM fm_opening o WHERE o.item_id=i.id),0) AS done
+        FROM ap_plan a JOIN boq_items i ON i.id=a.item_id WHERE a.project_id=%s""", (today, pid))
+    if not rows:
+        return 0.0, 0.0, 0, 0
+    first = None
+    cfg = _q("SELECT data FROM ap_settings WHERE project_id=%s", (pid,))
+    if cfg:
+        try:
+            data = json.loads(cfg[0]["data"])
+            first = _ap_date(data["start"], data["cal"])
+        except Exception:
+            log.warning("የአክሽን ፕላን መጀመሪያ ቀን አልተነበበም (%s)", pid)
+    pv = ev = 0.0
+    rough = 0
+    for r in rows:
+        value = float(r["qty"] * r["rate"])
+        start = r["start_day"]
+        if not start:
+            rough += 1
+            start = min(first or r["end_day"], r["end_day"])
+        span = (r["end_day"] - start).days + 1
+        pv += value * min(max(((today - start).days + 1) / span, 0), 1)
+        ev += min(float(r["done"]), float(r["qty"])) * float(r["rate"])
+    return pv, ev, len(rows), rough
+
+
+RED, YELLOW, GREEN, GREY = "red", "yellow", "green", "grey"
+PM_LIGHT = {RED: "🔴", YELLOW: "🟡", GREEN: "🟢", GREY: "⚪"}
+_PM_ORDER = {RED: 0, YELLOW: 1, GREEN: 2, GREY: 3}
+
+
+def pm_health(pid, today=None):
+    """የአንድ ፕሮጀክት ሁኔታ። ሁሉም ዋጋ በ BOQ (የውል) ዋጋ ነው።"""
+    today = today or _today()
+    reasons = []                                       # (ደረጃ, ጽሑፍ)
+    add = lambda level, text: reasons.append((level, text))
+    bac = float(_q("""SELECT COALESCE(SUM(qty*rate),0) AS a FROM boq_items
+                      WHERE project_id=%s AND NOT is_extra AND NOT is_hidden""", (pid,))[0]["a"])
+    rep = HR_ACTIONS["dcba_period"](SUPER_ADMIN, {"project_id": pid, "kind": "month", "day": today.isoformat()})
+    earned, cost = float(rep["until"]["income"]), float(rep["until"]["cost"])
+    pv, ev_plan, planned_items, rough = _pm_planned(pid, today)
+    spi = ev_plan / pv if pv > 0 else None
+    cpi = earned / cost if cost > 0 and earned > 0 else None
+
+    if spi is None:
+        add(GREY, "አክሽን ፕላን የለም ወይም ሥራው ገና አልተጀመረም፤ መዘግየት አይለካም")
+    elif spi < 0.85:
+        add(RED, f"ከዕቅድ በጣም ዘግይቷል (SPI {spi:.2f})")
+    elif spi < 0.95:
+        add(YELLOW, f"ከዕቅድ ትንሽ ዘግይቷል (SPI {spi:.2f})")
+    if cpi is None:
+        if cost > 0:
+            add(RED, "ወጪ አለ፣ የተመዘገበ የተሠራ ሥራ ግን የለም")
+        else:
+            add(GREY, "ወጪ አልተመዘገበም")
+    elif cpi < 1:
+        add(RED, f"ወጪው ከተሠራው ሥራ ዋጋ በልጧል፦ ኪሳራ (CPI {cpi:.2f})")
+    elif cpi < 1.1:
+        add(YELLOW, f"ትርፉ ከ10% በታች ነው (CPI {cpi:.2f})")
+
+    late = sum(1 for x in _q("""SELECT i.id FROM ap_plan a JOIN boq_items i ON i.id=a.item_id
+        WHERE a.project_id=%s AND a.end_day<%s AND i.qty > COALESCE((SELECT SUM(e.qty) FROM boq_entries e
+            WHERE e.item_id=i.id AND e.kind='done' AND e.id>COALESCE((SELECT base_id FROM fm_opening b WHERE b.item_id=i.id),0)
+            AND NOT EXISTS (SELECT 1 FROM fm_takeoff f WHERE f.entry_id=e.id AND NOT f.approved)),0)
+          + COALESCE((SELECT qty+cur FROM fm_opening o WHERE o.item_id=i.id),0)""", (pid, today)))
+    if late:
+        add(YELLOW, f"{late} ሥራዎች የማለቂያ ቀናቸው አልፏል")
+
+    items = _q("SELECT * FROM pm_item WHERE project_id=%s", (pid,))
+    open_ = [r for r in items if r["status"] not in PM_CLOSED]
+    contract = next((r for r in items if r["kind"] == "contract"), None)
+    end = None
+    if contract and contract["due"]:
+        extra = sum(int(r["num2"] or 0) for r in items if r["kind"] == "claim" and r["status"] == "ጸድቋል")
+        end = contract["due"] + timedelta(extra)
+        left = (end - today).days
+        if left < 0 and (bac <= 0 or earned < bac):
+            add(RED, f"የውል ጊዜ ካለቀ {-left} ቀን ሆኗል")
+        elif 0 <= left <= 60:
+            add(YELLOW, f"ውሉ ሊያልቅ {left} ቀን ቀርቶታል")
+    for r in open_:
+        if not r["due"]:
+            continue
+        left = (r["due"] - today).days
+        if r["kind"] == "letter" and left < 0:
+            add(YELLOW, f"ምላሽ ያላገኘ ደብዳቤ፦ {r['title']} ({-left} ቀን አልፏል)")
+        elif r["kind"] == "claim" and r["status"] == "በዝግጅት" and left <= 14:
+            add(RED if left < 0 else YELLOW,
+                f"ክሌም «{r['title']}» " + ("የማስታወቂያ ቀነ ገደብ አልፏል" if left < 0 else f"ለማቅረብ {left} ቀን ቀርቷል"))
+    for r in items:
+        if r["kind"] == "cube" and r["num2"] is not None and float(r["num2"]) < _pm_grade(r["sub"]):
+            if r["day"] and (today - r["day"]).days <= 90:
+                add(RED, f"ኪዩብ ከግሬድ በታች፦ {r['title']} ({r['sub']}፣ {float(r['num2']):g} MPa)")
+        elif r["kind"] == "cube" and r["day"]:
+            for col, days in (("num1", 7), ("num2", 28)):
+                if r[col] is None and (today - r["day"]).days > days + 3 and (col == "num2" or r["num2"] is None):
+                    add(YELLOW, f"የ{days} ቀን ኪዩብ ውጤት አልገባም፦ {r['title']}")
+                    break
+        elif r["kind"] == "inspect" and r["status"] == "አልተቀበለም":
+            add(YELLOW, f"ፍተሻ አልተቀበለም፦ {r['title']}")
+        elif r["kind"] == "safety" and r["status"] not in PM_CLOSED:
+            serious = r["sub"] in ("ከሥራ ያስቀረ ጉዳት", "የሞት አደጋ")
+            add(RED if serious else YELLOW, f"ያልተዘጋ የደህንነት ጉዳይ፦ {r['sub']} — {r['title']}")
+    site = _q("SELECT day, issues FROM site_report WHERE project_id=%s AND day>=%s AND day<=%s",
+              (pid, today - timedelta(7), today))
+    stopped = [r["day"] for r in site if r["issues"] and r["issues"] not in ("[]", "")]
+    if stopped:
+        add(YELLOW, f"ባለፉት 7 ቀናት በ{len(stopped)} የሳይት ሪፖርት ችግር ተመዝግቧል")
+
+    levels = {lv for lv, _ in reasons}
+    if RED in levels:
+        light = RED
+    elif YELLOW in levels:
+        light = YELLOW
+    elif spi is None or cpi is None:
+        light = GREY
+    else:
+        light = GREEN
+    reasons.sort(key=lambda x: _PM_ORDER[x[0]])
+    return {"light": light, "reasons": [{"level": a, "text": t} for a, t in reasons],
+            "spi": round(spi, 2) if spi is not None else None, "cpi": round(cpi, 2) if cpi is not None else None,
+            "bac": round(bac, 2), "earned": round(earned, 2), "cost": round(cost, 2),
+            "pv_pct": round(pv / bac * 100, 1) if bac and planned_items else None,
+            "done_pct": round(earned / bac * 100, 1) if bac else None,
+            "eac": round(bac / cpi, 2) if cpi and bac else None,
+            "contract_end": _et(end) if end else "", "rough": rough}
+
+
+_PM_MONEY = ("bac", "earned", "cost", "eac")
+
+
+def _pm_health_for(uid, p, today=None):
+    try:
+        h = pm_health(p["id"], today)
+    except Exception:
+        log.exception("ጤና መለኪያ አልተሰላም (%s)", p["id"])
+        h = {"light": GREY, "reasons": [{"level": GREY, "text": "መረጃው አልተሰላም፤ አስተዳዳሪውን ያሳውቁ"}], "rough": 0}
+    if not _pm_may(uid, p["id"], "money.view"):
+        for k in _PM_MONEY + ("cpi",):
+            h[k] = None
+        h["reasons"] = [r for r in h["reasons"] if "CPI" not in r["text"] and "ወጪ" not in r["text"]]
+    h.update(id=p["id"], name=p["name"])
+    return h
+
+
+def pm_portfolio(uid, b):
+    projects = _pm_projects_for(uid, "health.view")
+    if not projects:
+        raise HRError(ASK_ADMIN)
+    rows = [_pm_health_for(uid, p) for p in projects]
+    rows.sort(key=lambda h: (_PM_ORDER[h["light"]], h["name"]))
+    off = bool(_q("SELECT 1 AS x FROM app_flags WHERE key='pm_auto_off'", ()))
+    return {"rows": rows, "auto": not off, "super": uid == SUPER_ADMIN,
+            "today": _today().isoformat(), "today_et": _et(_today())}
+
+
+def pm_auto(uid, b):
+    _need_super(uid)
+    with db() as c:
+        cur = c.cursor()
+        if b.get("on"):
+            cur.execute("DELETE FROM app_flags WHERE key='pm_auto_off'")
+        else:
+            cur.execute("INSERT INTO app_flags VALUES ('pm_auto_off') ON CONFLICT DO NOTHING")
+    return {"ok": True}
+
+
+# ---------- ወርሃዊ ሪፖርት (ከ26 እስከ 25) ----------
+def pm_report(uid, day):
+    """(የፋይል ስም, ይዘት, አጭር ጽሑፍ)። ተጠቃሚው ማየት የሚችለውን ብቻ ይይዛል። ምንም ከሌለ None"""
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
+    seen = {g: {p["id"]: p["name"] for p in _pm_projects_for(uid, g + ".view")}
+            for g in ("health", "contract", "quality")}
+    if not any(seen.values()):
+        return None
+    start, end = _period_range("month", day)
+    asof = min(end, _today())
+    wb = Workbook()
+    wb.remove(wb.active)
+    thin = Side(style="thin", color="B0B7C3")
+
+    def sheet(title, head, widths, rows):
+        ws = wb.create_sheet(title)
+        ws.append([f"{title} — ከ {_et(start)} እስከ {_et(asof)} ዓ.ም"])
+        ws["A1"].font = Font(bold=True, size=14)
+        ws.append(head)
+        for r in rows:
+            ws.append(r)
+        for n, width in enumerate(widths):
+            ws.column_dimensions[chr(65 + n)].width = width
+        for line in ws.iter_rows(min_row=2, max_col=len(head)):
+            for cell in line:
+                cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                if cell.row == 2:
+                    cell.font = Font(bold=True, color="FFFFFF")
+                    cell.fill = PatternFill("solid", fgColor="1F4E78")
+                elif isinstance(cell.value, float):
+                    cell.number_format = "#,##0.00"
+                elif isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"                # የተጻፈ ጽሑፍ እንደ ፎርሙላ እንዳይነበብ
+        ws.freeze_panes = "B3"
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        return ws
+
+    text = []
+    if seen["health"]:
+        rows = [_pm_health_for(uid, {"id": i, "name": n}, asof) for i, n in seen["health"].items()]
+        rows.sort(key=lambda h: (_PM_ORDER[h["light"]], h["name"]))
+        names = {RED: "ቀይ", YELLOW: "ቢጫ", GREEN: "አረንጓዴ", GREY: "መረጃ የለም"}
+        ws = sheet("ማጠቃለያ", ["ፕሮጀክት", "ሁኔታ", "የታቀደ %", "የተሠራ %", "SPI", "CPI", "የ BOQ ዋጋ", "የተሠራ ዋጋ",
+                              "ወጪ", "ሲያልቅ የሚገመት ወጪ", "የውል ማብቂያ", "ምክንያቶች"],
+                   [28, 11, 10, 10, 8, 8, 17, 17, 17, 19, 13, 70],
+                   [[h["name"], names[h["light"]], h.get("pv_pct"), h.get("done_pct"), h.get("spi"), h.get("cpi"),
+                     h.get("bac"), h.get("earned"), h.get("cost"), h.get("eac"), h.get("contract_end"),
+                     "\n".join("• " + r["text"] for r in h["reasons"])] for h in rows])
+        colors = {"ቀይ": "F4B6B6", "ቢጫ": "FFE699", "አረንጓዴ": "C6EFCE", "መረጃ የለም": "D9D9D9"}
+        for r in range(3, ws.max_row + 1):
+            ws.cell(r, 2).fill = PatternFill("solid", fgColor=colors[ws.cell(r, 2).value])
+        count = {k: sum(1 for h in rows if h["light"] == k) for k in names}
+        text.append(" · ".join(f"{PM_LIGHT[k]} {v}" for k, v in count.items() if v))
+        for h in [x for x in rows if x["light"] == RED][:10]:
+            text.append(f"🔴 {h['name']}፦ {h['reasons'][0]['text']}")
+
+    for group, title in (("contract", "ውል ደብዳቤ ክሌም"), ("quality", "ጥራትና ደህንነት")):
+        ids = list(seen[group])
+        if not ids:
+            continue
+        kinds = [k for k, v in PM_KINDS.items() if v["group"] == group]
+        found = _q("SELECT * FROM pm_item WHERE project_id=ANY(%s) AND kind=ANY(%s) ORDER BY project_id, kind, day",
+                   (ids, kinds))
+        lines = []
+        for r in found:
+            in_month = r["day"] and start <= r["day"] <= asof
+            still_open = r["status"] not in PM_CLOSED and not (r["kind"] == "cube" and r["num2"] is not None)
+            if not (in_month or still_open):
+                continue
+            money = _pm_may(uid, r["project_id"], "money.view")
+            result = f"7ቀን: {_val(r['num1']) if r['num1'] is not None else '—'} · 28ቀን: {_val(r['num2']) if r['num2'] is not None else '—'}" \
+                if r["kind"] == "cube" else r["status"] or ""
+            if r["kind"] == "claim":
+                result += f" · የተጠየቀ {_val(r['num1']) or 0} ቀን፣ የጸደቀ {_val(r['num2']) or 0} ቀን"
+            lines.append([seen[group][r["project_id"]], PM_KINDS[r["kind"]]["label"].split(" ", 1)[1], r["sub"] or "",
+                          r["title"], r["ref"] or "", _et(r["day"]) if r["day"] else "", _et(r["due"]) if r["due"] else "",
+                          float(r["amount"]) if money and r["amount"] is not None else None, result, r["note"] or ""])
+        sheet(title, ["ፕሮጀክት", "መዝገብ", "ዓይነት / ግሬድ", "ርዕስ", "ቁጥር", "ቀን", "ቀነ ገደብ", "ብር", "ሁኔታ / ውጤት", "ማስታወሻ"],
+              [24, 22, 24, 38, 14, 12, 12, 16, 30, 30], lines)
+    if not wb.sheetnames:
+        return None
+    d, m, y = ethiopian_date(end)
+    caption = f"📊 ወርሃዊ የፕሮጀክት ሪፖርት (እስከ {_et(asof)})\n" + "\n".join(text)
+    return f"Monthly report {m}-{y}.xlsx", _bytes(wb), caption[:1000]
+
+
+def pm_send(uid, b):                                   # FILE_ACTIONS አይደለም፤ ከታች api_hr ይይዘዋል
+    out = pm_report(uid, _day(b.get("day")))
+    if not out:
+        raise HRError(ASK_ADMIN)
+    return out
+
+
+_api_hr_before_pm = api_hr
+
+
+@api
+async def api_hr(request):
+    if request.match_info["action"] != "pm_send":
+        return await _api_hr_before_pm(request)
+    uid = auth(request)
+    fname, content, caption = await asyncio.to_thread(pm_send, uid, await request.json())
+    await request.app["bot"].send_document(uid, document=io.BytesIO(content), filename=fname, caption=caption)
+    return web.json_response({"ok": True})
+
+
+def _pm_flag(key):
+    """አንድ ጊዜ ብቻ፦ አዲስ ከሆነ True"""
+    with db() as c:
+        cur = c.cursor()
+        cur.execute("INSERT INTO app_flags VALUES (%s) ON CONFLICT DO NOTHING RETURNING key", (key,))
+        return bool(cur.fetchone())
+
+
+async def pm_monthly(bot):
+    now = local_now()
+    d, m, y = ethiopian_date(now.date())
+    if now.hour < REPORT_HOUR or d < 26 or m == 13 or _q("SELECT 1 AS x FROM app_flags WHERE key='pm_auto_off'", ()):
+        return
+    if not _pm_flag(f"pm_month_{y}_{m}"):
+        return
+    ended = now.date() - timedelta(d - 25)             # ያለቀው ወር (እስከ 25)
+    users = {r["user_id"] for r in _q("SELECT DISTINCT user_id FROM memberships", ())} | admin_ids()
+    for uid in users:
+        try:
+            out = await asyncio.to_thread(pm_report, uid, ended)
+            if out:
+                await bot.send_document(uid, document=io.BytesIO(out[1]), filename=out[0], caption=out[2])
+        except Exception as e:
+            log.warning("ወርሃዊ ሪፖርት አልተላከም (%s): %s", uid, e)
+
+
+async def pm_deadlines(bot):
+    """የክሌምና የውል ቀነ ገደብ ሲቃረብ ለእያንዳንዱ አንድ ጊዜ ብቻ"""
+    if local_now().hour < REPORT_HOUR:
+        return
+    today = _today()
+    rows = _q("""SELECT p.*, h.name AS project, h.store_id FROM pm_item p JOIN hr_projects h ON h.id=p.project_id
+                 AND h.active WHERE p.kind IN ('claim','contract') AND p.due IS NOT NULL""", ())
+    ahead = {"claim": 14, "contract": 60}
+    for r in rows:
+        if r["status"] in PM_CLOSED or (r["kind"] == "claim" and r["status"] != "በዝግጅት"):
+            continue
+        left = (r["due"] - today).days
+        if not 0 <= left <= ahead[r["kind"]] or not _pm_flag(f"pm_due_{r['id']}_{r['due']}"):
+            continue
+        what = {"claim": "የክሌም ማስታወቂያ", "contract": "የውል ጊዜ"}[r["kind"]]
+        text = f"⏰ {r['project']}፦ {what} «{r['title']}» ሊያበቃ {left} ቀን ቀርቷል ({_et(r['due'])})"
+        for to in admin_ids() | {u for u in alert_recipients(r["store_id"]) if _pm_may(u, r["project_id"], "contract.view")}:
+            await safe_send(bot, to, text)
+
+
+_run_due_before_pm = run_due_reports
+
+
+async def run_due_reports(bot):
+    await _run_due_before_pm(bot)
+    await pm_deadlines(bot)
+    await pm_monthly(bot)
+
+
+HR_ACTIONS.update({"pm_portfolio": pm_portfolio, "pm_list": pm_list, "pm_save": pm_save,
+                   "pm_delete": pm_delete, "pm_auto": pm_auto})
+_PUBLIC.update({"pm_portfolio", "pm_list", "pm_save", "pm_delete", "pm_auto", "pm_send"})   # የራሳቸው ፍተሻ አላቸው
+
+# ---------- ስክሪኑ ----------
+PM_JS = r"""
+const PM_CSS=`<style>.pmh{border-left:6px solid #9aa6b8;cursor:pointer}.pmh.red{border-color:#d64545}.pmh.yellow{border-color:#e0a800}.pmh.green{border-color:#1f9d55}
+.pmh b{font-size:15px}.pmk{display:flex;gap:6px;margin:8px 0}.pmk div{flex:1;border:1px solid var(--line);border-radius:10px;padding:6px;text-align:center}
+.pmk b{display:block}.pmk small{font-size:11px}.pmw{font-size:13px;margin-top:4px;overflow-wrap:anywhere}</style>`;
+const DOT={red:"🔴",yellow:"🟡",green:"🟢",grey:"⚪"};
+async function portfolioView(v){
+  const d=await hr("pm_portfolio");const n=k=>d.rows.filter(r=>r.light==k).length;
+  const val=(x,s="")=>x===null||x===undefined?"—":fmt(x)+s;
+  const kv=(k,x)=>`<div class="li"><span class="t">${k}</span><b>${x}</b></div>`;
+  v.innerHTML=PM_CSS+`<div class="pmk">${["red","yellow","green","grey"].map(k=>`<div><b>${DOT[k]} ${n(k)}</b></div>`).join("")}</div>
+  ${d.rows.map((r,i)=>`<div class="card pmh ${r.light}" data-i="${i}"><b>${DOT[r.light]} ${esc(r.name)}</b>
+    <div class="pmk"><div><small>የታቀደ</small><b>${val(r.pv_pct,"%")}</b></div><div><small>የተሠራ</small><b>${val(r.done_pct,"%")}</b></div>
+    <div><small>ጊዜ SPI</small><b>${val(r.spi)}</b></div><div><small>ወጪ CPI</small><b>${val(r.cpi)}</b></div></div>
+    ${r.reasons.slice(0,2).map(x=>`<div class="pmw">${DOT[x.level]} ${esc(x.text)}</div>`).join("")}
+    <div class="pmmore" hidden>${r.reasons.slice(2).map(x=>`<div class="pmw">${DOT[x.level]} ${esc(x.text)}</div>`).join("")}
+    ${kv("የ BOQ ዋጋ",val(r.bac))}${kv("የተሠራ ሥራ ዋጋ",val(r.earned))}${kv("እስካሁን ወጪ",val(r.cost))}${kv("ሲያልቅ የሚገመት ወጪ",val(r.eac))}${kv("የውል ማብቂያ",esc(r.contract_end||"—"))}
+    ${r.rough?'<div class="pmw">ℹ️ የታቀደው % ግምታዊ ነው፤ አክሽን ፕላኑን አንድ ጊዜ እንደገና ያውርዱ።</div>':""}</div>
+    <small>ዝርዝር ለማየት ይንኩ</small></div>`).join("")}
+  <div class="card"><b>📤 ወርሃዊ ሪፖርት (ኤክሴል)</b><small>በወሩ ውስጥ ያለ ማንኛውንም ቀን ይምረጡ (ወሩ ከ26 እስከ 25)</small><input type="date" id="pmd" value="${d.today}" max="${d.today}"><button id="pms">📤 አሁን ወደ ቴሌግራም ላክልኝ</button>
+  ${d.super?`<label class="li"><input type="checkbox" id="pma" ${d.auto?"checked":""}><span class="t">በየወሩ በ26 ጠዋት በራሱ ይላክ</span></label>`:""}</div>
+  <p><small>SPI = የተሠራ ÷ የታቀደ። CPI = የተሠራ ሥራ ዋጋ ÷ ወጪ። ከ1 በታች ችግር ነው። ወጪው DCBA እና ቲክ ነው፤ ፔቲ ካሽ አልተካተተም።</small></p>`;
+  v.querySelectorAll(".pmh").forEach(c=>c.onclick=()=>{const m=c.querySelector(".pmmore");m.hidden=!m.hidden});
+  on($("pms"),async()=>{await hr("pm_send",{day:$("pmd").value});say("✅ ወደ ቻቱ ተልኳል")});
+  const a=$("pma");if(a)a.onchange=async()=>{try{await hr("pm_auto",{on:a.checked})}catch(e){a.checked=!a.checked}}}
+const pmView=group=>async function show(v,pid,kind){
+  const d=await hr("pm_list",{group,project_id:pid});kind=kind||Object.keys(d.kinds)[0];
+  const K=d.kinds[kind],rows=d.rows.filter(r=>r.kind==kind);
+  const line=r=>`<div class="card" data-id="${r.id}"><b>${esc(r.title)}</b>${r.status?` <small>· ${esc(r.status)}</small>`:""}
+    <div class="pmw">${[r.sub,r.ref,r.day_et&&"ቀን "+r.day_et,r.due_et&&(kind=="contract"?"ያልቃል ":"ቀነ ገደብ ")+r.due_et,r.amount!=null&&fmt(r.amount)+" ብር",
+      kind=="claim"&&r.num1!=null&&"የተጠየቀ "+r.num1+" ቀን",kind=="claim"&&r.num2!=null&&"የጸደቀ "+r.num2+" ቀን",
+      kind=="cube"&&"7ቀን: "+(r.num1??"—")+" · 28ቀን: "+(r.num2??"—")].filter(Boolean).map(esc).join(" · ")}</div>
+    ${r.flag?`<div class="pmw">${esc(r.flag)}</div>`:""}${r.note?`<div class="pmw"><small>${esc(r.note)}</small></div>`:""}
+    <div class="row">${d.can_write?'<button class="sec" data-e>✏️ አስተካክል</button>':""}${d.can_delete?'<button class="sec" data-x>🗑 ሰርዝ</button>':""}</div></div>`;
+  v.innerHTML=PM_CSS+`<select id="pmp">${d.projects.map(p=>`<option value="${p.id}" ${p.id==d.project_id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
+  <select id="pmk">${Object.entries(d.kinds).map(([k,x])=>`<option value="${k}" ${k==kind?"selected":""}>${esc(x.label)} (${d.rows.filter(r=>r.kind==k).length})</option>`).join("")}</select>
+  ${d.can_write&&!(kind=="contract"&&rows.length)?'<button id="pmn">➕ አዲስ መዝግብ</button>':""}<div id="pmf"></div><div id="pml">${rows.map(line).join("")||'<div class="card">ገና ምንም አልተመዘገበም።</div>'}</div>`;
+  const again=()=>{v.textContent="⏳";return show(v,+d.project_id,kind)};
+  $("pmp").onchange=()=>show(v,+$("pmp").value,kind);$("pmk").onchange=()=>show(v,d.project_id,$("pmk").value);
+  const form=r=>{r=r||{};$("pmf").innerHTML=`<div class="card">${K.fields.map(([k,l,t])=>`<small>${esc(l)}</small>`+(Array.isArray(t)
+      ?`<select data-k="${k}">${t.map(o=>`<option ${o==r[k]?"selected":""}>${esc(o)}</option>`).join("")}</select>`
+      :t=="money"&&!d.money?'<small>🔒 አልተፈቀደም</small>'
+      :`<input data-k="${k}" ${t=="date"?'type="date"':t?'inputmode="decimal"':""} value="${esc(r[k]??"")}">`)).join("")}
+    ${K.status?`<small>ሁኔታ</small><select data-k="status">${K.status.map(o=>`<option ${o==r.status?"selected":""}>${esc(o)}</option>`).join("")}</select>`:""}
+    <small>ማስታወሻ / የተወሰደ እርምጃ</small><textarea data-k="note" rows="3">${esc(r.note??"")}</textarea>
+    <div class="row"><button id="pmsv">💾 አስቀምጥ</button><button class="sec" id="pmc">ተው</button></div></div>`;
+    $("pmc").onclick=()=>$("pmf").innerHTML="";
+    on($("pmsv"),async()=>{const body={project_id:d.project_id,kind,id:r.id};$("pmf").querySelectorAll("[data-k]").forEach(e=>body[e.dataset.k]=e.value);
+      await hr("pm_save",body);await again();say("✅ ተቀምጧል")});$("pmf").scrollIntoView({block:"nearest"})};
+  if($("pmn"))$("pmn").onclick=()=>form();
+  $("pml").querySelectorAll("[data-id]").forEach(c=>{const r=rows.find(x=>x.id==c.dataset.id);
+    const e=c.querySelector("[data-e]");if(e)e.onclick=()=>form(r);
+    on(c.querySelector("[data-x]"),async()=>{if(!await ask(`«${r.title}» ይሰረዝ?`))return;await hr("pm_delete",{id:r.id});await again()})})};
+const pmAny=k=>META.is_admin||STORES.some(s=>has(s,k));
+"""
+HOME_HTML = _swap(HOME_HTML, "async function loadBase(){", PM_JS + "\nasync function loadBase(){")
+HOME_HTML = _swap(HOME_HTML, 'if(META.is_admin||STORES.some(s=>has(s,"team.view")))list.push(["⚙️ አስተዳደር",adminMenu]);',
+                  'if(pmAny("health.view"))list.unshift(["📊 አጠቃላይ ዳሽቦርድ",portfolioView]);\n'
+                  '  if(pmAny("contract.view"))list.push(["📑 ውል · ደብዳቤ · ክሌም",pmView("contract")]);\n'
+                  '  if(pmAny("quality.view"))list.push(["🦺 ጥራት · ደህንነት",pmView("quality")]);\n'
+                  '  if(META.is_admin||STORES.some(s=>has(s,"team.view")))list.push(["⚙️ አስተዳደር",adminMenu]);')
+HOME_HTML = _swap(HOME_HTML, '["⚙️ አስተዳደር","team audit project all"]',
+                  '["⚙️ አስተዳደር","team audit project all"],["📈 ክትትልና መዝገብ","health contract quality"]')
 
 
 if __name__ == "__main__":

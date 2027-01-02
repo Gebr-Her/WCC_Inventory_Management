@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-AI ረዳት (Claude) ለፕሮጀክት አስተዳደር ቦት
+AI ረዳት (Google Gemini - ነፃ ደረጃ) ለፕሮጀክት አስተዳደር ቦት
 ተጠቃሚው /ai ብሎ በአማርኛ ይጠይቃል። ረዳቱ መረጃ ያነባል ብቻ፤ ምንም አይቀይርም።
 
 Render → Environment:
-  ANTHROPIC_API_KEY   (ግዴታ)
+  GEMINI_API_KEY      (ግዴታ)
   AI_MODEL            (አማራጭ)
   AI_DAILY_LIMIT      (አማራጭ፣ በአንድ ሰው በቀን የጥያቄ ብዛት፤ ነባሪ 30)
 """
@@ -15,9 +15,9 @@ import aiohttp
 from telegram.ext import CommandHandler, filters
 
 log = logging.getLogger("ai")
-API_URL = "https://api.anthropic.com/v1/messages"
-API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-MODEL = os.environ.get("AI_MODEL") or "claude-haiku-5-5"
+API_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+API_KEY = os.environ.get("GEMINI_API_KEY", "")
+MODEL = os.environ.get("AI_MODEL") or "gemini-3.5-flash-lite"
 DAILY_LIMIT = int(os.environ.get("AI_DAILY_LIMIT") or 30)
 MAX_ROWS = 60          # ወደ AI የሚላከው ከፍተኛ የረድፍ ብዛት
 MAX_STEPS = 6
@@ -105,9 +105,11 @@ def _safe_tool(uid, name, args):
 
 
 async def _call_api(session, messages):
-    body = {"model": MODEL, "max_tokens": 4000, "tools": TOOLS, "messages": messages,
-            "system": f"{SYSTEM}\nዛሬ: {date.today().isoformat()}"}
-    headers = {"x-api-key": API_KEY, "anthropic-version": "2023-06-01"}
+    tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                               "parameters": t["input_schema"]}} for t in TOOLS]
+    body = {"model": MODEL, "tools": tools,
+            "messages": [{"role": "system", "content": f"{SYSTEM}\nዛሬ: {date.today().isoformat()}"}] + messages}
+    headers = {"Authorization": f"Bearer {API_KEY}"}
     async with session.post(API_URL, json=body, headers=headers) as resp:
         if resp.status != 200:
             raise RuntimeError(f"API {resp.status}: {(await resp.text())[:300]}")
@@ -119,18 +121,19 @@ async def ask(uid, question, history):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
         for _ in range(MAX_STEPS):
             data = await _call_api(session, messages)
-            content = data["content"]
-            if data.get("stop_reason") != "tool_use":
-                text = "".join(b["text"] for b in content if b["type"] == "text").strip()
-                return text or "መልስ ማዘጋጀት አልቻልኩም፤ እባክዎ በሌላ መንገድ ይጠይቁ።"
-            messages.append({"role": "assistant", "content": content})
-            results = []
-            for b in content:
-                if b["type"] == "tool_use":
-                    out = await asyncio.to_thread(_safe_tool, uid, b["name"], b["input"])
-                    results.append({"type": "tool_result", "tool_use_id": b["id"],
-                                    "content": json.dumps(out, ensure_ascii=False, default=str)})
-            messages.append({"role": "user", "content": results})
+            msg = data["choices"][0]["message"]
+            calls = msg.get("tool_calls")
+            if not calls:
+                return (msg.get("content") or "").strip() or "መልስ ማዘጋጀት አልቻልኩም፤ እባክዎ በሌላ መንገድ ይጠይቁ።"
+            messages.append(msg)            # እንዳለ ይመለሳል (thought signature ጨምሮ)
+            for c in calls:
+                try:
+                    args = json.loads(c["function"].get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                out = await asyncio.to_thread(_safe_tool, uid, c["function"]["name"], args)
+                messages.append({"role": "tool", "tool_call_id": c["id"],
+                                 "content": json.dumps(out, ensure_ascii=False, default=str)})
     return "ጥያቄው ሰፊ ሆነብኝ፤ እባክዎ ጠበብ አድርገው ይጠይቁ።"
 
 
@@ -141,7 +144,7 @@ async def cmd_ai(update, ctx):
     if not await asyncio.to_thread(lambda: _G["my_stores"](uid) or _G["is_admin"](uid)):
         return await reply("ረዳቱን ለመጠቀም ፈቃድ የለዎትም። አስተዳዳሪውን ይጠይቁ።")
     if not API_KEY:
-        return await reply("AI ረዳቱ ገና አልተዋቀረም (ANTHROPIC_API_KEY የለም)።")
+        return await reply("AI ረዳቱ ገና አልተዋቀረም (GEMINI_API_KEY የለም)።")
     if not question:
         return await reply("ከ /ai በኋላ ጥያቄዎን ይጻፉ።\nምሳሌ: /ai በቋት ውስጥ ያለቁ ዕቃዎች የትኞቹ ናቸው፧")
     key = (uid, date.today())

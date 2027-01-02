@@ -9,6 +9,7 @@ Render → Environment:
   AI_NAME             (አማራጭ፣ የረዳቱ ስም፤ ነባሪ ለባዊ)
   AI_VOICE            (አማራጭ፣ የድምፁ ዓይነት፤ ነባሪ Charon)
   AI_TTS_MODEL        (አማራጭ)
+  AI_ABOUT            (አማራጭ፣ ስለ ፕሮጀክቱ ተጨማሪ መረጃ)
   AI_DAILY_LIMIT      (አማራጭ፣ በአንድ ሰው በቀን የጥያቄ ብዛት፤ ነባሪ 30)
 """
 import os, io, json, wave, base64, asyncio, logging
@@ -32,6 +33,8 @@ VOICE = os.environ.get("AI_VOICE") or "Charon"       # የወንድ ድምፅ
 TTS_MODEL = os.environ.get("AI_TTS_MODEL") or "gemini-3.8-flash-lite-tts"
 BASE = "https://generativelanguage.googleapis.com/v1beta"
 MAX_VOICE_SECONDS = 60
+# ድምፅን ወደ ጽሑፍ ለመቀየር ጠንከር ያለ ሞዴል፤ ገደቡ ካለቀ ወደ MODEL ይመለሳል
+STT_MODEL = os.environ.get("AI_STT_MODEL") or "gemini-3.8-flash"
 GREETING = ("እንኳን ደህና መጡ!\n"
             "ይህ የውሃ ሥራዎች ኮርፖሬሽን የፕሮጀክቶች አስተዳደር ነው።\n"
             f"እኔ {AI_NAME} እባላለሁ። ምን ልርዳዎት?\n\n"
@@ -57,6 +60,15 @@ TOOLS = [
     _tool("daily_profit", "የቀኑ እና እስከ ቀኑ ገቢ፣ ወጪ፣ ትርፍ። day: YYYY-MM-DD (ካልተሰጠ ዛሬ)",
           {"project_id": INT, "day": STR}, ["project_id"]),
 ]
+
+ABOUT = """
+ስለ ፕሮጀክቱ (ማን ሠራው፣ እንዴት ተሠራ ተብለህ ከተጠየቅክ ብቻ በአክብሮትና በደንብ አስረዳ፤ ከታች ከተጻፈው ውጭ ታሪክ፣ ቀን ወይም ማዕረግ አትፍጠር)፦
+- ይህ የፕሮጀክቶች አስተዳደር ሥርዓት የተሠራው በአብይ ዱባለ ነው።
+- አብይ ከኮምፒውተር ላይ ተነስቶ ብዙ ደክሞ አሁን እስካለበት ደረጃ አድርሶታል።
+- የተሠራው፦ በ Python፣ በቴሌግራም ቦትና ሚኒ አፕ፣ በዌብ መግቢያ፣ በ PostgreSQL ዳታቤዝ ነው።
+- በየደረጃው አድጓል፦ መጀመሪያ የዕቃ ክምችት (ኢንቬንቶሪ)፣ ብዙ ስቶርና ሚና፣ ከቋት ወደ ብራንች ዝውውር፤ ከዚያ ብልህ ፍለጋ፣ የሰው ኃይል አስተዳደር፣ ደሞዝና አበል፣ ማሽነሪ፤ ከዚያም ከኤክሴል ማስገቢያ፣ BOQ፣ DCBA የዕለት ወጪ-ገቢ ትንተና፣ ቴክ ኦፍ፣ ፔመንት፣ ፔቲ ካሽ፣ ፋይናንስ እና አክሽን ፕላን።
+- አንተ ለባዊ በኋላ የተጨመርክ የAI ረዳት ነህ፤ የምትሠራው በ Google Gemini ነው።"""
+SYSTEM += ABOUT + ("\n" + os.environ["AI_ABOUT"] if os.environ.get("AI_ABOUT") else "")
 
 _G = {}                # የዋናው ፕሮግራም globals
 _HISTORY = {}          # uid -> የቅርብ ጊዜ ውይይት
@@ -105,11 +117,35 @@ async def _post(url, body):
             return await resp.json()
 
 
-async def transcribe(data, mime):
+STT_PROMPT = """ይህን ድምፅ ወደ ጽሑፍ ገልብጥ። ተናጋሪው አማርኛ ይናገራል (አንዳንድ የእንግሊዝኛ የግንባታ ቃላት ሊቀላቀሉ ይችላሉ)።
+- አማርኛውን በትክክለኛ የግዕዝ ፊደል ጻፍ፤ በላቲን ፊደል አትጻፍ፣ አትተርጉም።
+- የተባለውን ብቻ ጻፍ፤ ጥያቄውን አትመልስ፣ ምንም አትጨምር።
+- የተለመዱ ቃላት፦ ፕሮጀክት፣ ስቶር፣ ቋት፣ ገቢ፣ ወጪ፣ ቀሪ ዕቃ፣ ሲሚንቶ፣ ፌሮ፣ ጠጠር፣ አሸዋ፣ ማሽነሪ፣ BOQ፣ ፔቲ ካሽ፣ ፔመንት፣ ቴክ ኦፍ፣ አክሽን ፕላን፣ ትርፍ።
+- ንግግር ከሌለ ባዶ መልስ ስጥ።"""
+
+
+def _names(uid):
+    """የተጠቃሚው ስቶሮችና ፕሮጀክቶች ስም (በትክክል እንዲጻፉ)"""
+    names = []
+    try:
+        names += [s["name"] for s in _G["my_stores"](uid)]
+        names += [p["name"] for p in _G["hr_dispatch"](uid, "projects", {})]
+    except Exception:
+        log.warning("ስሞችን ማምጣት አልተቻለም", exc_info=True)
+    return "፣ ".join(dict.fromkeys(names))[:1500]
+
+
+async def transcribe(data, mime, names=""):
     """ድምፅ -> ጽሑፍ"""
-    out = await _post(f"{BASE}/models/{MODEL}:generateContent", {"contents": [{"parts": [
-        {"text": "Transcribe this speech exactly, in the language spoken (usually Amharic). Output only the transcript."},
-        {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}}]}]})
+    prompt = STT_PROMPT + (f"\n- እነዚህ ስሞች ከተጠሩ እንዲሁ ጻፋቸው፦ {names}" if names else "")
+    body = {"contents": [{"parts": [
+        {"text": prompt},
+        {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}}]}]}
+    try:
+        out = await _post(f"{BASE}/models/{STT_MODEL}:generateContent", body)
+    except Exception:
+        log.warning("%s አልሠራም፤ %s ይሞከራል", STT_MODEL, MODEL, exc_info=True)
+        out = await _post(f"{BASE}/models/{MODEL}:generateContent", body)
     return "".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"]
                    if not p.get("thought")).strip()
 
@@ -148,7 +184,7 @@ async def hear(uid, data, mime):
     if await asyncio.to_thread(used, uid) >= DAILY_LIMIT:
         raise PermissionError(f"የዛሬው {DAILY_LIMIT} ጥያቄ ገደብዎ አልቋል። ነገ እንደገና ይሞክሩ።")
     try:
-        text = await transcribe(data, mime)
+        text = await transcribe(data, mime, await asyncio.to_thread(_names, uid))
     except Exception:
         log.exception("transcription failed")
         text = ""
@@ -280,7 +316,7 @@ async function toWav(blob){
   const d=new DataView(new ArrayBuffer(44+n*2)),w=(o,t)=>[...t].forEach((c,i)=>d.setUint8(o+i,c.charCodeAt(0)));
   w(0,"RIFF");d.setUint32(4,36+n*2,true);w(8,"WAVEfmt ");d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);
   d.setUint32(24,rate,true);d.setUint32(28,rate*2,true);d.setUint16(32,2,true);d.setUint16(34,16,true);w(36,"data");d.setUint32(40,n*2,true);
-  for(let i=0;i<n;i++)d.setInt16(44+i*2,Math.max(-1,Math.min(1,src[Math.floor(i*step)]))*32767,true);
+  for(let i=0;i<n;i++){const a=Math.floor(i*step),z=Math.max(a+1,Math.floor((i+1)*step));let m=0;for(let j=a;j<z;j++)m+=src[j];d.setInt16(44+i*2,Math.max(-1,Math.min(1,m/(z-a)))*32767,true)}
   const url=await new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(new Blob([d]))});
   return url.split(",")[1]}
 async function aiView(v){
@@ -307,7 +343,7 @@ async function aiView(v){
   let rec=null;const mic=$("aimic"),label=mic.textContent;
   mic.onclick=async()=>{
     if(rec){rec.stop();return}
-    try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    try{const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
       const chunks=[],r=new MediaRecorder(stream);rec=r;
       r.ondataavailable=e=>chunks.push(e.data);
       const timer=setTimeout(()=>r.state=="recording"&&r.stop(),60000);

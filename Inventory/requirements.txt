@@ -4,3 +4,4 @@ aiohttp
 openpyxl
 pillow
 pymupdf
+lameenc

@@ -34,6 +34,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
 import dcba
+import ai_assistant
 
 import psycopg2
 import psycopg2.extras
@@ -5742,6 +5743,7 @@ async def main():
     finance.register(globals(), web_app)
     xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
     xls.register_upload(web_app)          # ትልቅ ቴክ ኦፍ በዌብ መጫን
+    ai_assistant.register(globals(), bot_app)   # /ai — AI ረዳት
     await bot_app.initialize()
     await bot_app.start()
     await check_web_domain(bot_app.bot)

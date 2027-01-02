@@ -5743,7 +5743,7 @@ async def main():
     finance.register(globals(), web_app)
     xls.register(globals(), bot_app)      # ከኤክሴል ማስገቢያ + ፕሮጀክት መሰረዣ
     xls.register_upload(web_app)          # ትልቅ ቴክ ኦፍ በዌብ መጫን
-    ai_assistant.register(globals(), bot_app)   # /ai — AI ረዳት
+    ai_assistant.register(globals(), bot_app, web_app)   # AI ረዳት: ቦት + ሚኒ አፕ ታብ
     await bot_app.initialize()
     await bot_app.start()
     await check_web_domain(bot_app.bot)
